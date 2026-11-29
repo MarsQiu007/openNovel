@@ -20,7 +20,7 @@ import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, NovelArchiveTable, NovelTable, VolumeTable, withTransaction } from "../session-store.js"
-import { NOVEL_GENRES } from "./novel.js"
+import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 
 /** 句流窗口字数硬上限：目标章上限 3000 字 + 50% 缓冲（design D3）。 */
@@ -651,7 +651,7 @@ export const importSplitTools = {
       const synopsis = args.synopsis.trim()
       if (synopsis.length === 0) throw toolFailure("param_error", "书籍简介不能为空。请基于成品章内容生成非空简介。")
       const genre = args.genre.trim()
-      if (!NOVEL_GENRES.includes(genre as (typeof NOVEL_GENRES)[number]))
+      if (!isNovelGenre(genre))
         throw toolFailure("param_error", "类型「" + genre + "」不合法，必须是：" + NOVEL_GENRES.join("/") + " 之一。请依据全书题材确认类型后重试。")
       const chapters = getDb(ctx.directory)
         .select({ word_count: ChapterTable.word_count })

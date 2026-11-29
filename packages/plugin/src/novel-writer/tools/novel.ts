@@ -13,6 +13,11 @@ import { projectDirFromCtx } from "./shared.js"
 /** 书籍类型枚举（导入分类与 update_novel 白名单共用）。 */
 export const NOVEL_GENRES = ["玄幻", "都市", "仙侠", "历史", "科幻", "悬疑", "言情", "游戏"] as const
 
+/** 类型守卫：字符串是否为合法书籍类型（避免窄化断言）。 */
+export function isNovelGenre(value: string): value is (typeof NOVEL_GENRES)[number] {
+  return (NOVEL_GENRES as readonly string[]).includes(value)
+}
+
 export const novelTools = {
   list_novels: defineTool({
     description:
@@ -72,7 +77,7 @@ export const novelTools = {
           output: `当前会话已绑定书籍《${existing?.title ?? bound}》（id: ${bound}），无需重复初始化。如需另开新书，请新建全局对话。`,
         }
       }
-      if (!NOVEL_GENRES.includes(args.genre as (typeof NOVEL_GENRES)[number])) {
+      if (!isNovelGenre(args.genre)) {
         throw toolFailure("param_error", `类型「${args.genre}」不合法，必须是：${NOVEL_GENRES.join("/")} 之一。请确认类型后重试。`)
       }
       // 项目级同名去重：同项目已存在同名书籍时直接绑定，不重复 INSERT
@@ -130,7 +135,7 @@ export const novelTools = {
         throw toolFailure("param_error", "synopsis 与 genre 至少传一个。请明确要更新的字段后再调用本工具。")
       if (synopsis !== undefined && synopsis.length === 0)
         throw toolFailure("param_error", "书籍简介不能为空。请生成非空简介后再调用本工具。")
-      if (genre !== undefined && !NOVEL_GENRES.includes(genre as (typeof NOVEL_GENRES)[number]))
+      if (genre !== undefined && !isNovelGenre(genre))
         throw toolFailure("param_error", `类型「${genre}」不合法，必须是：${NOVEL_GENRES.join("/")} 之一。请确认类型后重试。`)
       const db = getDb(ctx.directory)
       const [existing] = db.select().from(NovelTable).where(eq(NovelTable.id, bound)).limit(1).all()
