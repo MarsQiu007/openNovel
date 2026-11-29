@@ -825,3 +825,61 @@ describe("import_split_commit 裸数字与纯序号章题", () => {
     expect(row?.title).toBe("第1章 夜雨")
   })
 })
+
+describe("import_split_finalize 收尾落库", () => {
+  async function commitAll(text: string) {
+    await setupAiBook(text)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 1 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, title: "孤章", content: text, window_cursor: 0, end_offset: Number(metadata?.end_offset), raw_word_count: Number(metadata?.raw_word_count) },
+      toolCtx(),
+    )
+  }
+
+  test("游标未到全书末尾拒绝收尾", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    await expectFailure(
+      importSplitTools.import_split_finalize.execute({ novel_id: NOVEL_ID, synopsis: "简介", genre: "都市" }, toolCtx()),
+      "gate_blocked",
+      "未到全书末尾",
+    )
+  })
+
+  test("耗尽后落库简介与类型并返回统计，覆盖式幂等", async () => {
+    await commitAll("只有一句。")
+    const first = await importSplitTools.import_split_finalize.execute(
+      { novel_id: NOVEL_ID, synopsis: "  一个关于推门的故事。  ", genre: "都市" },
+      toolCtx(),
+    )
+    expect(first.output).toContain("已落库书籍简介")
+    expect(first.output).toContain("类型「都市」")
+    expect(first.output).toContain("全书共 1 章")
+    const db = getDb(projectDir)
+    const novel = db.select().from(NovelTable).all()[0]
+    expect(novel?.synopsis).toBe("一个关于推门的故事。")
+    expect(novel?.genre).toBe("都市")
+    // 幂等覆盖
+    await importSplitTools.import_split_finalize.execute({ novel_id: NOVEL_ID, synopsis: "新简介", genre: "悬疑" }, toolCtx())
+    const updated = db.select().from(NovelTable).all()[0]
+    expect(updated?.synopsis).toBe("新简介")
+    expect(updated?.genre).toBe("悬疑")
+  })
+
+  test("非法类型与空简介拒绝", async () => {
+    await commitAll("只有一句。")
+    await expectFailure(
+      importSplitTools.import_split_finalize.execute({ novel_id: NOVEL_ID, synopsis: "简介", genre: "奇幻" }, toolCtx()),
+      "param_error",
+      "不合法",
+    )
+    await expectFailure(
+      importSplitTools.import_split_finalize.execute({ novel_id: NOVEL_ID, synopsis: "  ", genre: "都市" }, toolCtx()),
+      "param_error",
+      "不能为空",
+    )
+  })
+})

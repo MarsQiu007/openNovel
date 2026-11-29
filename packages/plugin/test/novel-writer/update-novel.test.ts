@@ -81,3 +81,29 @@ describe("update_novel 工具", () => {
     expect(err?.message).toContain("未绑定书籍")
   })
 })
+
+describe("update_novel 类型分类", () => {
+  test("仅更新类型分类", async () => {
+    const novelID = await createBoundBook("ses_genre")
+    const result = await updateNovelTool().execute({ genre: "都市" }, toolCtx("ses_genre"))
+    const output = typeof result === "string" ? result : result.output
+    expect(output).toContain("类型「都市」")
+    const novel = getDb(projectDir).select().from(NovelTable).where(eq(NovelTable.id, novelID)).get()
+    expect(novel?.genre).toBe("都市")
+    expect(novel?.synopsis).toBe("初始简介")
+  })
+
+  test("简介与类型一并更新", async () => {
+    const novelID = await createBoundBook("ses_both")
+    await updateNovelTool().execute({ synopsis: "新简介", genre: "悬疑" }, toolCtx("ses_both"))
+    const novel = getDb(projectDir).select().from(NovelTable).where(eq(NovelTable.id, novelID)).get()
+    expect(novel?.synopsis).toBe("新简介")
+    expect(novel?.genre).toBe("悬疑")
+  })
+
+  test("非法类型与双缺字段拒绝", async () => {
+    await createBoundBook("ses_bad")
+    await expect(updateNovelTool().execute({ genre: "奇幻" }, toolCtx("ses_bad"))).rejects.toThrow("不合法")
+    await expect(updateNovelTool().execute({}, toolCtx("ses_bad"))).rejects.toThrow("至少传一个")
+  })
+})

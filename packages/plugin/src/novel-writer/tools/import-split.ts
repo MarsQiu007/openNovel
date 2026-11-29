@@ -19,7 +19,8 @@ import { BARE_NUMBER_HEADING, looksLikeHeadingLine, matchHeadingLine, parseChapt
 import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, NovelArchiveTable, VolumeTable, withTransaction } from "../session-store.js"
+import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, NovelArchiveTable, NovelTable, VolumeTable, withTransaction } from "../session-store.js"
+import { NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 
 /** 句流窗口字数硬上限：目标章上限 3000 字 + 50% 缓冲（design D3）。 */
@@ -629,6 +630,51 @@ export const importSplitTools = {
           word_count: wordCount,
           split_cursor: endOffset,
           remaining_word_count: remaining,
+        },
+      }
+    },
+  }),
+
+  import_split_finalize: defineTool({
+    description:
+      "AI 拆章收尾落库：全书组章完成后写入书籍简介与类型分类（覆盖式、幂等），返回全书章数与字数统计供汇总。拆章游标未到全书末尾时拒绝——收尾是落库动作，不能只口头总结。",
+    args: Schema.Struct({
+      novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
+      synopsis: Schema.String.annotate({ description: "基于成品章内容生成的书籍简介（完整内容，非追加）" }),
+      genre: Schema.String.annotate({ description: "书籍类型，必须是：玄幻/都市/仙侠/历史/科幻/悬疑/言情/游戏 之一，依据全书题材判断" }),
+    }),
+    execute: async (args, ctx) => {
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory)
+      const remaining = context.prefix[context.text.length] - context.prefix[context.cursor]
+      if (remaining > 0)
+        throw toolFailure("gate_blocked", "拆章游标未到全书末尾（剩余约 " + remaining + " 字）：完成全部组章后再调用收尾落库。", { code: "split_not_exhausted" })
+      const synopsis = args.synopsis.trim()
+      if (synopsis.length === 0) throw toolFailure("param_error", "书籍简介不能为空。请基于成品章内容生成非空简介。")
+      const genre = args.genre.trim()
+      if (!NOVEL_GENRES.includes(genre as (typeof NOVEL_GENRES)[number]))
+        throw toolFailure("param_error", "类型「" + genre + "」不合法，必须是：" + NOVEL_GENRES.join("/") + " 之一。请依据全书题材确认类型后重试。")
+      const chapters = getDb(ctx.directory)
+        .select({ word_count: ChapterTable.word_count })
+        .from(ChapterTable)
+        .where(eq(ChapterTable.novel_id, context.novelId))
+        .all()
+      if (chapters.length === 0)
+        throw toolFailure("gate_blocked", "尚无已落库章节：完成组章后再收尾。", { code: "no_chapters" })
+      getDb(ctx.directory)
+        .update(NovelTable)
+        .set({ synopsis, genre, updated_at: Date.now() })
+        .where(eq(NovelTable.id, context.novelId))
+        .run()
+      const totalWords = chapters.reduce((total, row) => total + row.word_count, 0)
+      return {
+        title: "import_split_finalize",
+        output: "已落库书籍简介（" + synopsis.length + " 字）与类型「" + genre + "」。全书共 " + chapters.length + " 章、约 " + totalWords + " 字。请继续输出全书汇总（预估/实际章数偏差、修复对照、设定与技法入库清单、失败记录）。",
+        metadata: {
+          novel_id: context.novelId,
+          chapter_count: chapters.length,
+          total_word_count: totalWords,
+          genre,
+          synopsis_length: synopsis.length,
         },
       }
     },
