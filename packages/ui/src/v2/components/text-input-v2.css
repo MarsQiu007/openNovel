@@ -24,6 +24,10 @@
 
 [data-component="text-input-v2"][data-fluid="true"] {
   width: 100%;
+  /* 弹性行内与固定宽兄弟（如 280px 下拉）共存时可收缩：flex:none + width:100%
+     会溢出容器把兄弟挤出可视区（书籍信息行类型下拉被裁成细条的根因） */
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 [data-component="text-input-v2"][data-appearance="large"] {
