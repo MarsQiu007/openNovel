@@ -29,6 +29,9 @@ export type GuardDecision =
       readonly reason: "no_run" | "no_executable" | "limit_reached" | "no_progress"
     }
 
+/** 连续受阻熔断阈值：blockItem 后连续受阻单元达到该数即自动挂起队列（与 director 提示词的熔断语义对齐） */
+export const CONSECUTIVE_BLOCK_LIMIT = 5
+
 // WorkRun 合成指令文本（design D2/D6）：同一域两条指令同源维护，出口在本模块（core session 域）
 /** 续跑守卫合成指令（design D2/D5）：queue 投递，run 循环外层在回合边界提升后获得新配额 */
 export const WORK_RUN_CONTINUATION_PROMPT =
@@ -279,7 +282,7 @@ const layer = Layer.effect(
 
       blockItem: (runID, itemSeq, reason) =>
         Effect.gen(function* () {
-          yield* withActiveRun(runID)
+          const active = yield* withActiveRun(runID)
           const item = yield* db
             .select()
             .from(WorkRunItemTable)
@@ -295,15 +298,34 @@ const layer = Layer.effect(
             .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
             .run()
             .pipe(Effect.orDie)
+          const items = yield* selectItems(db, runID)
+          // 机械熔断：连续受阻达到阈值即自动挂起队列，不再依赖编排模型自觉执行 prompt 熔断指令。
+          // 连续口径取最后一个 done/skipped 之后的 blocked 计数——中间有完成单元即视为恢复推进
+          const lastResolved = items.findLastIndex(
+            (entry) => entry.status === "done" || entry.status === "skipped",
+          )
+          const consecutiveBlocked = items
+            .slice(lastResolved + 1)
+            .filter((entry) => entry.status === "blocked").length
+          const tripped = consecutiveBlocked >= CONSECUTIVE_BLOCK_LIMIT
           yield* db
             .update(WorkRunTable)
-            .set({ no_progress_count: 0 })
+            .set({
+              no_progress_count: 0,
+              ...(tripped
+                ? {
+                    status: "paused" as const,
+                    progress_note: `连续 ${consecutiveBlocked} 个单元受阻，队列已自动熔断暂停：请按各单元受阻原因排查修复，恢复后先对受阻单元执行 reset_item 再从断点续跑`,
+                  }
+                : {}),
+            })
             .where(eq(WorkRunTable.id, runID))
             .run()
             .pipe(Effect.orDie)
-          const run = yield* selectRunOrDie(db, runID)
-          yield* publishUpdate(db, events, run.id)
-          return fromRows(run, yield* selectItems(db, runID))
+          // 熔断挂起与手动挂起同语义：重置上下文 epoch，下回合 baseline 不再包含续跑约束
+          if (tripped) yield* SessionContextEpoch.reset(db, active.session_id)
+          yield* publishUpdate(db, events, runID)
+          return fromRows(yield* selectRunOrDie(db, runID), items)
         }),
 
       resetItem: (runID, itemSeq) => transitionItem(runID, itemSeq, "blocked", "pending"),

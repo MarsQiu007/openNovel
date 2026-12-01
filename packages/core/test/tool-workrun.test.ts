@@ -173,6 +173,26 @@ describe("WorkRunTool", () => {
     }),
   )
 
+  it.effect("连续受阻熔断暂停后，claim 报错指向暂停原因", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      yield* settleTool(registry, call({ action: "create", goal: "g", items: ["a", "b", "c", "d", "e"] }))
+      for (const seq of [0, 1, 2, 3]) {
+        yield* settleTool(registry, call({ action: "block_item", seq, reason: `失败 ${seq}` }))
+      }
+
+      const tripped = yield* settleTool(registry, call({ action: "block_item", seq: 4, reason: "失败 4" }))
+      expect(runOf(tripped).status).toBe("paused")
+      expect(runOf(tripped).progressNote).toContain("连续 5 个单元受阻")
+
+      expect(yield* executeTool(registry, call({ action: "claim" }))).toEqual({
+        type: "error",
+        value: "工作队列已暂停（连续受阻熔断或人工挂起）：请排查受阻原因、恢复队列后再操作",
+      })
+    }),
+  )
+
   it.effect("progress 覆盖笔记，finish 校验未终结单元，完结后无活动队列", () =>
     Effect.gen(function* () {
       yield* setup

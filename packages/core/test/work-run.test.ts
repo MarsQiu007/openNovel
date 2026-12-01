@@ -164,6 +164,47 @@ describe("SessionWorkRun", () => {
     }),
   )
 
+  it.effect("连续受阻达到阈值自动熔断挂起，恢复后可重置续跑", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const workrun = yield* SessionWorkRun.Service
+      const events = yield* EventV2.Service
+      const published: Array<unknown> = []
+      const unsubscribe = yield* events.listen((event) =>
+        Effect.sync(() => {
+          if (event.type === "workrun.updated") published.push(event.data)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b", "c", "d", "e", "f", "g"] })
+      // 完成单元重置连续口径：1 章完成 + 连续 4 章受阻未达阈值，队列保持 active
+      yield* workrun.claimNext(run.id)
+      yield* workrun.completeItem(run.id, 0)
+      yield* Effect.forEach([1, 2, 3, 4], (seq) => workrun.blockItem(run.id, seq, `失败 ${seq}`), {
+        discard: true,
+      })
+      const beforeLimit = yield* workrun.current(sessionID)
+      expect(beforeLimit?.status).toBe("active")
+
+      // 第 5 个连续受阻触发机械熔断：翻 paused、笔记写明原因、发布变更事件
+      yield* workrun.blockItem(run.id, 5, "失败 5")
+      const tripped = yield* workrun.current(sessionID)
+      expect(tripped?.status).toBe("paused")
+      expect(tripped?.progressNote).toContain("连续 5 个单元受阻")
+      const last = published[published.length - 1] as { readonly run: { readonly status: string } }
+      expect(last.run.status).toBe("paused")
+
+      // 熔断后守卫放行；恢复后受阻单元可重置回待处理续跑
+      const decision = yield* workrun.guardDecide(sessionID, LIMITS)
+      expect(decision).toEqual({ action: "stop", reason: "no_run" })
+      const resumed = yield* workrun.resume(sessionID)
+      expect(resumed.status).toBe("active")
+      const reset = yield* workrun.resetItem(run.id, 1)
+      expect(reset.items[1].status).toBe("pending")
+    }),
+  )
+
   it.effect("守卫续跑递增计数且单元迁移清零无进展计数", () =>
     Effect.gen(function* () {
       yield* setup

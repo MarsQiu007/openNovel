@@ -43,10 +43,15 @@ export const toModelOutput = (output: { readonly run: unknown }) => JSON.stringi
 const activeRun = (
   workrun: SessionWorkRun.Interface,
   sessionID: SessionSchema.ID,
-): Effect.Effect<Run, SessionWorkRun.NoActiveRun> =>
+): Effect.Effect<Run, SessionWorkRun.NoActiveRun | SessionWorkRun.InvalidTransition> =>
   Effect.gen(function* () {
     const run = yield* workrun.current(sessionID)
-    if (run === undefined || run.status !== "active") return yield* new SessionWorkRun.NoActiveRun()
+    if (run === undefined) return yield* new SessionWorkRun.NoActiveRun()
+    // current 只返回 active/paused 运行簿：走到这里即为 paused（连续受阻熔断或人工挂起）
+    if (run.status !== "active")
+      return yield* new SessionWorkRun.InvalidTransition({
+        reason: "工作队列已暂停（连续受阻熔断或人工挂起）：请排查受阻原因、恢复队列后再操作",
+      })
     return run
   })
 
