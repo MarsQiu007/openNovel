@@ -19,7 +19,7 @@ import { BARE_NUMBER_HEADING, looksLikeHeadingLine, matchHeadingLine, parseChapt
 import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, NovelArchiveTable, NovelTable, VolumeTable, withTransaction } from "../session-store.js"
+import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelTable, VolumeTable, withTransaction } from "../session-store.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 
@@ -134,11 +134,18 @@ function locateWindow(prefix: number[], units: SplitUnit[], startIdx: number): W
 }
 
 /** 存档加载：novel 解析 → 存档行 → 文本 → 句流单元与字数前缀表。 */
-async function loadSplitContext(novelIdArg: string, directory: string | null | undefined): Promise<SplitContext> {
-  const novelId = await resolveNovelId(getDb(directory), novelIdArg)
+async function loadSplitContext(novelIdArg: string, directory: string | null | undefined, sessionID?: string): Promise<SplitContext> {
+  // 目标书解析顺序：显式 novel_id → 会话绑定书籍 → 单书项目兜底。多书项目未传 id 时
+  // resolveNovelId 会原样返回空串，旧实现直接拿空串查存档，误报"未找到原文存档"
+  // （真实原因是无法确定目标书），必须把不可解析与存档缺失分开报错。
+  const trimmed = novelIdArg.trim()
+  const bound = trimmed.length === 0 && sessionID !== undefined ? await getNovelForSession(sessionID, directory) : undefined
+  const novelId = await resolveNovelId(getDb(directory), trimmed.length > 0 ? trimmed : (bound ?? ""))
+  if (novelId.trim().length === 0)
+    throw toolFailure("param_error", "未指定 novel_id 且无法自动解析（项目含多本书或会话未绑定书籍）：请显式传入 novel_id（见 import_split_window 输出文本与元数据）。", { code: "novel_unresolved" })
   const archive = await getNovelArchive(novelId, directory)
   if (!archive)
-    throw toolFailure("not_found", "未找到原文存档：AI 拆章仅支持以「AI 拆章」方式导入的书（建书时落档原文）。", { code: "archive_not_found" })
+    throw toolFailure("not_found", "未找到原文存档（novel_id=" + novelId + "）：AI 拆章仅支持以「AI 拆章」方式导入的书（建书时落档原文）。", { code: "archive_not_found" })
   const absolute = join(projectDirFromCtx(directory), archive.file_path)
   if (!existsSync(absolute))
     throw toolFailure("not_found", "原文存档文件缺失（" + archive.file_path + "）：存档被移动或删除时无法续拆，请重新以 AI 拆章方式导入。", { code: "archive_file_missing" })
@@ -314,7 +321,7 @@ export const importSplitTools = {
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
     }),
     execute: async (args, ctx) => {
-      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory)
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
       const startIdx = context.units.findIndex((unit) => unit.start >= context.cursor)
       if (startIdx === -1) {
         return {
@@ -402,7 +409,7 @@ export const importSplitTools = {
       segments: Schema.optional(Schema.Array(Schema.Number).annotate({ description: "章内新段落起始句号列表（升序，不含 1）" })),
     }),
     execute: async (args, ctx) => {
-      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory)
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
       const cursor = requireInt(args.window_cursor, "window_cursor", 0, context.text.length)
       if (context.cursor !== cursor)
         throw toolFailure("gate_blocked", "拆章游标已推进（当前 " + context.cursor + " 不等于窗口 " + cursor + "），窗口过期：请重新执行 import_split_window，不得基于过期窗口切章。", { code: "cursor_advanced" })
@@ -491,7 +498,7 @@ export const importSplitTools = {
               ? "存档章题（title_hint）：" + titleHint + "（纯序号章题：title 拟 4-12 字名字部分，执行器将按全书连续章序合成「第N章 名字」）。"
               : "存档章题（title_hint）：" + titleHint
             : "本窗口无存档章题，章题由 cutter 拟定（只传 4-12 字名字部分，「第N章」序号与同名编号由执行器统一编排）。",
-          "落章参数（import_split_commit 直接使用，逐字照抄不要估算）：window_cursor=" + cursor + "，end_offset=" + chapterEnd + "，raw_word_count=" + rawWordCount + "。",
+          "落章参数（import_split_commit 直接使用，逐字照抄不要估算）：novel_id=" + context.novelId + "，window_cursor=" + cursor + "，end_offset=" + chapterEnd + "，raw_word_count=" + rawWordCount + "。",
           "下一步：将章节全文交给 cleaner 单读修复（错字/噪声/段落，保留段落结构），修复后以上述落章参数调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%。",
         ].join("\n"),
         metadata: {
@@ -519,7 +526,7 @@ export const importSplitTools = {
       raw_word_count: Schema.Number.annotate({ description: "import_split_extract 元数据中的原章字数" }),
     }),
     execute: async (args, ctx) => {
-      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory)
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
       const cursor = requireInt(args.window_cursor, "window_cursor", 0, context.text.length)
       const endOffset = requireInt(args.end_offset, "end_offset", 1, context.text.length)
       if (endOffset <= cursor)
@@ -644,7 +651,7 @@ export const importSplitTools = {
       genre: Schema.String.annotate({ description: "书籍类型，必须是：玄幻/都市/仙侠/历史/科幻/悬疑/言情/游戏 之一，依据全书题材判断" }),
     }),
     execute: async (args, ctx) => {
-      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory)
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
       const remaining = context.prefix[context.text.length] - context.prefix[context.cursor]
       if (remaining > 0)
         throw toolFailure("gate_blocked", "拆章游标未到全书末尾（剩余约 " + remaining + " 字）：完成全部组章后再调用收尾落库。", { code: "split_not_exhausted" })

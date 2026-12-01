@@ -9,7 +9,7 @@ import { join } from "path"
 import { mkdirSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { countWords } from "@opennovel-ai/schema/schema"
-import { ChapterTable, getDb, getNovelArchive, NovelArchiveTable, NovelTable, VolumeTable } from "../../src/novel-writer/session-store.js"
+import { ChapterTable, getDb, getNovelArchive, NovelArchiveTable, NovelTable, SessionNovelTable, VolumeTable } from "../../src/novel-writer/session-store.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
 import { parseCutterOutput } from "../../src/novel-writer/cutter-contract.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
@@ -881,5 +881,55 @@ describe("import_split_finalize 收尾落库", () => {
       "param_error",
       "不能为空",
     )
+  })
+})
+
+describe("import_split 目标书解析（多书项目）", () => {
+  const OTHER_ID = "novel-other-book"
+  function addOtherBook() {
+    getDb(projectDir)
+      .insert(NovelTable)
+      .values({ id: OTHER_ID, title: "另一本书", genre: "都市", synopsis: "", status: "draft", created_at: 2, updated_at: 2, split_mode: "ai" })
+      .run()
+  }
+  function bindSession(sessionID: string, novelID: string) {
+    getDb(projectDir).insert(SessionNovelTable).values({ id: "bind-" + sessionID, session_id: sessionID, novel_id: novelID, created_at: 1 }).run()
+  }
+
+  test("多书项目 + 会话绑定：commit 不传 novel_id 按绑定解析落章", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    addOtherBook()
+    bindSession("ses_test", NOVEL_ID)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    // commit 不传 novel_id：按会话绑定解析到 NOVEL_ID（原实现拿空串查存档误报"未找到原文存档"）
+    await importSplitTools.import_split_commit.execute(
+      { title: "夜访", content: "他推开门。\n\n屋内一片漆黑。", window_cursor: 0, end_offset: Number(metadata?.end_offset), raw_word_count: Number(metadata?.raw_word_count) },
+      toolCtx(),
+    )
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.novel_id).toBe(NOVEL_ID)
+  })
+
+  test("多书项目无绑定：不传 novel_id 报明确解析错误而非存档缺失", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    addOtherBook()
+    await expectFailure(
+      importSplitTools.import_split_window.execute({}, toolCtx()),
+      "param_error",
+      "无法自动解析",
+    )
+  })
+
+  test("extract 落章参数行携带 novel_id", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
+      toolCtx(),
+    )
+    expect(extract.output).toContain("novel_id=" + NOVEL_ID)
   })
 })

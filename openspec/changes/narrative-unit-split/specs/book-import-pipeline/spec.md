@@ -64,6 +64,20 @@ AI 拆章管线 SHALL 在模型不可用或调用连续失败超过阈值时暂�
 - **WHEN** 用户修复配置后恢复队列
 - **THEN** 从游标继续组章，已完成章不重复处理
 
+### Requirement: 组章工具目标书解析
+
+组章执行器工具（window/extract/commit/finalize）的目标书 SHALL 按序解析：显式 novel_id → 会话绑定书籍 → 单书项目兜底；三者均不可解析时 SHALL 报出指引显式传参的解析错误，MUST NOT 误报为原文存档缺失；extract 输出的落章参数行 SHALL 携带 novel_id 供 commit 逐字照抄。
+
+#### Scenario: 多书项目按会话绑定解析
+
+- **WHEN** 项目含多本书且组章工具未传 novel_id、会话已绑定书籍
+- **THEN** 按会话绑定书籍解析目标书，正常组章落章
+
+#### Scenario: 无法解析时明确报错
+
+- **WHEN** 项目含多本书、未传 novel_id 且会话无绑定
+- **THEN** 报出指引显式传入 novel_id 的解析错误，而非存档缺失
+
 ### Requirement: AI 拆章收尾产出
 
 AI 拆章队列收尾 SHALL 先经收尾落库工具写入书籍简介与类型分类（synopsis 基于成品章生成、genre 八选一，覆盖式幂等），再输出汇总：预估章数与实际章数偏差、逐章修复对照统计、设定入库与合并清单、技法入库清单。收尾落库 SHALL 为确定性工具写入（拆章游标未到全书末尾时拒绝），MUST NOT 仅以回复文本总结代替落库；导入整理管线的简介生成单元 SHALL 同步完成类型分类（update_novel 白名单 synopsis 与 genre 两字段）。
