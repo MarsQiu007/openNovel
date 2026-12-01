@@ -209,6 +209,21 @@ function parseChapterName(title: string): string {
   return trimmed.replace(TITLE_ORDINAL_PREFIX, "").replace(TITLE_SELF_NUMBER, "").trim()
 }
 
+/**
+ * 全书开头元信息块识别：游标 0 且首个标题行前存在非标题单元（书名/作者/简介等元信息）
+ * 时，元信息并入第一章（与快速拆章 preamble 并入第一章一致）——标题块（卷题/章题）
+ * 作为本章章题来源，不构成强边界；强边界扫描从标题块之后开始。
+ */
+function bookStartTitleBlock(units: SplitUnit[], cursor: number): { readonly titleIdx: number; readonly chapterIdx: number | null; readonly scanStart: number } | null {
+  if (cursor !== 0 || units.length === 0 || units[0].heading) return null
+  const titleIdx = units.findIndex((unit) => unit.heading)
+  if (titleIdx <= 0) return null
+  const following = units[titleIdx + 1]
+  if (units[titleIdx].volumeHeading && following !== undefined && following.heading && !following.volumeHeading)
+    return { titleIdx, chapterIdx: titleIdx + 1, scanStart: titleIdx + 2 }
+  return { titleIdx, chapterIdx: units[titleIdx].volumeHeading ? null : titleIdx, scanStart: titleIdx + 1 }
+}
+
 /** 既有章题的数字章序（「第N章」前缀，中文数字可解析）：特殊章题（序章/番外）无编号返回 null。 */
 function titleNumber(title: string): number | null {
   const match = /^第([0-9０-９一二两三四五六七八九十百千万]+)章/.exec(title.trim())
@@ -345,6 +360,9 @@ export const importSplitTools = {
         .reduce<{ order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
       const lines: string[] = ["【前文衔接】", recentText(context.text, context.units, startIdx)]
       lines.push("上一章章题：" + (previousChapter === null ? "无（全书第一章）" : previousChapter.title + "（同一叙事单元的连续章请沿用此名字）"))
+      const bookStartHint = bookStartTitleBlock(context.units, context.cursor)
+      if (bookStartHint !== null)
+        lines.push("全书开头元信息块（句号 1-" + bookStartHint.titleIdx + "）并入第一章：本章章题取「" + context.units[bookStartHint.titleIdx].headingTitle + "」，该标题行不构成本章强边界，按字数与叙事收束正常选章末句。")
       lines.push("", "【句流窗口】（句号 1-" + (range.endIdx - range.startIdx + 1) + "，约 " + windowWordCount + " 字）")
       for (let index = range.startIdx; index <= range.endIdx; index++) {
         const unit = context.units[index]
@@ -424,12 +442,15 @@ export const importSplitTools = {
         previousSegment = value
       }
       // 章题强边界（design D3）：窗口内第一个章题单元（句号至少为 2）处必须收章；
-      // 起点卷题行与其后首个章题行同属本章标题块，强边界扫描从其后再开始
+      // 起点卷题行与其后首个章题行同属本章标题块，强边界扫描从其后再开始；
+      // 全书开头元信息块并入第一章时，强边界扫描从开头标题块之后再开始
+      const bookStart = bookStartTitleBlock(context.units, context.cursor)
       let scanStart = range.startIdx + 1
       if (context.units[range.startIdx].volumeHeading) {
         const following = context.units[range.startIdx + 1]
         if (following !== undefined && following.heading && !following.volumeHeading) scanStart = range.startIdx + 2
       }
+      if (bookStart !== null) scanStart = bookStart.scanStart
       let headingSentence: number | null = null
       for (let index = scanStart; index <= range.endIdx; index++) {
         if (context.units[index].heading) {
@@ -481,11 +502,15 @@ export const importSplitTools = {
       const startUnit = context.units[range.startIdx]
       const nextUnit = context.units[range.startIdx + 1]
       const chapterHeadingUnit =
-        startUnit.heading && !startUnit.volumeHeading
-          ? startUnit
-          : startUnit.volumeHeading && nextUnit !== undefined && nextUnit.heading && !nextUnit.volumeHeading
-            ? nextUnit
+        bookStart !== null
+          ? bookStart.chapterIdx !== null
+            ? context.units[bookStart.chapterIdx]
             : undefined
+          : startUnit.heading && !startUnit.volumeHeading
+            ? startUnit
+            : startUnit.volumeHeading && nextUnit !== undefined && nextUnit.heading && !nextUnit.volumeHeading
+              ? nextUnit
+              : undefined
       const titleHint = chapterHeadingUnit?.headingTitle ?? null
       return {
         title: "import_split_extract",
@@ -565,20 +590,29 @@ export const importSplitTools = {
         )
       const startIdx = context.units.findIndex((unit) => unit.start === cursor)
       const startUnit = startIdx >= 0 ? context.units[startIdx] : undefined
-      // 章题单元：起点为章题行，或起点为卷题行时紧随其后首个章题行
+      // 章题单元：起点为章题行，或起点为卷题行时紧随其后首个章题行；
+      // 全书开头元信息块并入第一章时取开头标题块中的章题
+      const bookStart = bookStartTitleBlock(context.units, cursor)
       const followingUnit = startIdx >= 0 ? context.units[startIdx + 1] : undefined
       const chapterHeadingUnit =
-        startUnit !== undefined && startUnit.heading && !startUnit.volumeHeading
-          ? startUnit
-          : startUnit !== undefined && startUnit.volumeHeading && followingUnit !== undefined && followingUnit.heading && !followingUnit.volumeHeading
-            ? followingUnit
+        bookStart !== null
+          ? bookStart.chapterIdx !== null
+            ? context.units[bookStart.chapterIdx]
             : undefined
+          : startUnit !== undefined && startUnit.heading && !startUnit.volumeHeading
+            ? startUnit
+            : startUnit !== undefined && startUnit.volumeHeading && followingUnit !== undefined && followingUnit.heading && !followingUnit.volumeHeading
+              ? followingUnit
+              : undefined
       // 治理卷：章起点之前（含起点）最近的卷题行；章不得跨卷题（强边界），故起点前最近卷题即所属卷
       let governingVolumeTitle: string | null = null
       for (const unit of context.units) {
         if (unit.start > cursor) break
         if (unit.volumeHeading) governingVolumeTitle = unit.headingTitle
       }
+      // 全书开头元信息并入第一章：标题块含卷题时归属该卷（与快速拆章 preamble 并入首章一致）
+      if (governingVolumeTitle === null && bookStart !== null && context.units[bookStart.titleIdx].volumeHeading)
+        governingVolumeTitle = context.units[bookStart.titleIdx].headingTitle
       const chapter = withTransaction(getDb(ctx.directory), (tx) => {
         const existing = tx
           .select({ id: ChapterTable.id, order: ChapterTable.order, title: ChapterTable.title })

@@ -706,15 +706,19 @@ describe("import_split_commit 分卷归属", () => {
     )
   })
 
-  test("首个卷题之前的章保持无卷归属", async () => {
+  test("首个卷题之前的元信息并入第一章并归属该卷", async () => {
     await setupAiBook(["引子内容。开场白。", "第一卷 风起", "第一章 启程", "清晨出发。"].join("\n\n"))
-    const ch1 = await commitChapter(0, 2, "引子", "引子内容。\n\n开场白。")
-    expect(ch1.committed.output).not.toContain("归属卷")
+    // 全书开头元信息块并入第一章：章题取标题块章题行，归属标题块卷题对应的卷（与快速拆章 preamble 一致）
+    const ch1 = await commitChapter(0, 5, "模型自拟", "引子内容。\n\n开场白。\n\n第一卷 风起\n\n第一章 启程\n\n清晨出发。")
+    expect(ch1.metadata?.title_hint).toBe("第一章 启程")
+    expect(ch1.committed.output).toContain("归属卷「第一卷 风起」")
     const db = getDb(projectDir)
     const [row] = db.select().from(ChapterTable).all()
-    expect(row?.title).toBe("第1章 引子")
-    expect(row?.volume_id).toBeNull()
-    expect(db.select().from(VolumeTable).all().length).toBe(0)
+    expect(row?.title).toBe("第1章 启程")
+    const [volume] = db.select().from(VolumeTable).all()
+    expect(volume?.title).toBe("第一卷 风起")
+    expect(row?.volume_id).toBe(volume?.id)
+    expect(row?.content).toContain("引子内容。")
   })
 })
 
@@ -931,5 +935,63 @@ describe("import_split 目标书解析（多书项目）", () => {
       toolCtx(),
     )
     expect(extract.output).toContain("novel_id=" + NOVEL_ID)
+  })
+})
+
+describe("import_split 全书开头元信息块", () => {
+  // 元信息（书名/作者/简介）+ 序章 + 正文 + 第一章
+  const TEXT_PREAMBLE = [
+    "女神系统",
+    "作者：佚名",
+    "简介：",
+    "他买了一个假古董戒指，没想到竟然是外星系统！",
+    "【欢迎参加最刺激的游戏】",
+    "序章",
+    "黑夜，明月高悬。",
+    "三天后。",
+    "第一章 启程",
+    "清晨出发。山路难行。",
+  ].join("\n\n")
+
+  test("元信息并入第一章：不受首章题强边界限制，章题取序章", async () => {
+    await setupAiBook(TEXT_PREAMBLE)
+    const window = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(window.output).toContain("元信息块")
+    expect(window.output).toContain("并入第一章")
+
+    // 章末落在序章正文末（第一章章题前）：旧逻辑强制收在元信息末句（】非句末）被拒
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 5 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    expect(metadata?.title_hint).toBe("序章")
+    await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, title: "序章", content: "女神系统\n\n作者：佚名\n\n简介：\n\n他买了一个假古董戒指，没想到竟然是外星系统！\n\n【欢迎参加最刺激的游戏】\n\n序章\n\n黑夜，明月高悬。\n\n三天后。", window_cursor: 0, end_offset: Number(metadata?.end_offset), raw_word_count: Number(metadata?.raw_word_count) },
+      toolCtx(),
+    )
+    // 第二章正常按第一章章题落章，数字章序从 1 起（序章不占号）
+    const second = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: Number(metadata?.end_offset), end_sentence: 3 },
+      toolCtx(),
+    )
+    const secondMeta = second.metadata
+    await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, title: "模型自拟", content: "第一章 启程\n\n清晨出发。\n\n山路难行。", window_cursor: Number(metadata?.end_offset), end_offset: Number(secondMeta?.end_offset), raw_word_count: Number(secondMeta?.raw_word_count) },
+      toolCtx(),
+    )
+    const rows = getDb(projectDir).select().from(ChapterTable).all()
+    expect(rows.map((row) => row.title)).toEqual(["序章", "第1章 启程"])
+    expect(rows[0]?.content).toContain("作者：佚名")
+  })
+
+  test("元信息中间收章被强边界拒绝（窗口含下一章题时必须收在其前）", async () => {
+    await setupAiBook(TEXT_PREAMBLE)
+    // 句号 6 是「第一章 启程」章题行：章末必须为其前一句 5，收在元信息中间（2）被拒
+    await expectFailure(
+      importSplitTools.import_split_extract.execute({ novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 }, toolCtx()),
+      "content_rejected",
+      "章题强边界",
+    )
   })
 })
