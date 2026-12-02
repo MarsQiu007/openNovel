@@ -15,7 +15,7 @@ import { Schema } from "effect"
 import { and, eq } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
-import { BARE_NUMBER_HEADING, looksLikeHeadingLine, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
+import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
 import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
@@ -73,6 +73,17 @@ function nextLineEnd(text: string, from: number): number {
  */
 function buildSentenceUnits(text: string): SplitUnit[] {
   const units: SplitUnit[] = []
+  // 标题预扫描：按行序一次性判定（序列感知，含 ？！ 的真章题按章号接续放行），
+  // 主循环与区域后扫共用同一份结论——交错调用会让序列状态被后扫超前消耗
+  const matchNextLine = makeHeadingLineMatcher()
+  const headingByLineStart = new Map<number, HeadingMatch>()
+  let prescan = 0
+  while (prescan < text.length) {
+    const lineEnd = nextLineEnd(text, prescan)
+    const match = matchNextLine(text.slice(prescan, lineEnd))
+    if (match !== null) headingByLineStart.set(prescan, match)
+    prescan = lineEnd
+  }
   let cursor = 0
   // 纯空白跨度的归宿：并入前单元尾部；若尚无前单元则顺延为下一单元起点。
   // 句流必须平铺无空洞，否则游标对齐与句号语义都会被空单元污染。
@@ -80,7 +91,7 @@ function buildSentenceUnits(text: string): SplitUnit[] {
   while (cursor < text.length) {
     const lineEnd = nextLineEnd(text, cursor)
     const trimmed = text.slice(cursor, lineEnd).trim()
-    const heading = trimmed.length > 0 ? matchHeadingLine(trimmed) : null
+    const heading = trimmed.length > 0 ? (headingByLineStart.get(cursor) ?? null) : null
     if (heading !== null) {
       const last = units.at(-1)
       // 相邻同文标题行（采集重复，如顶格「１」+ 缩进「１」）：仅空白相隔时并入上一单元，避免产生空章
@@ -98,7 +109,7 @@ function buildSentenceUnits(text: string): SplitUnit[] {
     let scan = lineEnd
     while (scan < text.length) {
       const stop = nextLineEnd(text, scan)
-      if (looksLikeHeadingLine(text.slice(scan, stop).trim())) {
+      if (headingByLineStart.has(scan)) {
         regionEnd = scan
         break
       }

@@ -102,6 +102,31 @@ export function matchHeading(trimmed: string): HeadingMatch | null {
   return null
 }
 
+/**
+ * 序列感知的行级标题判定器：按行在文中的先后顺序逐行传入。
+ * 无句读标点的行与 matchHeadingLine 同规则并推进已确认章序；含句读标点的行
+ * 仅当只含 ？！、命中章题模式且章号接续已确认章序（书首允许第 1 章）时放行——
+ * 「第八章 学习资料？视频？」类真题不再被句读排除误杀（排除本为拦截正文行，
+ * 但正文行几乎不可能精确接续章号）；。；，、… 仍为硬排除。
+ */
+export function makeHeadingLineMatcher() {
+  let lastChapterNumber: number | null = null
+  return (line: string): HeadingMatch | null => {
+    const trimmed = line.trim()
+    if (trimmed.length === 0 || trimmed.length > HEADING_MAX_LENGTH) return null
+    const match = matchHeading(trimmed)
+    if (match === null) return null
+    if (PROSE_PUNCTUATION.test(trimmed)) {
+      if (/[。；，、…]/.test(trimmed)) return null
+      if (match.kind !== "chapter" || match.number === null) return null
+      const expected = lastChapterNumber === null ? 1 : lastChapterNumber + 1
+      if (match.number !== expected) return null
+    }
+    if (match.kind === "chapter" && match.number !== null) lastChapterNumber = match.number
+    return match
+  }
+}
+
 /** 行独占性校验 + 模式命中：候选行去空白 ≤40 字符、不含句读标点且能命中模式时返回卷/章匹配结果。 */
 export function matchHeadingLine(line: string): HeadingMatch | null {
   const trimmed = line.trim()

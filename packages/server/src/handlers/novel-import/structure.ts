@@ -5,7 +5,7 @@
  * 卷题覆盖「第N卷/部」「卷N」「Volume N」；N 支持阿拉伯数字（含全角）与中文数字。
  * 候选标题行须满足行独占性（去空白 ≤40 字符且不含句读标点），防正文误切。
  */
-import { BARE_NUMBER_HEADING, type HeadingMatch, looksLikeHeadingLine, matchHeading } from "@opennovel-ai/novel-store/heading"
+import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher } from "@opennovel-ai/novel-store/heading"
 export { looksLikeHeadingLine, matchHeading, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
 import { buildWordPrefix, findSentenceCut, makeQuoteTracker, positionAtWords, SENTENCE_CUT_CHARS } from "@opennovel-ai/novel-store/text-split"
 
@@ -42,9 +42,10 @@ interface HeadingIndex {
 export function parseStructure(text: string): ParsedStructure {
   const lines = text.split(/\r?\n/)
   const headings: { lineIndex: number; match: HeadingMatch }[] = []
+  // 序列感知判定：含 ？！ 的真章题按章号接续放行（与 AI 组章句流同一事实源）
+  const matchNextLine = makeHeadingLineMatcher()
   lines.forEach((line, index) => {
-    if (!looksLikeHeadingLine(line)) return
-    const match = matchHeading(line.trim())
+    const match = matchNextLine(line)
     if (match) headings.push({ lineIndex: index, match })
   })
   // 相邻同文标题行（采集重复，如顶格「１」+ 缩进「１」）：并入前一标题块——

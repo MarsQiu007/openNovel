@@ -312,6 +312,36 @@ describe("import_split_extract", () => {
     )
   })
 
+  test("含 ？ 的连续章题行按章号接续识别为章题强边界", async () => {
+    const punctuated = [
+      "第七章 U盘",
+      "他打开了U盘。里面全是资料。",
+      "第八章 学习资料？视频？",
+      "她点开视频。画面跳了出来。",
+      "第九章 各怀鬼胎",
+      "母子对视一眼。各自沉默。",
+    ].join("\n\n")
+    await setupAiBook(punctuated)
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    // 第八章（带 ？）被识别为章题单元，而非并入句流
+    const headingLine = win.output.split("\n").find((line) => line.includes("第八章"))
+    expect(headingLine).toContain("【章题】")
+    const chapterSentence = Number(/【章题】(\d+)\. 第八章/.exec(win.output)?.[1])
+    expect(chapterSentence).toBeGreaterThan(1)
+    // extract 在第八章前一句收章成功（强边界落在第八章而非被跳过的第九章）
+    const ok = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: chapterSentence - 1 },
+      toolCtx(),
+    )
+    expect(ok.metadata?.title_hint).toContain("第七章")
+    // 越过第八章收章被强边界拒绝
+    await expectFailure(
+      importSplitTools.import_split_extract.execute({ novel_id: NOVEL_ID, window_cursor: 0, end_sentence: chapterSentence }, toolCtx()),
+      "content_rejected",
+      "章题强边界",
+    )
+  })
+
   test("引号未闭合处收章容错放行并给出定位警告", async () => {
     const text = "他说：“今天来。明天走。"
     await setupAiBook(text)
