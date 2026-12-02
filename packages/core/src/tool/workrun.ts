@@ -23,6 +23,7 @@ export const Input = Schema.Struct({
     "block_item",
     "reset_item",
     "progress",
+    "pause",
     "finish",
   ]),
   goal: optional(Schema.String).annotate({ description: "create: the queue goal" }),
@@ -67,6 +68,8 @@ const dispatch = (
     return yield* workrun.create({ sessionID, goal: input.goal, items: input.items })
   }
   const run = yield* activeRun(workrun, sessionID)
+  // 编排方自行挂起：疑似死锁需用户决策时的正规出口，避免用 skip 真实单元来"逃出"卡死状态
+  if (input.action === "pause") return yield* workrun.pause(sessionID)
   if (input.action === "claim") return yield* workrun.claimNext(run.id)
   if (input.action === "progress") {
     if (input.note === undefined) return yield* new SessionWorkRun.InvalidTransition({ reason: "progress 需要 note" })
@@ -96,7 +99,7 @@ const layer = Layer.effectDiscard(
       .register({
         [name]: Tool.make({
           description:
-            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped.",
+            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped. Use 'pause' to suspend the queue yourself when progress is deadlocked and needs the user's decision — never skip or block real units just to escape a stuck state.",
           input: Input,
           output: Output,
           toModelOutput: ({ output }) => [{ type: "text", text: toModelOutput(output) }],

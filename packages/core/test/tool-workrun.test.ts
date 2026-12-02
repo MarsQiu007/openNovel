@@ -193,6 +193,25 @@ describe("WorkRunTool", () => {
     }),
   )
 
+  it.effect("pause 挂起活动队列，挂起后守卫与领取停止", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      const workrun = yield* SessionWorkRun.Service
+      yield* settleTool(registry, call({ action: "create", goal: "g", items: ["a", "b"] }))
+
+      const paused = yield* settleTool(registry, call({ action: "pause" }))
+      expect(runOf(paused).status).toBe("paused")
+
+      expect(yield* executeTool(registry, call({ action: "claim" }))).toEqual({
+        type: "error",
+        value: "工作队列已暂停（连续受阻熔断或人工挂起）：请排查受阻原因、恢复队列后再操作",
+      })
+      const decision = yield* workrun.guardDecide(sessionID, { continuationLimit: 99, noProgressLimit: 99 })
+      expect(decision).toEqual({ action: "stop", reason: "no_run" })
+    }),
+  )
+
   it.effect("progress 覆盖笔记，finish 校验未终结单元，完结后无活动队列", () =>
     Effect.gen(function* () {
       yield* setup
