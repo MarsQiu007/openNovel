@@ -125,7 +125,7 @@ describe("import_split_window", () => {
     const result = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(result.output).toContain("存档警示")
     expect(result.output).toContain("缺失的右引号")
-    expect(result.output).toContain("先修复原文再继续")
+    expect(result.output).toContain("MUST NOT 修改存档原文")
     expect(result.metadata?.window_cursor).toBe(0)
   })
 
@@ -312,14 +312,16 @@ describe("import_split_extract", () => {
     )
   })
 
-  test("引号未闭合处收章被拒绝", async () => {
+  test("引号未闭合处收章容错放行并给出定位警告", async () => {
     const text = "他说：“今天来。明天走。"
     await setupAiBook(text)
-    await expectFailure(
-      importSplitTools.import_split_extract.execute({ novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 1 }, toolCtx()),
-      "content_rejected",
-      "引号未闭合",
+    const result = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 1 },
+      toolCtx(),
     )
+    expect(result.output).toContain("引号警示")
+    expect(result.output).toContain("MUST NOT 修改存档原文")
+    expect(String(result.metadata?.quote_warning)).toContain("“")
   })
 
   test("游标已推进时拒绝过期窗口", async () => {

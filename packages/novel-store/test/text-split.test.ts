@@ -5,7 +5,7 @@
  * 全文无切点单跨度、区间引号闭合判定。
  */
 import { describe, test, expect } from "bun:test"
-import { isQuoteBalanced, splitSentenceSpans } from "../src/text-split.js"
+import { findOpenQuotes, isQuoteBalanced, splitSentenceSpans } from "../src/text-split.js"
 
 describe("splitSentenceSpans", () => {
   test("按句末标点切分且跨度覆盖全文", () => {
@@ -109,5 +109,31 @@ describe("isQuoteBalanced", () => {
 
   test("引号未闭合区间为假", () => {
     expect(isQuoteBalanced("他说：“你好。", 0, 7)).toBe(false)
+  })
+})
+
+describe("findOpenQuotes", () => {
+  test("平衡区间无开放引号", () => {
+    expect(findOpenQuotes("他说：“你好。”", 0, 8)).toEqual([])
+  })
+
+  test("定位未闭合的异形左引号", () => {
+    const opens = findOpenQuotes("他说：“今天来。明天走。", 0, 13)
+    expect(opens).toEqual([{ char: "“", at: 3 }])
+  })
+
+  test("异形左引号被直引号错配闭合时两处同时定位", () => {
+    // 原文错字：「“伴侣……"」左引号为异形、闭合为直引号——异形配对悬空且直引号奇偶开放
+    const text = "“伴侣……" + '"' + " 指针转动。"
+    const opens = findOpenQuotes(text, 0, text.length)
+    expect(opens).toEqual([
+      { char: "“", at: 0 },
+      { char: '"', at: 5 },
+    ])
+  })
+
+  test("超过 500 字的开放自动闭合并从结果消失", () => {
+    const text = "“" + "长".repeat(600)
+    expect(findOpenQuotes(text, 0, text.length)).toEqual([])
   })
 })

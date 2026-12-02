@@ -14,7 +14,7 @@ import { join } from "path"
 import { Schema } from "effect"
 import { and, eq } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
-import { buildWordPrefix, isQuoteBalanced, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
+import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
 import { BARE_NUMBER_HEADING, looksLikeHeadingLine, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
 import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { defineTool } from "../../v2/effect/tool.js"
@@ -195,7 +195,21 @@ function diagnoseQuotes(text: string): string | null {
     if (count % 2 !== 0) problems.push(char + " 奇数个（" + count + "）")
   }
   if (problems.length === 0) return null
-  return "存档引号不配对：" + problems.join("；") + "。组章在引号处卡点时先核对这些位置（缺失右引号导致引号未闭合会被硬校验拒绝；多余右引号已被配平容错忽略，清洗时应顺手修复）。"
+  return "存档引号不配对：" + problems.join("；") + "。缺右引号由 extract 容错放行并给出定位警告、cleaner 清洗时在章文本补配修复；多余右引号已被配平容错忽略。MUST NOT 修改存档原文（只读真源，改动会使句流单元与游标错位）。"
+}
+
+/**
+ * 引号开放警示：收章处未闭合引号的定位与上下文（供 cleaner 在章文本补配修复）。
+ * 原文错字（缺右引号、异形/直引号错配）不应卡死组章——句末标点校验已保证收章是完整句子，
+ * 对话中途收章由 cutter 语义边界约束，引号配对问题降级为警告。
+ */
+function quoteOpenWarning(text: string, start: number, end: number): string | null {
+  const opens = findOpenQuotes(text, start, end)
+  if (opens.length === 0) return null
+  const details = opens
+    .map((open) => "「" + open.char + "」于偏移 " + open.at + "（…" + text.slice(Math.max(start, open.at - 20), open.at + 20).replace(/\s+/g, " ") + "…）")
+    .join("；")
+  return "⚠ 引号警示：收章处引号未闭合（已容错放行）：" + details + "。多为原文缺右引号或异形/直引号错配——cleaner 清洗时在章文本中补配修复，MUST NOT 修改存档原文。"
 }
 
 /** 章题序号前缀（第N章/回/节/卷/部）与同名自编号（k）：拟题书的序号与同名编号由执行器统一编排，模型输出一律剥离。 */
@@ -393,7 +407,7 @@ export const importSplitTools = {
         lines.push("⚠ 存档警示：窗口后的剩余内容包含超大句流单元（约 " + nextUnitWordCount + " 字），可能是句末标点缺失或残留噪声；这不是全书末尾，需继续组章或先修复原文。")
       }
       if (startIdx === context.units.length - 1 && context.units[startIdx].end === context.text.length && !context.units[startIdx].heading) {
-        lines.push("⚠ 存档警示：拆章游标之后没有任何引号闭合的句末切点——原文可能存在缺失的右引号（引号未闭合），后续组章会被硬校验拒绝。请先修复原文再继续，或确认后跳过该缺陷段。")
+        lines.push("⚠ 存档警示：拆章游标之后没有任何引号闭合的句末切点——原文可能存在缺失的右引号（引号未闭合）。组章对此容错（extract 放行并给出定位警告、cleaner 在章文本补配修复），MUST NOT 修改存档原文——存档是只读真源，改动会使句流单元与游标错位。")
       }
       const oversizeSentence = context.units.slice(range.startIdx, range.endIdx + 1).find((unit) => unit.end - unit.start > QUOTE_MAX_OPEN_CHARS)
       if (oversizeSentence !== undefined)
@@ -471,8 +485,7 @@ export const importSplitTools = {
       const lastChar = context.text.slice(chapterStart, chapterEnd).trimEnd().at(-1)
       if (lastChar === undefined || !SENTENCE_CUT_CHARS.has(lastChar))
         throw toolFailure("content_rejected", "章末句硬校验失败：末字符不是句末标点，不得在句中收章。")
-      if (!isQuoteBalanced(context.text, chapterStart, chapterEnd))
-        throw toolFailure("content_rejected", "章末句硬校验失败：收章处引号未闭合，不得在对话中途收章。")
+      const quoteWarning = quoteOpenWarning(context.text, chapterStart, chapterEnd)
       const rawSlice = context.text.slice(chapterStart, chapterEnd)
       const cutOffsets = (args.segments ?? []).map((segment) => context.units[range.startIdx + segment - 1].start - chapterStart)
       const paragraphs = buildParagraphs(rawSlice, cutOffsets)
@@ -517,6 +530,7 @@ export const importSplitTools = {
         output: [
           "已切出章文本：约 " + rawWordCount + " 字、" + paragraphs.length + " 段。",
           softHint,
+          ...(quoteWarning !== null ? [quoteWarning] : []),
           ...(startUnit.volumeHeading ? ["本窗口以卷题「" + startUnit.headingTitle + "」开篇：卷由执行器自动创建并归属本章，卷题行保留在章文本中。"] : []),
           titleHint !== null
             ? isPureOrdinalHeading(titleHint)
@@ -534,6 +548,7 @@ export const importSplitTools = {
           paragraph_count: paragraphs.length,
           chapter_text: chapterText,
           title_hint: titleHint,
+          quote_warning: quoteWarning,
         },
       }
     },
@@ -562,8 +577,7 @@ export const importSplitTools = {
       const lastChar = slice.trimEnd().at(-1)
       if (lastChar === undefined || !SENTENCE_CUT_CHARS.has(lastChar))
         throw toolFailure("content_rejected", "落章硬校验失败：章末偏移不在句末标点之后。")
-      if (!isQuoteBalanced(context.text, cursor, endOffset))
-        throw toolFailure("content_rejected", "落章硬校验失败：章末偏移处引号未闭合。")
+      const quoteWarning = quoteOpenWarning(context.text, cursor, endOffset)
       const sliceWordCount = countWords(slice)
       const rawWordCount = requireInt(args.raw_word_count, "raw_word_count", 1, Number.MAX_SAFE_INTEGER)
       if (rawWordCount !== sliceWordCount)
@@ -662,6 +676,7 @@ export const importSplitTools = {
             (chapter.volumeTitle !== null ? "，归属卷「" + chapter.volumeTitle + "」" : "") + "。" +
             (chapter.renumbered ? "上一章与本章同名，已统一编号为（1）（2）。" : ""),
           "拆章游标推进至 " + endOffset + "，剩余约 " + remaining + " 字" + (remaining === 0 ? "，全书组章完成。" : "。"),
+          ...(quoteWarning !== null ? [quoteWarning] : []),
         ].join("\n"),
         metadata: {
           novel_id: context.novelId,
@@ -671,6 +686,7 @@ export const importSplitTools = {
           word_count: wordCount,
           split_cursor: endOffset,
           remaining_word_count: remaining,
+          quote_warning: quoteWarning,
         },
       }
     },

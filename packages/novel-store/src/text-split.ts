@@ -149,3 +149,35 @@ export function isQuoteBalanced(text: string, start: number, end: number): boole
   for (let index = start; index < end; index++) tracker.feed(text[index])
   return tracker.balanced()
 }
+
+/** 未闭合引号定位：区间终点处仍开放的引号字符与绝对偏移，判定规则与 makeQuoteTracker 一致（孤儿右引号钳位、超 500 字自动闭合）。 */
+export function findOpenQuotes(text: string, start: number, end: number): { readonly char: string; readonly at: number }[] {
+  const balances = QUOTE_PAIRS.map(() => 0)
+  const openedAt: number[] = QUOTE_PAIRS.map(() => -1)
+  const straight = new Map<string, number>()
+  for (let index = start; index < end; index++) {
+    const char = text[index]
+    for (let pair = 0; pair < QUOTE_PAIRS.length; pair++) {
+      if (char === QUOTE_PAIRS[pair][0]) balances[pair]++
+      if (char === QUOTE_PAIRS[pair][1]) balances[pair] = Math.max(0, balances[pair] - 1)
+      if (balances[pair] === 0) openedAt[pair] = -1
+      else {
+        if (openedAt[pair] < 0) openedAt[pair] = index
+        if (index - openedAt[pair] >= QUOTE_MAX_OPEN_CHARS) {
+          balances[pair] = 0
+          openedAt[pair] = -1
+        }
+      }
+    }
+    if (STRAIGHT_QUOTES.has(char)) {
+      if (straight.has(char)) straight.delete(char)
+      else straight.set(char, index)
+    }
+    for (const [quote, at] of straight) if (index - at >= QUOTE_MAX_OPEN_CHARS) straight.delete(quote)
+  }
+  const opens: { char: string; at: number }[] = []
+  for (let pair = 0; pair < QUOTE_PAIRS.length; pair++)
+    if (balances[pair] > 0 && openedAt[pair] >= 0) opens.push({ char: QUOTE_PAIRS[pair][0], at: openedAt[pair] })
+  for (const [quote, at] of straight) opens.push({ char: quote, at })
+  return opens
+}
