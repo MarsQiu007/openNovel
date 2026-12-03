@@ -49,6 +49,8 @@
 
 原生消息直接复用 `toLLMMessages` 的既有 assistant/tool 转换，不能从序列化文本反向构造工具调用。recent 行与压缩后当前行分组解码：任一 recent 旧消息解码失败时丢弃整个 recent 组并退回仅摘要，当前行仍保持既有严格错误语义，避免旧隐藏消息升级后阻断会话。
 
+原生 recent 恢复后，`plan` 增加无新内容保护：存在最新完成压缩时，必须至少有了一条 `seq` 更大的非 compaction 消息才允许新计划。否则第一次压缩后、原始 continuation 尚未发出前会立即重复压缩；连续 queued 操作也会反复摘要同一批 recent。新用户消息、压缩后 assistant 或新 system 更新都满足新内容条件，不改变正常后续压缩。
+
 ### 4. checkpoint 只包含摘要，旧记录安全降级
 
 完成态 compaction 的 checkpoint 改为仅含 `<summary>`，移除 `<recent-context>` 与“serialized record”说明。新记录的 recent 由后续原生消息承担；没有 `recentStartID` 的旧记录或起点解析失败时只提供摘要。
@@ -57,7 +59,7 @@
 
 ### 5. 压缩是水位锚点硬边界，估算跟随实际投影
 
-`findAnchor` 扫描到完成态 compaction（含无 status 的旧完成记录）即停止，与 agent/model 切换一样使更早 usage 失效；queued/running/failed/interrupted 不是历史边界，不得误伤其后的有效锚点。否则原生重放的旧 assistant 会携带压缩前完整请求的 usage，造成压缩后水位被错误当成已测量。
+`findAnchor` 先记录最新完成态 compaction（含无 status 的旧完成记录）的 `seq`。候选 assistant 只有在 `entry.seq > compactionSeq` 时才可作为压缩后锚点；扫描到完成态 compaction 后停止。这样即使原生 recent 在逻辑数组中位于 checkpoint 之后，也不会凭数组位置误选旧 assistant。queued/running/failed/interrupted 不是历史边界，不得误伤其后的有效锚点。
 
 compaction 的保守估算只计算摘要，不再计算序列化 recent；原生 recent 由各自消息独立估算。没有新锚点时估算完整实际投影，有新锚点时沿用既有后缀估算。
 
@@ -77,7 +79,7 @@ runner 与摘要器的边界必须明确：序列化 recent 只用于摘要生�
 ## Risks / Trade-offs
 
 - **旧记录尾部细节减少**：仅摘要是有意的安全降级，避免继续注入危险格式；新压缩恢复完整原生尾部。
-- **历史数组不再严格按 seq 递增**：runner 投影本来就代表逻辑上下文而非数据库存储顺序；以消息类型作为水位边界，不依赖 seq 判断锚点。公共分页仍严格按 seq。
+- **历史数组不再严格按 seq 递增**：runner 投影本来就代表逻辑上下文而非数据库存储顺序；水位以完成压缩的 `seq` 区分原生 recent 与后续新消息，不依赖数组位置。公共分页仍严格按 seq。
 - **起点或旧消息异常**：所有缺失、跨会话、越界和 recent 解码失败情况统一仅摘要降级，不抛错、不阻断会话；压缩后当前消息的错误处理不变。
 - **原生工具结果体积恢复**：recent 总预算仍由现有 `DEFAULT_KEEP_TOKENS` 控制，但切分与候选校验改用原生保守估算；大型消息可完全留给摘要器，原生重放不突破尾部预算。
 
@@ -89,3 +91,11 @@ runner 与摘要器的边界必须明确：序列化 recent 只用于摘要生�
 - 降级测试：旧记录、缺失起点、跨会话起点、越界起点和 recent 解码失败均仅摘要且不回退到序列化 recent。
 - 水位测试：压缩前 usage 失效、摘要和原生 recent 不双算、新 assistant usage 恢复实测锚点、未完成压缩操作不误切锚点。
 - 聚焦回归：core 的 compaction/history/runner-message/watermark 测试与 `bun typecheck`；公开 Schema 变更后重新生成 client 与 legacy JS SDK。
+
+## Final Verification
+
+- `packages/core` 相关 11 个测试文件共 164 个测试通过，覆盖 runner 集成、前台/后台压缩、历史重放、公共时间线、恢复与水位。
+- `packages/core`、`packages/schema`、`packages/client` 的 `bun typecheck` 均通过。
+- 仓库根对全部手写变更 TypeScript 文件运行 oxlint，0 error；warnings 为相关既有测试文件的既有风格问题。
+- `packages/client` 与 `packages/sdk/js` 已重新生成，生成 diff 仅包含可选 `recentStartID` 及其派生类型。
+- runner 集成测试额外发现并修复了无新消息时重复压缩同一原生尾部的问题；原始 continuation 与连续 queued 操作均恢复正常。
