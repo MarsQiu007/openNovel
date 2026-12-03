@@ -312,6 +312,39 @@ describe("import_split_extract", () => {
     )
   })
 
+  test("区域超硬上限时强边界让位于字数闸门", async () => {
+    // 第一章到第二章之间约 3850 字（>3500）：一章收纳不下，允许区域内收章
+    const oversize = ["第一章 开始", "他说了一句话。".repeat(650), "第二章 继续", "他继续前行。".repeat(100)].join("\n\n")
+    await setupAiBook(oversize)
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win.output).toContain("强边界让位于字数闸门")
+    // 区域内收章（非强边界点）放行
+    const ok = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 300 },
+      toolCtx(),
+    )
+    expect(Number(ok.metadata?.raw_word_count)).toBeGreaterThan(1500)
+    // 强收在章题行前一句（约 3850 字）被硬上限拒绝
+    await expectFailure(
+      importSplitTools.import_split_extract.execute({ novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 651 }, toolCtx()),
+      "content_rejected",
+      "超出硬上限",
+    )
+  })
+
+  test("原书完整短章收章不受硬下限拒绝", async () => {
+    // 第一章仅约 10 字（原书短章），后文充足：收章于强边界点不受 1500 字下限限制
+    const shortChapter = ["第一章 短章", "只有两句。很短。", "第二章 长章", "他推开门。".repeat(600)].join("\n\n")
+    await setupAiBook(shortChapter)
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win.output).toContain("原书完整短章")
+    const ok = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 3 },
+      toolCtx(),
+    )
+    expect(ok.metadata?.title_hint).toContain("第一章")
+  })
+
   test("含 ？ 的连续章题行按章号接续识别为章题强边界", async () => {
     const punctuated = [
       "第七章 U盘",
@@ -462,28 +495,30 @@ describe("import_split_commit", () => {
     expect(row?.title).toBe("第1章 启程")
   })
 
-  test("修复后字数偏差超 10% 拒绝落章", async () => {
+  test("修复后字数偏差超 10% 按存档原文保底落章并警告", async () => {
     await setupAiBook(TEXT_PLAIN)
     const extract = await importSplitTools.import_split_extract.execute(
       { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
       toolCtx(),
     )
     const metadata = extract.metadata
-    await expectFailure(
-      importSplitTools.import_split_commit.execute(
-        {
-          novel_id: NOVEL_ID,
-          title: "夜访",
-          content: "他推开了门。屋内一片漆黑，伸手不见五指，他摸索着找到了墙上的开关，灯亮了起来，照亮了整个房间。",
-          window_cursor: 0,
-          end_offset: Number(metadata?.end_offset),
-          raw_word_count: Number(metadata?.raw_word_count),
-        },
-        toolCtx(),
-      ),
-      "content_rejected",
-      "超过 10% 上限",
+    // 模拟模型转写截断：提交内容只剩开头一句，偏差超 10%
+    const committed = await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "夜访",
+        content: "他推开了门。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
     )
+    expect(committed.output).toContain("按存档原文落章保底")
+    expect(committed.metadata?.clean_fallback).toBe(true)
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toContain("屋内一片漆黑")
+    expect(row?.content).not.toContain("他推开了门")
   })
 
   test("raw_word_count 与存档切片不符时拒绝", async () => {
