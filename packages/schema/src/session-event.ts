@@ -502,6 +502,8 @@ export namespace Compaction {
       reason: Started.data.fields.reason,
       text: Schema.String,
       recent: Schema.String,
+      // 原生 recent 的首条消息 ID：runner 据此重放原始消息而非序列化文本
+      recentStartID: SessionMessage.ID.pipe(optional),
       // 摘要调用实测 usage（可选）：应用后台候选或前台摘要返回时携带，projector 落到消息上
       usage: Schema.optional(Usage),
     },
