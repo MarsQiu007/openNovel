@@ -974,6 +974,7 @@ export type SessionsContextOutput = {
         readonly status?: "queued" | "running" | "completed" | "failed" | "interrupted"
         readonly summary: string
         readonly recent: string
+        readonly recentStartID?: string
         readonly error?: { readonly type: string; readonly message: string } | null
         readonly cause?: "user" | "restart" | null
         readonly usage?: {
@@ -1492,6 +1493,7 @@ export type SessionsHistoryOutput = {
           readonly reason: "auto" | "manual"
           readonly text: string
           readonly recent: string
+          readonly recentStartID?: string
           readonly usage?: {
             readonly input: number
             readonly output: number
@@ -2072,6 +2074,7 @@ export type SessionsEventsOutput =
         readonly reason: "auto" | "manual"
         readonly text: string
         readonly recent: string
+        readonly recentStartID?: string
         readonly usage?:
           | {
               readonly input: number
@@ -2317,6 +2320,7 @@ export type SessionsMessageOutput = {
         readonly status?: "queued" | "running" | "completed" | "failed" | "interrupted"
         readonly summary: string
         readonly recent: string
+        readonly recentStartID?: string
         readonly error?: { readonly type: string; readonly message: string } | null
         readonly cause?: "user" | "restart" | null
         readonly usage?: {
@@ -2574,6 +2578,7 @@ export type MessagesListOutput = {
         readonly status?: "queued" | "running" | "completed" | "failed" | "interrupted"
         readonly summary: string
         readonly recent: string
+        readonly recentStartID?: string
         readonly error?: { readonly type: string; readonly message: string } | null
         readonly cause?: "user" | "restart" | null
         readonly usage?: {
