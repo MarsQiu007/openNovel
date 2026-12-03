@@ -622,6 +622,7 @@ export type GlobalEvent = {
           reason: "auto" | "manual"
           text: string
           recent: string
+          recentStartID?: string
           usage?: {
             input: number
             output: number
@@ -3032,6 +3033,7 @@ export type SyncEventSessionNextCompactionEnded = {
       reason: "auto" | "manual"
       text: string
       recent: string
+      recentStartID?: string
       usage?: {
         input: number
         output: number
@@ -3468,6 +3470,7 @@ export type SessionMessageCompaction = {
   status?: "queued" | "running" | "completed" | "failed" | "interrupted"
   summary: string
   recent: string
+  recentStartID?: string
   error?: {
     type: string
     message: string
@@ -4161,6 +4164,7 @@ export type SessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    recentStartID?: string
     usage?: {
       input: number
       output: number
@@ -7356,6 +7360,7 @@ export type EventSessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    recentStartID?: string
     usage?: {
       input: number
       output: number
