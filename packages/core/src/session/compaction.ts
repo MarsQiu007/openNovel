@@ -170,8 +170,9 @@ export const fingerprint = (input: { readonly model: Model; readonly buffer: num
  *  fork 压缩后周期起点无从观测（历史已重置、无会话级 usage 台账），按 cycleStart = 0 退化为 trigger / 2。 */
 export const backgroundStartLine = (trigger: number) => trigger - Math.min(60_000, Math.floor(trigger / 2))
 
-/** 消息粒度的 head/recent 切分：recent 取末尾整段消息共 tokens 预算，head 为其余送入摘要器的部分。
- * 整段切分保证缩减阶梯可以按消息丢弃最旧 head，且不会把同一段交换同时留在摘要与尾部两处。
+/** 消息粒度的 head/recent 切分：recent 按原生消息保守估算累计 tokens 预算，head 为其余送入摘要器的部分。
+ * 序列化文本仅供摘要器使用；整段切分保证缩减阶梯可以按消息丢弃最旧 head，
+ * 且不会把同一段交换同时留在摘要与尾部两处。
  */
 const select = (
   entries: readonly Entry[],
@@ -181,18 +182,19 @@ const select = (
   readonly head: readonly string[]
   readonly headEntries: readonly Entry[]
   readonly recent: string
+  readonly recentTokens: number
   readonly keepStartID: SessionMessage.ID | undefined
 } | undefined => {
   const conversation = entries.flatMap((entry) => {
     if (entry.message.type === "compaction") return []
     const text = serialize(entry.message, toolMaxChars)
-    return text ? [{ entry, text }] : []
+    return text ? [{ entry, text, nativeTokens: estimate(entry.message) }] : []
   })
   if (conversation.length === 0) return undefined
   let total = 0
   let cut = conversation.length
   for (let index = conversation.length - 1; index >= 0; index--) {
-    const next = total + Token.estimate(conversation[index].text)
+    const next = total + conversation[index].nativeTokens
     if (next > tokens) break
     total = next
     cut = index
@@ -201,6 +203,7 @@ const select = (
     head: conversation.slice(0, cut).map((item) => item.text),
     headEntries: conversation.slice(0, cut).map((item) => item.entry),
     recent: conversation.slice(cut).map((item) => item.text).join("\n\n"),
+    recentTokens: total,
     /** 保留起点：recent 段首条消息 ID。后台候选用它校验「自快照以来零变更」才无损应用。 */
     keepStartID: conversation[cut]?.entry.message.id,
   }
@@ -229,18 +232,25 @@ export const engine = (dependencies: {
   /**
    * 压缩执行计划（纯函数）：可行返回摘要 prompt 所需的上下文与后台候选快照字段，不可行返回 undefined。
    * compactAfterOverflow / shouldAutoCompact / 后台候选共用同一判定，保证「入队前可判定」「执行时可执行」
-   * 「快照可校验」一致：空会话、无 head 且无上一摘要、摘要 prompt 本身超窗三种注定失败的情形都挡在执行前。
+   * 「快照可校验」一致：空会话、无 head 且无上一摘要、摘要 prompt 本身超窗，以及完成压缩后
+   * 没有新增普通消息等注定失败或重复的情形都挡在执行前。
    */
   const plan = (input: Input) => {
     const context = input.model.route.defaults.limits?.context
     if (context === undefined || context <= 0) return undefined
     const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    const selected = select(input.entries, config.tokens)
-    const previousSummary = input.entries.find(
+    const previous = input.entries.findLast(
       (entry) =>
         entry.message.type === "compaction" &&
         (entry.message.status === undefined || entry.message.status === "completed"),
-    )?.message
+    )
+    const previousSummary = previous?.message
+    if (
+      previous !== undefined &&
+      !input.entries.some((entry) => entry.seq > previous.seq && entry.message.type !== "compaction")
+    )
+      return undefined
+    const selected = select(input.entries, config.tokens)
     if (!selected || (selected.head.length === 0 && previousSummary?.type !== "compaction")) return undefined
     const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS)
     const promptFor = (head: readonly string[]) =>
@@ -268,7 +278,7 @@ export const engine = (dependencies: {
       firstMessageID: input.entries[0]?.message.id,
       keepStartID: selected.keepStartID,
       tailLimit: Math.floor(trigger * 0.4),
-      tailTokens: Token.estimate(selected.recent),
+      tailTokens: selected.recentTokens,
       fingerprint: fingerprint({ model: input.model, buffer: config.buffer, tokens: config.tokens }),
     }
   }
@@ -438,6 +448,7 @@ export const make = (dependencies: Dependencies) => {
         reason,
         text: result.text,
         recent: prepared.selected.recent,
+        ...(prepared.keepStartID === undefined ? {} : { recentStartID: prepared.keepStartID }),
         ...(result.usage === undefined ? {} : { usage: result.usage }),
       })
       return { status: "completed" as const, messageID }
@@ -475,6 +486,7 @@ export const make = (dependencies: Dependencies) => {
       reason,
       text: candidate.text,
       recent: prepared.selected.recent,
+      ...(prepared.keepStartID === undefined ? {} : { recentStartID: prepared.keepStartID }),
       ...(candidate.usage === undefined ? {} : { usage: candidate.usage }),
     })
     return { status: "completed" as const, messageID }

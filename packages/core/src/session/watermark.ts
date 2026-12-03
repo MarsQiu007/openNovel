@@ -67,7 +67,7 @@ const estimateMessage = (message: SessionMessage.Message) => {
     case "shell":
       return estimateText(`${message.command}\n${message.output}`)
     case "compaction":
-      return estimateText(`${message.summary}\n${message.recent}`)
+      return message.status !== undefined && message.status !== "completed" ? 0 : estimateText(message.summary)
     case "assistant":
       return message.content.reduce(
         (sum, part) =>
@@ -103,10 +103,15 @@ const isAnchor = (
   message.tokens.input + message.tokens.cache.read + message.tokens.cache.write > 0
 
 export const findAnchor = (entries: readonly Entry[], model: Model.Ref, agent: string) => {
+  const isBoundary = (message: SessionMessage.Message) =>
+    message.type === "compaction" && (message.status === undefined || message.status === "completed")
+  const compactionSeq = entries.findLast((entry) => isBoundary(entry.message))?.seq
   for (let index = entries.length - 1; index >= 0; index--) {
     const message = entries[index].message
     if (message.type === "agent-switched" || message.type === "model-switched") return undefined
-    if (isAnchor(message, model, agent)) return { index, message }
+    if (isBoundary(message)) return undefined
+    if (isAnchor(message, model, agent) && (compactionSeq === undefined || entries[index].seq > compactionSeq))
+      return { index, message }
   }
   return undefined
 }

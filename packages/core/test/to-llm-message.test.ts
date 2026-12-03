@@ -30,6 +30,8 @@ describe("toLLMMessages compaction handling", () => {
       const result = toLLMMessages([message], model)
       expect(result).toHaveLength(1)
       expect(JSON.stringify(result[0])).toContain("conversation-checkpoint")
+      expect(JSON.stringify(result[0])).not.toContain("recent-context")
+      expect(JSON.stringify(result[0])).not.toContain("\nrecent\n")
     }
   })
 
