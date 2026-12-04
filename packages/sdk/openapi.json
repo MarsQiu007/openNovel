@@ -28484,6 +28484,10 @@
                       "recent": {
                         "type": "string"
                       },
+                      "recentStartID": {
+                        "type": "string",
+                        "pattern": "^msg_"
+                      },
                       "usage": {
                         "type": "object",
                         "properties": {
@@ -35821,6 +35825,10 @@
                   "recent": {
                     "type": "string"
                   },
+                  "recentStartID": {
+                    "type": "string",
+                    "pattern": "^msg_"
+                  },
                   "usage": {
                     "type": "object",
                     "properties": {
@@ -37109,6 +37117,10 @@
           },
           "recent": {
             "type": "string"
+          },
+          "recentStartID": {
+            "type": "string",
+            "pattern": "^msg_"
           },
           "error": {
             "type": "object",
@@ -39115,6 +39127,10 @@
               },
               "recent": {
                 "type": "string"
+              },
+              "recentStartID": {
+                "type": "string",
+                "pattern": "^msg_"
               },
               "usage": {
                 "type": "object",
@@ -45336,6 +45352,10 @@
           },
           "splitRange": {
             "$ref": "#/components/schemas/NovelNovelImportSplitRange"
+          },
+          "splitMode": {
+            "type": "string",
+            "enum": ["fast", "ai"]
           }
         },
         "required": ["dataUrl", "filename", "cleanEnabled"],
@@ -45434,6 +45454,25 @@
         ],
         "additionalProperties": false
       },
+      "NovelNovelImportAiEstimate": {
+        "type": "object",
+        "properties": {
+          "estimatedChapters": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "llmCalls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokenEstimate": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["estimatedChapters", "llmCalls", "tokenEstimate"],
+        "additionalProperties": false
+      },
       "NovelNovelImportPreview": {
         "type": "object",
         "properties": {
@@ -45461,6 +45500,13 @@
           },
           "previewToken": {
             "type": "string"
+          },
+          "splitMode": {
+            "type": "string",
+            "enum": ["fast", "ai"]
+          },
+          "aiEstimate": {
+            "$ref": "#/components/schemas/NovelNovelImportAiEstimate"
           }
         },
         "required": ["suggestedTitle", "encoding", "volumes", "issues", "cleanSummary", "previewToken"],
@@ -45496,6 +45542,10 @@
           },
           "splitRange": {
             "$ref": "#/components/schemas/NovelNovelImportSplitRange"
+          },
+          "splitMode": {
+            "type": "string",
+            "enum": ["fast", "ai"]
           }
         },
         "required": ["previewToken", "title", "dataUrl", "filename", "cleanEnabled"],
@@ -45526,6 +45576,10 @@
             "items": {
               "$ref": "#/components/schemas/NovelNovelImportIssue"
             }
+          },
+          "splitMode": {
+            "type": "string",
+            "enum": ["fast", "ai"]
           }
         },
         "required": ["novelId", "title", "volumeCount", "chapterCount", "cleanSummary", "issues"],
@@ -49307,6 +49361,10 @@
               },
               "recent": {
                 "type": "string"
+              },
+              "recentStartID": {
+                "type": "string",
+                "pattern": "^msg_"
               },
               "usage": {
                 "type": "object",
