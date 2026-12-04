@@ -5,6 +5,8 @@ import * as OpenAIChat from "@opennovel-ai/llm/protocols/openai-chat"
 import { Config } from "@opennovel-ai/core/config"
 import { ConfigCompaction } from "@opennovel-ai/core/config/compaction"
 import type { EventV2 } from "@opennovel-ai/core/event"
+import { ModelV2 } from "@opennovel-ai/core/model"
+import { ProviderV2 } from "@opennovel-ai/core/provider"
 import { SessionCompaction } from "@opennovel-ai/core/session/compaction"
 import { SessionMessage } from "@opennovel-ai/core/session/message"
 import { SessionSchema } from "@opennovel-ai/core/session/schema"
@@ -123,7 +125,7 @@ const entry = (seq: number, text: string) => ({
   }),
 })
 
-const ladderInput = (entries: readonly { seq: number; message: SessionMessage.User }[]) => ({
+const ladderInput = (entries: readonly { seq: number; message: SessionMessage.Message }[]) => ({
   sessionID: SessionSchema.ID.make("ses_ladder"),
   messageID: SessionMessage.ID.make("msg_ladder_op"),
   entries,
@@ -160,6 +162,75 @@ test("summary ladder shrinks the request step by step after provider overflow re
   const ended = published.find((event) => event.type === "session.next.compaction.ended")
   expect(ended?.data.text).toBe(SUMMARY_GOOD)
   expect(published.some((event) => event.type === "session.next.compaction.failed")).toBe(false)
+})
+
+test("foreground and candidate completion persist the native recent boundary", async () => {
+  const entries = Array.from({ length: 40 }, (_, index) => entry(index + 1, `work item ${index + 1} `.repeat(120)))
+  const input = ladderInput(entries)
+
+  const foreground = makeSummarizer([textReply(SUMMARY_GOOD)])
+  const expected = foreground.compaction.plan(input)?.keepStartID
+  expect(expected).toBeDefined()
+  await Effect.runPromise(foreground.compaction.compactAfterOverflow(input))
+  const foregroundEnded = foreground.published.find((event) => event.type === "session.next.compaction.ended")
+  expect(foregroundEnded?.data.recentStartID).toBe(expected)
+
+  const candidate = makeSummarizer([])
+  await Effect.runPromise(candidate.compaction.applyCandidate(input, { text: SUMMARY_GOOD, usage: undefined }, "auto"))
+  const candidateEnded = candidate.published.find((event) => event.type === "session.next.compaction.ended")
+  expect(candidateEnded?.data.recentStartID).toBe(expected)
+})
+
+test("native recent budget rejects a tool result hidden by serialized truncation", () => {
+  const compaction = makeSummarizer([]).compaction
+  const largeTool = SessionMessage.Assistant.make({
+    id: SessionMessage.ID.make("msg_large_tool"),
+    type: "assistant",
+    agent: "writer",
+    model: { id: ModelV2.ID.make("ladder"), providerID: ProviderV2.ID.make("fake") },
+    content: [
+      SessionMessage.AssistantTool.make({
+        type: "tool",
+        id: "tool_large",
+        name: "read",
+        state: SessionMessage.ToolStateCompleted.make({
+          status: "completed",
+          input: { path: "large.txt" },
+          content: [{ type: "text", text: "x".repeat(40_000) }],
+          structured: {},
+        }),
+        time: { created: DateTime.makeUnsafe(0) },
+      }),
+    ],
+    time: { created: DateTime.makeUnsafe(0) },
+  })
+
+  const head = Array.from({ length: 40 }, (_, index) => entry(index + 1, `work item ${index + 1} `.repeat(120)))
+  const planned = compaction.plan(ladderInput([...head, { seq: 41, message: largeTool }]))
+
+  expect(planned?.keepStartID).toBeUndefined()
+  expect(planned?.tailTokens).toBe(0)
+  expect(planned?.selected.head.join("\n")).toContain("[Assistant tool call]: read")
+})
+
+test("compaction plan requires new ordinary content after the latest completed checkpoint", () => {
+  const compaction = makeSummarizer([]).compaction
+  const checkpoint = SessionMessage.Compaction.make({
+    id: SessionMessage.ID.make("msg_existing_checkpoint"),
+    type: "compaction",
+    reason: "auto",
+    status: "completed",
+    summary: SUMMARY_GOOD,
+    recent: "old recent",
+    recentStartID: SessionMessage.ID.make("msg_ladder_1"),
+    time: { created: DateTime.makeUnsafe(0) },
+  })
+  const replayed = entry(1, "replayed recent")
+  const withoutNew = [{ seq: 2, message: checkpoint }, { ...replayed, seq: 1 }]
+  expect(compaction.plan(ladderInput(withoutNew))).toBeUndefined()
+
+  const withNew = [...withoutNew, entry(3, "new request")]
+  expect(compaction.plan(ladderInput(withNew))).toBeDefined()
 })
 
 test("summary ladder gives up after the smallest shrink step", async () => {

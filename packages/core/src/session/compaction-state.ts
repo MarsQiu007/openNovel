@@ -62,6 +62,7 @@ export const transition = (current: SessionMessage.Compaction | undefined, event
           status: "completed",
           summary: event.data.text,
           recent: event.data.recent,
+          ...(event.data.recentStartID === undefined ? {} : { recentStartID: event.data.recentStartID }),
           ...(event.data.usage === undefined ? {} : { usage: event.data.usage }),
           time: { created: event.data.timestamp },
         })
@@ -71,6 +72,7 @@ export const transition = (current: SessionMessage.Compaction | undefined, event
         status: "completed" as const,
         summary: event.data.text,
         recent: event.data.recent,
+        ...(event.data.recentStartID === undefined ? {} : { recentStartID: event.data.recentStartID }),
         ...(event.data.usage === undefined ? {} : { usage: event.data.usage }),
       }
     }

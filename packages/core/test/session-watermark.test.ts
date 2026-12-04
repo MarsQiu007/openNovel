@@ -35,6 +35,17 @@ const variantRef = Schema.decodeUnknownSync(Model.Ref)({
 
 const tokens = { input: 1_000, output: 50, reasoning: 20, cache: { read: 300, write: 100 } }
 
+const compaction = (status?: "queued" | "running" | "completed" | "failed" | "interrupted") =>
+  SessionMessage.Compaction.make({
+    id: SessionMessage.ID.create(),
+    type: "compaction",
+    reason: "auto",
+    ...(status === undefined ? {} : { status }),
+    summary: "压缩摘要",
+    recent: "x".repeat(4_000),
+    time: { created: DateTime.makeUnsafe(1_500) },
+  })
+
 const compute = (entries: SessionWatermark.Entry[], window = 128_000, buffer: number | string = "15%") =>
   SessionWatermark.compute({
     entries,
@@ -123,6 +134,38 @@ describe("SessionWatermark.compute", () => {
 
     const variantMismatch = compute([entry(1, assistant(variantRef, tokens)), entry(2, user("hi"))])
     expect(variantMismatch.source).toBe("estimated")
+  })
+
+  test("完成压缩使原生重放的旧 usage 失效且序列化 recent 不重复计入", () => {
+    const checkpoint = compaction("completed")
+    const oldReply = assistant(current, tokens, [
+      SessionMessage.AssistantText.make({ type: "text", id: "old_text", text: "旧回复" }),
+    ])
+    const watermark = compute([entry(2, checkpoint), entry(1, oldReply), entry(3, user("后续"))])
+
+    expect(watermark.source).toBe("estimated")
+    expect(watermark.measured).toBe(0)
+    expect(watermark.estimated).toBe(
+      SessionWatermark.estimateText("压缩摘要") +
+        SessionWatermark.estimateText("旧回复") +
+        SessionWatermark.estimateText("后续"),
+    )
+  })
+
+  test("压缩后的新 usage 恢复锚点且未完成操作不误切边界", () => {
+    for (const status of ["queued", "running", "failed", "interrupted"] as const) {
+      const watermark = compute([
+        entry(2, compaction("completed")),
+        entry(1, assistant(current, tokens)),
+        entry(3, assistant(current, tokens)),
+        entry(4, compaction(status)),
+        entry(5, user("后续")),
+      ])
+
+      expect(watermark.source).toBe("mixed")
+      expect(watermark.measured).toBe(1_470)
+      expect(watermark.estimated).toBe(SessionWatermark.estimateText("后续"))
+    }
   })
 
   test("未知窗口降级且不伪造触发阈值", () => {

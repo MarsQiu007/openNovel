@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { DateTime } from "effect"
 import { SessionEvent } from "@opennovel-ai/core/session/event"
@@ -71,11 +71,17 @@ describe("SessionMessageUpdater compaction lifecycle", () => {
           reason: "manual",
           text: "summary",
           recent: "recent",
+          recentStartID: SessionMessage.ID.make("msg_recent_start"),
         },
       }
       yield* SessionMessageUpdater.update(adapter, ended as never)
       expect(state.messages).toHaveLength(1)
-      expect(state.messages[0]).toMatchObject({ status: "completed", summary: "summary", recent: "recent" })
+      expect(state.messages[0]).toMatchObject({
+        status: "completed",
+        summary: "summary",
+        recent: "recent",
+        recentStartID: "msg_recent_start",
+      })
     }),
   )
 

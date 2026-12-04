@@ -205,6 +205,8 @@ export const Compaction = Schema.Struct({
   ]).pipe(optional),
   summary: Schema.String,
   recent: Schema.String,
+  // 原生 recent 的首条消息 ID；旧记录无此字段时 runner 仅投影摘要
+  recentStartID: ID.pipe(optional),
   error: Schema.optional(
     Schema.Struct({
       type: Schema.String,

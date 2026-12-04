@@ -1148,9 +1148,9 @@ describe("SessionRunnerLLM", () => {
 
       expect(requests).toHaveLength(2)
       expect(userTexts(requests[0])[0]).toContain("## Objective")
-      expect(userTexts(requests[1])).toHaveLength(1)
+      expect(userTexts(requests[1])).toHaveLength(2)
       expect(userTexts(requests[1])[0]).toContain("<summary>\n## Objective\n- Preserve the task\n</summary>")
-      expect(userTexts(requests[1])[0]).toContain(`[User]: ${"Recent exact request ".repeat(180)}`)
+      expect(userTexts(requests[1])[1]).toContain("Recent exact request ".repeat(180))
 
       const context = yield* (yield* SessionStore.Service).context(sessionID)
       expect(context.map((message) => message.type)).toEqual(["compaction", "assistant"])
@@ -1422,9 +1422,10 @@ describe("SessionRunnerLLM", () => {
       // 三个请求：toolCall turn、压缩摘要流、压缩后重建的 continuation turn
       expect(requests).toHaveLength(3)
       expect(userTexts(requests[1])[0]).toContain("Earlier question")
-      // continuation 的请求上下文只剩压缩锚点（单一消息内带 summary + 保留的近期文本）
-      expect(userTexts(requests[2])).toHaveLength(1)
+      // continuation 先给压缩摘要，再以原生消息保留近期文本，不注入序列化伪调用
+      expect(userTexts(requests[2])).toHaveLength(2)
       expect(userTexts(requests[2])[0]).toContain("<summary>\n## Objective\n- Boundary summary\n</summary>")
+      expect(userTexts(requests[2])[1]).toContain("Boundary request")
 
       const context = yield* session.context(sessionID)
       // 无半截 assistant 改写（压缩前的 toolCall assistant 被锚点截断）、无重复用户消息、原始 turn 只继续一次

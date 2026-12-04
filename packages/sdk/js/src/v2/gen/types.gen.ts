@@ -622,6 +622,7 @@ export type GlobalEvent = {
           reason: "auto" | "manual"
           text: string
           recent: string
+          recentStartID?: string
           usage?: {
             input: number
             output: number
@@ -3032,6 +3033,7 @@ export type SyncEventSessionNextCompactionEnded = {
       reason: "auto" | "manual"
       text: string
       recent: string
+      recentStartID?: string
       usage?: {
         input: number
         output: number
@@ -3468,6 +3470,7 @@ export type SessionMessageCompaction = {
   status?: "queued" | "running" | "completed" | "failed" | "interrupted"
   summary: string
   recent: string
+  recentStartID?: string
   error?: {
     type: string
     message: string
@@ -4161,6 +4164,7 @@ export type SessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    recentStartID?: string
     usage?: {
       input: number
       output: number
@@ -5425,6 +5429,17 @@ export type NovelNovel = {
   contentNature: string
 }
 
+export type NovelPendingSummaryItem = {
+  novelId: string
+  inboxPending: number
+  cleanupPending: number
+  total: number
+}
+
+export type NovelPendingSummaryResult = {
+  items: Array<NovelPendingSummaryItem>
+}
+
 export type NovelCreateNovelInput = {
   title: string
   genre: "玄幻" | "都市" | "仙侠" | "历史" | "科幻" | "悬疑" | "言情" | "游戏"
@@ -6172,6 +6187,7 @@ export type NovelNovelImportAnalyzeInput = {
   encoding?: "utf-8" | "utf-16le" | "utf-16be" | "gb18030" | "big5"
   fallbackFixedLength?: boolean
   splitRange?: NovelNovelImportSplitRange
+  splitMode?: "fast" | "ai"
 }
 
 export type NovelNovelImportChapterPreview = {
@@ -6201,6 +6217,12 @@ export type NovelNovelImportCleanSummary = {
   duplicatesRemoved: number
 }
 
+export type NovelNovelImportAiEstimate = {
+  estimatedChapters: number
+  llmCalls: number
+  tokenEstimate: number
+}
+
 export type NovelNovelImportPreview = {
   suggestedTitle: string
   encoding: "utf-8" | "utf-16le" | "utf-16be" | "gb18030" | "big5"
@@ -6208,6 +6230,8 @@ export type NovelNovelImportPreview = {
   issues: Array<NovelNovelImportIssue>
   cleanSummary: NovelNovelImportCleanSummary
   previewToken: string
+  splitMode?: "fast" | "ai"
+  aiEstimate?: NovelNovelImportAiEstimate
 }
 
 export type NovelNovelImportApplyInput = {
@@ -6219,6 +6243,7 @@ export type NovelNovelImportApplyInput = {
   encoding?: "utf-8" | "utf-16le" | "utf-16be" | "gb18030" | "big5"
   fallbackFixedLength?: boolean
   splitRange?: NovelNovelImportSplitRange
+  splitMode?: "fast" | "ai"
 }
 
 export type NovelNovelImportReport = {
@@ -6228,6 +6253,7 @@ export type NovelNovelImportReport = {
   chapterCount: number
   cleanSummary: NovelNovelImportCleanSummary
   issues: Array<NovelNovelImportIssue>
+  splitMode?: "fast" | "ai"
 }
 
 export type NovelReviewInboxItem = {
@@ -6284,6 +6310,59 @@ export type NovelReviewInboxCandidateMergeInput = {
   pendingIds: Array<string>
   newId?: string
   allowNewCategory?: boolean
+}
+
+export type NovelCleanupProposal = {
+  id: string
+  novelId: string
+  chapterId: string
+  kind: string
+  paragraphIndex: number
+  startOffset: number
+  endOffset: number
+  quote: string
+  replacement: string
+  reason: string
+  confidence: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  status: string
+  failReason: string
+  appliedFromVersionId: string
+  appliedToVersionId: string
+  sourceRunId: string
+  createdAt: number
+  updatedAt: number
+}
+
+export type NovelCleanupProposalCounts = {
+  pending: number
+  applied: number
+  rejected: number
+  failed: number
+  reverted: number
+  total: number
+}
+
+export type NovelCleanupProposalListResult = {
+  items: Array<NovelCleanupProposal>
+  total: number
+  counts: NovelCleanupProposalCounts
+}
+
+export type NovelCleanupProposalItemFailure = {
+  id: string
+  reason: string
+}
+
+export type NovelCleanupProposalOperationResult = {
+  ok: boolean
+  accepted: Array<string>
+  failed: Array<NovelCleanupProposalItemFailure>
+  skipped: Array<NovelCleanupProposalItemFailure>
+  error?: string
+}
+
+export type NovelCleanupProposalBatchAcceptInput = {
+  proposalIds: Array<string>
 }
 
 export type NovelReviewInboxConflictResolveInput = {
@@ -7292,6 +7371,7 @@ export type EventSessionNextCompactionEnded = {
     reason: "auto" | "manual"
     text: string
     recent: string
+    recentStartID?: string
     usage?: {
       input: number
       output: number
@@ -12864,6 +12944,40 @@ export type V2NovelCreateResponses = {
 
 export type V2NovelCreateResponse = V2NovelCreateResponses[keyof V2NovelCreateResponses]
 
+export type V2NovelPendingSummaryData = {
+  body?: never
+  path?: never
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/pending-summary"
+}
+
+export type V2NovelPendingSummaryErrors = {
+  /**
+   * NovelValidationError | InvalidRequestError
+   */
+  400: NovelValidationError | InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2NovelPendingSummaryError = V2NovelPendingSummaryErrors[keyof V2NovelPendingSummaryErrors]
+
+export type V2NovelPendingSummaryResponses = {
+  /**
+   * Novel.PendingSummaryResult
+   */
+  200: NovelPendingSummaryResult
+}
+
+export type V2NovelPendingSummaryResponse = V2NovelPendingSummaryResponses[keyof V2NovelPendingSummaryResponses]
+
 export type V2NovelForSessionData = {
   body?: never
   path: {
@@ -16667,6 +16781,287 @@ export type V2NovelReviewInboxCandidateMergeResponses = {
 
 export type V2NovelReviewInboxCandidateMergeResponse =
   V2NovelReviewInboxCandidateMergeResponses[keyof V2NovelReviewInboxCandidateMergeResponses]
+
+export type V2NovelCleanupProposalsListData = {
+  body?: never
+  path: {
+    novelID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+    status?: string
+    chapterID?: string
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals"
+}
+
+export type V2NovelCleanupProposalsListErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsListError =
+  V2NovelCleanupProposalsListErrors[keyof V2NovelCleanupProposalsListErrors]
+
+export type V2NovelCleanupProposalsListResponses = {
+  /**
+   * Novel.CleanupProposalListResult
+   */
+  200: NovelCleanupProposalListResult
+}
+
+export type V2NovelCleanupProposalsListResponse =
+  V2NovelCleanupProposalsListResponses[keyof V2NovelCleanupProposalsListResponses]
+
+export type V2NovelCleanupProposalsCountsData = {
+  body?: never
+  path: {
+    novelID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals/counts"
+}
+
+export type V2NovelCleanupProposalsCountsErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsCountsError =
+  V2NovelCleanupProposalsCountsErrors[keyof V2NovelCleanupProposalsCountsErrors]
+
+export type V2NovelCleanupProposalsCountsResponses = {
+  /**
+   * Novel.CleanupProposalCounts
+   */
+  200: NovelCleanupProposalCounts
+}
+
+export type V2NovelCleanupProposalsCountsResponse =
+  V2NovelCleanupProposalsCountsResponses[keyof V2NovelCleanupProposalsCountsResponses]
+
+export type V2NovelCleanupProposalsAcceptData = {
+  body?: never
+  path: {
+    novelID: string
+    proposalID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals/{proposalID}/accept"
+}
+
+export type V2NovelCleanupProposalsAcceptErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsAcceptError =
+  V2NovelCleanupProposalsAcceptErrors[keyof V2NovelCleanupProposalsAcceptErrors]
+
+export type V2NovelCleanupProposalsAcceptResponses = {
+  /**
+   * Novel.CleanupProposalOperationResult
+   */
+  200: NovelCleanupProposalOperationResult
+}
+
+export type V2NovelCleanupProposalsAcceptResponse =
+  V2NovelCleanupProposalsAcceptResponses[keyof V2NovelCleanupProposalsAcceptResponses]
+
+export type V2NovelCleanupProposalsAcceptBatchData = {
+  body: NovelCleanupProposalBatchAcceptInput
+  path: {
+    novelID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals/accept-batch"
+}
+
+export type V2NovelCleanupProposalsAcceptBatchErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsAcceptBatchError =
+  V2NovelCleanupProposalsAcceptBatchErrors[keyof V2NovelCleanupProposalsAcceptBatchErrors]
+
+export type V2NovelCleanupProposalsAcceptBatchResponses = {
+  /**
+   * Novel.CleanupProposalOperationResult
+   */
+  200: NovelCleanupProposalOperationResult
+}
+
+export type V2NovelCleanupProposalsAcceptBatchResponse =
+  V2NovelCleanupProposalsAcceptBatchResponses[keyof V2NovelCleanupProposalsAcceptBatchResponses]
+
+export type V2NovelCleanupProposalsRejectData = {
+  body?: never
+  path: {
+    novelID: string
+    proposalID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals/{proposalID}/reject"
+}
+
+export type V2NovelCleanupProposalsRejectErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsRejectError =
+  V2NovelCleanupProposalsRejectErrors[keyof V2NovelCleanupProposalsRejectErrors]
+
+export type V2NovelCleanupProposalsRejectResponses = {
+  /**
+   * Novel.CleanupProposalOperationResult
+   */
+  200: NovelCleanupProposalOperationResult
+}
+
+export type V2NovelCleanupProposalsRejectResponse =
+  V2NovelCleanupProposalsRejectResponses[keyof V2NovelCleanupProposalsRejectResponses]
+
+export type V2NovelCleanupProposalsRevertData = {
+  body?: never
+  path: {
+    novelID: string
+    proposalID: string
+  }
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/novel/{novelID}/cleanup-proposals/{proposalID}/revert"
+}
+
+export type V2NovelCleanupProposalsRevertErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+  /**
+   * NovelNotFoundError
+   */
+  404: NovelNotFoundError
+  /**
+   * ServiceUnavailableError
+   */
+  503: ServiceUnavailableError
+}
+
+export type V2NovelCleanupProposalsRevertError =
+  V2NovelCleanupProposalsRevertErrors[keyof V2NovelCleanupProposalsRevertErrors]
+
+export type V2NovelCleanupProposalsRevertResponses = {
+  /**
+   * Novel.CleanupProposalOperationResult
+   */
+  200: NovelCleanupProposalOperationResult
+}
+
+export type V2NovelCleanupProposalsRevertResponse =
+  V2NovelCleanupProposalsRevertResponses[keyof V2NovelCleanupProposalsRevertResponses]
 
 export type V2NovelReviewInboxConflictResolveData = {
   body: NovelReviewInboxConflictResolveInput

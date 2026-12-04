@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, isNull, ne, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, isNull, lt, ne, or, sql } from "drizzle-orm"
 import { Effect, Schema } from "effect"
 import { Database } from "../database/database"
 import { MessageDecodeError } from "./error"
@@ -27,7 +27,10 @@ const queuedCompactionFilter = eq(sql`json_extract(${SessionMessageTable.data}, 
 
 export const latestCompaction = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   return yield* db
-    .select({ seq: SessionMessageTable.seq })
+    .select({
+      seq: SessionMessageTable.seq,
+      recentStartID: sql<SessionMessage.ID | null>`json_extract(${SessionMessageTable.data}, '$.recentStartID')`,
+    })
     .from(SessionMessageTable)
     .where(
       and(
@@ -39,6 +42,37 @@ export const latestCompaction = Effect.fnUntraced(function* (db: DatabaseService
     .orderBy(desc(SessionMessageTable.seq))
     .limit(1)
     .get()
+    .pipe(Effect.orDie)
+})
+
+const nativeRecentRows = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  compaction: { readonly seq: number; readonly recentStartID: SessionMessage.ID | null } | undefined,
+  baselineSeq: number,
+) {
+  if (!compaction?.recentStartID) return []
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq, type: SessionMessageTable.type })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, compaction.recentStartID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start || start.type === "compaction" || start.seq >= compaction.seq) return []
+  return yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, compaction.seq),
+        ne(SessionMessageTable.type, "compaction"),
+        or(ne(SessionMessageTable.type, "system"), gt(SessionMessageTable.seq, baselineSeq)),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
     .pipe(Effect.orDie)
 })
 
@@ -113,10 +147,19 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   sessionID: SessionSchema.ID,
   baselineSeq: number,
 ) {
-  const rows = yield* messageRows(db, sessionID, yield* latestCompaction(db, sessionID), baselineSeq)
-  return yield* Effect.forEach(rows, (row) =>
-    decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+  const compaction = yield* latestCompaction(db, sessionID)
+  const rows = yield* messageRows(db, sessionID, compaction, baselineSeq)
+  const recentRows = yield* nativeRecentRows(db, sessionID, compaction, baselineSeq)
+  const decodeEntry = (row: typeof SessionMessageTable.$inferSelect) =>
+    decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message })))
+  const recent = yield* Effect.forEach(recentRows, decodeEntry).pipe(
+    Effect.catchTag("Session.MessageDecodeError", () => Effect.succeed([])),
   )
+  const current = yield* Effect.forEach(rows, decodeEntry)
+  if (recent.length === 0 || compaction === undefined) return current
+  const checkpoint = current.findIndex((entry) => entry.seq === compaction.seq)
+  if (checkpoint < 0) return current
+  return [...current.slice(0, checkpoint + 1), ...recent, ...current.slice(checkpoint + 1)]
 })
 
 /**

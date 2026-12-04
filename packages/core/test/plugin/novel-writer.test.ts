@@ -26,9 +26,9 @@ const stubTools = createNovelWriterTools({
 })
 
 describe("novel-writer V2 入口", () => {
-  it.effect("boot 后 103 工具可见、director 为默认 agent、非小说目录仅引导注入", () =>
+  it.effect("boot 后 105 工具可见、director 为默认 agent、非小说目录仅引导注入", () =>
     Effect.gen(function* () {
-      expect(Object.keys(stubTools)).toHaveLength(103)
+      expect(Object.keys(stubTools)).toHaveLength(105)
 
       const plugins = yield* PluginV2.Service
       yield* plugins.add(PluginV2.ID.make("novel-writer"), novelWriterV2.effect)
