@@ -26,3 +26,12 @@
 - 重启桌面端加载新 core 代码，人工观察下一次自动压缩后的队列推进与真实工具调用；确认没有文本伪调用、章节/设定真实落库。
 - 人工冒烟通过后运行受影响包全量测试与仓库根 `bun turbo typecheck`，再提交、推送并检查 GitHub Actions。
 - 收集 `OpenSpec-Change: compaction-mimicry-guard` 实现提交到 `Implementation Commits`，随后验证、同步主 specs 并按仓库流程归档。
+
+## Implementation Commits
+
+- f6269cefc7 docs(openspec): 建立 compaction-mimicry-guard 提案
+- 37b06c3603 docs(openspec): 完善 compaction-mimicry-guard 设计与验收记录
+- 9b62d58196 fix(schema): 压缩记录增加原生尾部起点
+- 83062b22f9 fix(core): 压缩后原生重放最近消息
+- 1d565a517a chore(client): 重新生成原生尾部起点契约
+- abaf215122 chore(sdk): 同步原生尾部起点类型
