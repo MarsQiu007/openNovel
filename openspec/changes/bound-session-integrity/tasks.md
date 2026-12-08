@@ -5,15 +5,17 @@
 - [ ] 1.1 实现共享目录会话 cursor 读取器，覆盖 1001 条、页大小整数倍、空页、跨页去重、空/重复/循环游标、后续页失败、缺失分页信封与 signal 中止测试；在 `packages/app` 运行聚焦 `novel-queries` 测试，证明只在完整结束后返回数组。
 - [ ] 1.2 接入 `useBoundNovelSessions` 的完整读取器，把 query signal 透传分页与空结果重试等待，保留现有重试、query key、归档过滤和子代理组树；用「首页已有归属会话、第二页仍有主会话与未绑定后代」测试验证列表完整，第二页或绑定响应失败时验证查询进入错误态而非部分成功，中止后不再发起空结果重试。
 - [ ] 1.3 接入 `findBoundNovelSession` 的完整读取器，固定本次 SDK/目录并保持既有候选顺序，更新 `workspace-data` 测试以覆盖后续页目标、真实空集合、绑定响应异常和后续页失败；验证后续页既有会话不触发创建，任一读侧异常不发送指令、不创建替代会话。
-- [ ] 1.4 穷举核对批注、驳回、取消、审批「查看评审」、导入整理/拆章、记忆移交、设定备注移交/一键整理全部直接与间接调用方，补充分页后续页复用与失败不误建/不误发测试，证明有既有错误通道的入口原样反馈、驳回状态不回滚，取消与查看评审不作用于部分候选；在 `packages/app` 运行相关单测与 `bun typecheck`。
+- [ ] 1.4 穷举核对批注、驳回、取消、审批「查看评审」、导入整理/拆章、记忆移交、设定备注移交/一键整理全部直接与间接调用方，补充分页后续页复用与失败不误建/不误发测试，证明有既有错误通道的入口原样反馈、驳回状态不回滚，取消与查看评审不作用于部分候选；在 `packages/app` 运行相关单测。
+- [ ] 1.5 适配普通子代理归档后的书内缓存与实时失效：归档事件保留或重取 pinned 当前路由的 lineage/消息，未绑定后代的 archived/archived:null 定向失效 `bound-sessions`，续用当前路由时恢复按书记忆，删除事件仍走 not-found；补 `server-session`、`session-lineage`、`novel-live` 与 `workspace-frame` 聚焦测试，并在 `packages/app` 运行 `bun typecheck`。
 
 ## 2. Core 会话查询与会话终态归档
 
 - [ ] 2.1 补齐 Core `ListInput.roots` 与 `parent_id IS NULL` 条件，保持缺省和 `roots:false` 不变；增加根/子会话及 `roots + cursor` 测试，在 `packages/core` 运行聚焦会话测试与 `bun typecheck`。
 - [ ] 2.2 扩展真实 HttpApi/SDK 回归，断言 `roots:true` 排除子会话且下一页仍保持过滤，不再以“请求返回 200”代替过滤断言；在 `packages/opennovel` 运行 `test/server/httpapi-sdk.test.ts` 与相关游标测试。
 - [ ] 2.3 实现 `startBackground` 对已创建内部 ID 的成功、失败、取消终态归档，保证 create 前失败/取消不写归档、父会话不级联、取消不能跳过归档收尾、归档错误只告警且不覆盖原结果；在 `packages/core` 增加这五类路径及普通会话隔离测试并运行聚焦测试。
-- [ ] 2.4 实现普通 `subagent` 按作业代次的成功/失败/取消终态归档，覆盖前台、后台、重启恢复、通知交付后归档、未完成 WorkRun 与活动/可恢复后代暂缓、相关终态后的父链重试、归档失败不覆盖原结果；在 `packages/core` 运行 `subagent-tool`、`subagent-job`、WorkRun 与后台恢复聚焦测试。
-- [ ] 2.5 实现凭 sessionID 续用和显式 WorkRun 恢复时自动解除子会话归档，用唯一作业代次与同子会话串行化保证旧完成/失败/取消收尾不得归档新工作；补充新旧代次交错、重启后身份识别、恢复后缓存/按书记忆重新可见及主会话归档状态不受影响的聚焦测试。
+- [ ] 2.4 实现 Location 作用域的普通子代理归档协调器及全局重启经 LocationServiceMap 的接线，按作业代次覆盖成功/失败/取消、前台/后台/恢复、通知持久化→幂等归档→最后清账、清账前崩溃重放、归档失败不覆盖原结果；在 `packages/core` 运行 `subagent-tool`、`subagent-job`、后台恢复与依赖方向组合测试。
+- [ ] 2.5 实现普通子代理归档资格与家族重评：复用 WorkRun.current、任何未归档后代阻断祖先并自底向上重试，父链环/缺失/跨 Location 与协调器/agent 不可解析均失败关闭，子代理/WorkRun 事件异步去重且不重入家族锁；补对应 Core 聚焦测试。
+- [ ] 2.6 实现凭 sessionID 续用和显式 WorkRun 恢复时自动解除子会话归档，用唯一作业代次与会话家族短临界区保证旧收尾及祖先归档不得隐藏新工作/新后代；补权限/parentID 校验先于可见性变更、新旧代次与后代恢复竞态、重启后身份识别、admission/wake 失败补偿、主会话归档状态不受影响及历史 replay 不批量归档的聚焦测试，并在 `packages/core` 运行 `bun typecheck`。
 
 ## 3. 工具改进整理失败关闭
 
