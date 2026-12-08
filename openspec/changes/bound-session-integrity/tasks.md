@@ -1,0 +1,40 @@
+# Tasks
+
+## 1. App 完整分页读取与主线定位
+
+- [ ] 1.1 实现共享目录会话 cursor 读取器，覆盖 1001 条、页大小整数倍、空页、跨页去重、空/重复/循环游标、后续页失败、缺失分页信封与 signal 中止测试；在 `packages/app` 运行聚焦 `novel-queries` 测试，证明只在完整结束后返回数组。
+- [ ] 1.2 接入 `useBoundNovelSessions` 的完整读取器，把 query signal 透传分页与空结果重试等待，保留现有重试、query key、归档过滤和子代理组树；用「首页已有归属会话、第二页仍有主会话与未绑定后代」测试验证列表完整，第二页或绑定响应失败时验证查询进入错误态而非部分成功，中止后不再发起空结果重试。
+- [ ] 1.3 接入 `findBoundNovelSession` 的完整读取器，固定本次 SDK/目录并保持既有候选顺序，更新 `workspace-data` 测试以覆盖后续页目标、真实空集合、绑定响应异常和后续页失败；验证后续页既有会话不触发创建，任一读侧异常不发送指令、不创建替代会话。
+- [ ] 1.4 穷举核对批注、驳回、取消、审批「查看评审」、导入整理/拆章、记忆移交、设定备注移交/一键整理全部直接与间接调用方，补充分页后续页复用与失败不误建/不误发测试，证明有既有错误通道的入口原样反馈、驳回状态不回滚，取消与查看评审不作用于部分候选；在 `packages/app` 运行相关单测与 `bun typecheck`。
+
+## 2. Core 会话查询与内部终态归档
+
+- [ ] 2.1 补齐 Core `ListInput.roots` 与 `parent_id IS NULL` 条件，保持缺省和 `roots:false` 不变；增加根/子会话及 `roots + cursor` 测试，在 `packages/core` 运行聚焦会话测试与 `bun typecheck`。
+- [ ] 2.2 扩展真实 HttpApi/SDK 回归，断言 `roots:true` 排除子会话且下一页仍保持过滤，不再以“请求返回 200”代替过滤断言；在 `packages/opennovel` 运行 `test/server/httpapi-sdk.test.ts` 与相关游标测试。
+- [ ] 2.3 实现 `startBackground` 对已创建内部 ID 的成功、失败、取消终态归档，保证 create 前失败/取消不写归档、父会话不级联、取消不能跳过归档收尾、归档错误只告警且不覆盖原结果；在 `packages/core` 增加这五类路径及普通会话隔离测试并运行聚焦测试。
+
+## 3. 工具改进整理失败关闭
+
+- [ ] 3.1 实现发车前、启动恢复枚举与 organize 锁内模型工作前三层 `failed` 守卫，把失败状态写入留在同一 organize 锁临界区，保持 pending 证据落盘并增加 `failed-closed` 无操作结果，守卫不得重复覆盖原失败原因；在 `packages/plugin` 用失败后 recoverOnce、新证据、supplement 及新证据与旧失败收尾竞争测试验证 `startBackground` 调用数不再增长。
+- [ ] 3.2 增加缺省为 0 的可选 `organize_revision`，让显式 reorganize 原子推进代次且不等待旧 organize 锁，旧成功/失败回写按代次返回 `superseded`；补一次手动解锁仅一次发车、旧成功/失败不得覆盖新解锁、旧尝试等待父会话时仍能复位、未失败 pending 重启恢复、两个实例竞争不重复发车及旧文档兼容测试，运行聚焦 `tool-insight/organizer` 与主动入口测试。
+- [ ] 3.3 核对成功整理、取消、create 前模型/agent 失败及归档失败的组合路径，验证证据、失败原因、pending 与既有非阻断语义不回归；在 `packages/plugin` 运行相关测试与 `bun typecheck`。
+
+## 4. 跨页工作台端到端回归
+
+- [ ] 4.1 构造局部 `/api/session` 多页 HTTP 夹具，使用至少 1001 条轻量元数据、两个分居首页/后续页的绑定主会话及后续页未完成 WorkRun；验证切换器完整列出归属项、未绑定后代仍嵌套且按书记忆恢复到后续页会话。
+- [ ] 4.2 构造首页成功而第二页失败或游标重复的回归，验证原按书记忆保留、不改跳首页候选、不进入懒创建、不显示部分成功列表，并提供既有失败重试入口。
+- [ ] 4.3 运行新增 Playwright 用例、受影响的既有会话切换器/批注/审批/导入/记忆/设定收件箱 e2e 与 `bun typecheck:e2e`，确认 1001 条夹具不创建 provider turn、消息时间线或大规模可见 DOM。
+
+## 5. 真实数据验收与收尾验证
+
+- [ ] 5.1 验收真实 `D:/AI/Novels/projects/adult` 目录中的《堕落系统》和《堕落天使之不归路》，确认原主会话与后续页子代理恢复可见、《堕落系统》91 个未完成单元仍可读、paused 状态不被自动修改；记录不依赖手工解归档或改绑定的验收证据。
+- [ ] 5.2 使用持续失败的工具改进问题夹具验收失败关闭，连续两次恢复与追加新证据均不新增归因 Session/模型请求，显式 reorganize 后仅新增一次；确认新建内部会话终态归档而历史会话未被批量改写。
+- [ ] 5.3 等待人工冒烟通过后运行全量回归：仓库根 `bun turbo typecheck`，`packages/app`、`packages/core`、`packages/plugin`、`packages/opennovel` 各自全量测试，以及变更文件 oxlint；任一失败先归因并修复后重跑。
+- [ ] 5.4 运行 `packages/opennovel` 的 `bun run script/httpapi-exercise.ts --mode coverage`（至少 coverage 模式），确认 `roots` 行为变化与既有 HttpApi 覆盖无回归；核对 Protocol/Client/SDK 无形状变更和生成物 diff。
+- [ ] 5.5 检查 `bookSessionListParams` 无残留、无重复分页实现、无人引用的新导出、只服务死代码的 import 或未消费查询通道，并确认普通 cutter/cleaner 未接入自动归档；运行 `openspec validate bound-session-integrity --strict`，检查提交 trailer 与最终干净工作树。
+
+## Workflow follow-up
+
+- 实现提交全部记录到 `Implementation Commits` 后，同步六份书籍流程规格与工具改进规格，再执行归档。
+- 推送功能性代码后确认 generate / typecheck / test 全部通过，再按仓库流程合并与清理分支。
+- 另行评估普通写作子代理的长期存储配额、历史内部会话清理与专用绑定家族查询，不把这些工作伪装成本变更已完成。
