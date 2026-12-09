@@ -47,3 +47,33 @@
 - 实现提交全部记录到 `Implementation Commits` 后，同步六份书籍流程规格、会话列表查询规格、工具改进规格与子代理可见性规格，再执行归档。
 - 推送功能性代码后确认 generate / typecheck / test 全部通过，再按仓库流程合并与清理分支。
 - 另行评估普通写作子代理的长期存储配额、历史内部会话清理与专用绑定家族查询，不把这些工作伪装成本变更已完成。
+
+## Implementation Commits
+
+- `88c9ad9f88` docs(openspec): 建立 bound-session-integrity 提案
+- `01d1254c83` docs(openspec): 完善 bound-session-integrity 子会话归档
+- `e4c56b8bf5` docs(openspec): 审查 bound-session-integrity 归档边界
+- `b983a98799` docs(openspec): 穷尽审查 bound-session-integrity 提案
+- `2ab8b8dd0e` fix(core): 补齐会话列表根节点与归档过滤
+- `4f3df7e200` feat(protocol): 增加会话归档状态查询过滤
+- `fc25d4cba7` test(opennovel): 覆盖会话过滤与游标契约
+- `9056c49adc` docs(openspec): 记录会话查询契约实施进度
+- `4f17dfec49` fix(app): 完整读取书内绑定会话分页
+- `913022a9a9` docs(openspec): 记录书内完整分页实施进度
+- `95dbde430f` fix(app): 守住书内会话定位失败边界
+- `fcaca55d36` docs(openspec): 记录会话调用方防误发进度
+- `3bee12c617` fix(app): 保持归档子会话当前阅读连续性
+- `d24289e570` docs(openspec): 记录归档会话阅读适配进度
+- `2f3feb9550` feat(core): 归档终态内部后台会话
+- `a4e31f1399` docs(openspec): 记录内部会话终态归档进度
+- `d4b19d1b58` feat(core): 完善子代理终态归档与续用恢复
+- `a3cd593ca8` docs(openspec): 记录子代理归档恢复进度
+- `0266397eb4` fix(plugin): 失败关闭工具整理并隔离旧代次
+- `9c8a3621d4` feat(core): 增加逐次重新整理系统确认
+- `1cc6e7c545` docs(openspec): 记录整理失败关闭实施进度
+- `f71665d8c5` test(app): 覆盖跨页会话完整性与归档续用
+- `f3e3571f41` docs(openspec): 记录跨页工作台回归进度
+- `daaa69131f` fix(server): 固化会话游标页大小
+- `53b073ba35` docs(openspec): 记录游标与真实书籍验收
+- `00fe2bce6d` docs(openspec): 记录失败关闭与归档验收
+- `dfeee89365` docs(openspec): 记录全量回归与收尾审计
