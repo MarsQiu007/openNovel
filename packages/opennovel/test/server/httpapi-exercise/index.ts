@@ -1102,6 +1102,7 @@ const scenarios: Scenario[] = [
         order: "asc",
         path: ".",
         roots: "false",
+        archived: "false",
         start: "0",
         search: "missing",
         directory: ctx.directory ?? "",
@@ -1125,6 +1126,8 @@ const scenarios: Scenario[] = [
         cursor: cursor({
           order: "desc",
           directory: ctx.directory,
+          roots: true,
+          archived: false,
           anchor: { id: "ses_httpapi_missing", time: 0, direction: "next" },
         }),
       })}`,

@@ -22,6 +22,10 @@ import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, TestInstance, tmpdirScoped } from "../fixture/fixture"
 import { pollWithTimeout, testEffect } from "../lib/effect"
 import { Database } from "@opennovel-ai/core/database/database"
+import { ProjectV2 } from "@opennovel-ai/core/project"
+import { AbsolutePath } from "@opennovel-ai/core/schema"
+import { SessionV2 } from "@opennovel-ai/core/session"
+import { SessionTable } from "@opennovel-ai/core/session/sql"
 import { httpApiLayer } from "./httpapi-layer"
 
 const noopBootstrapLayer = Layer.succeed(InstanceBootstrap.Service, InstanceBootstrap.Service.of({ run: Effect.void }))
@@ -43,6 +47,7 @@ type Captured = { status: number; data?: unknown; error?: unknown }
 type ProjectFixture = { sdk: Sdk; directory: string }
 type LlmProjectFixture = ProjectFixture & { llm: TestLLMServer["Service"] }
 type TestServices =
+  | Database.Service
   | FSUtil.Service
   | ChildProcessSpawner.ChildProcessSpawner
   | InstanceStore.Service
@@ -359,6 +364,71 @@ describe("HttpApi SDK", () => {
           expectStatus(() => sdk.config.providers(), 200),
           expectStatus(() => sdk.find.files({ query: "hello", limit: 10 }), 200),
         ])
+      }),
+  )
+
+  httpapiInstance(
+    "filters sessions by roots and archive status across SDK cursor pages",
+    { serverPath: "raw", git: false, setup: writeStandardFiles },
+    ({ sdk, directory }) =>
+      Effect.gen(function* () {
+        const first = yield* call(() => sdk.v2.session.create({ location: { directory } }))
+        const second = yield* call(() => sdk.v2.session.create({ location: { directory } }))
+        const archived = yield* call(() => sdk.v2.session.create({ location: { directory } }))
+        const root = first.data!.data
+        const childID = SessionV2.ID.create()
+        const { db } = yield* Database.Service
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id: childID,
+            project_id: ProjectV2.ID.make(root.projectID),
+            parent_id: SessionV2.ID.make(root.id),
+            slug: "child",
+            directory: AbsolutePath.make(root.location.directory),
+            title: "child",
+            version: "test",
+            time_created: 10_000,
+            time_updated: 10_000,
+          })
+          .run()
+          .pipe(Effect.orDie)
+        yield* call(() =>
+          sdk.v2.session.update({ sessionID: archived.data!.data.id, time: { archived: 100 } }),
+        )
+
+        const all = [root.id, second.data!.data.id, archived.data!.data.id, childID].sort()
+        const roots = [root.id, second.data!.data.id, archived.data!.data.id].sort()
+        const unarchived = [root.id, second.data!.data.id, childID].sort()
+        const unarchivedRoots = [root.id, second.data!.data.id].sort()
+        const listIDs = async (query?: Parameters<Sdk["v2"]["session"]["list"]>[0]) =>
+          (await sdk.v2.session.list(query)).data?.data.map((item) => item.id).sort()
+
+        expect(yield* call(() => listIDs({ directory, limit: 10 }))).toEqual(all)
+        expect(yield* call(() => listIDs({ directory, roots: false, limit: 10 }))).toEqual(all)
+        expect(yield* call(() => listIDs({ directory, roots: true, limit: 10 }))).toEqual(roots)
+        expect(yield* call(() => listIDs({ directory, archived: false, limit: 10 }))).toEqual(unarchived)
+        expect(yield* call(() => listIDs({ directory, archived: true, limit: 10 }))).toEqual([
+          archived.data!.data.id,
+        ])
+        expect(yield* call(() => listIDs({ directory, roots: true, archived: false, limit: 10 }))).toEqual(
+          unarchivedRoots,
+        )
+
+        const firstPage = yield* call(() =>
+          sdk.v2.session.list({ directory, roots: true, archived: false, order: "asc", limit: 1 }),
+        )
+        const cursor = firstPage.data?.cursor.next
+        expect(cursor).toBeDefined()
+        const secondPage = yield* call(() =>
+          sdk.v2.session.list({ directory, roots: true, archived: false, limit: 1, cursor: cursor! }),
+        )
+        expect(
+          firstPage.data!.data
+            .map((item) => item.id)
+            .concat(secondPage.data!.data.map((item) => item.id))
+            .sort(),
+        ).toEqual(unarchivedRoots)
       }),
   )
 
