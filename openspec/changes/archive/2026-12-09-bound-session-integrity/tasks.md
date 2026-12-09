@@ -81,3 +81,4 @@
 ### 归档后收尾修复
 
 - `53e11c87ca` chore(sdk): 同步会话归档查询契约——补跑仓库根 generate，同步 archived 查询参数并修复 CI generate 差异。
+- `e6fb5ba503` test(opennovel): 修正游标过滤夹具编码——roots/archived 改用线格式字符串，修复 effect 模式 InvalidCursorError。
