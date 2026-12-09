@@ -9,6 +9,7 @@ import type { ExportFormat } from "@opennovel-ai/schema/novel"
 import { useNovel } from "@/context/novel"
 import { useSDK } from "@/context/sdk"
 import { Persist, persisted } from "@/utils/persist"
+import { showToast } from "@/utils/toast"
 import { ResizeHandle } from "@opennovel-ai/ui/resize-handle"
 import { Spinner } from "@opennovel-ai/ui/spinner"
 import { ButtonV2 } from "@opennovel-ai/ui/v2/button-v2"
@@ -19,7 +20,7 @@ import BatchRecoveryBanner from "./batch-recovery-banner"
 import { TooltipV2 } from "@opennovel-ai/ui/v2/tooltip-v2"
 import { Icon } from "@opennovel-ai/ui/icon"
 import { SegmentedControlV2, SegmentedControlItemV2 } from "@opennovel-ai/ui/v2/segmented-control-v2"
-import { useWorkspaceData, findBoundNovelSession, sendNovelSessionInstruction } from "./workspace-data"
+import { useWorkspaceData, interruptBoundNovelSession, sendNovelSessionInstruction } from "./workspace-data"
 import { createExportBlob } from "@/utils/export-download"
 import { useNovelLiveInvalidation } from "@/context/novel-live"
 import { useNovelActivity, usePendingApprovalCount } from "@/context/novel-approval"
@@ -776,11 +777,17 @@ export default function NovelWorkspaceFrame() {
     if (isCancelling()) return
     setIsCancelling(true)
     try {
-      const boundID = await findBoundNovelSession(sdk, novel, novelID())
-      if (boundID)
-        await sdk()
-          .client.v2.session.interrupt({ sessionID: boundID })
-          .catch(() => {})
+      await interruptBoundNovelSession({
+        sdk,
+        novel,
+        novelID: novelID(),
+        onError: (error) =>
+          showToast({
+            variant: "error",
+            title: language.t("toast.session.listFailed.title", { project: novelID() }),
+            description: error instanceof Error ? error.message : String(error),
+          }),
+      })
     } finally {
       setIsCancelling(false)
     }

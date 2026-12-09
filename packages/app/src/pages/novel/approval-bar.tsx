@@ -6,7 +6,7 @@ import { useBindSession, useChapterDetail, useSubmitApproval } from "@/context/n
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useNovel } from "@/context/novel"
-import { findBoundNovelSession, formatRejectionRewritePrompt, sendNovelSessionInstruction } from "./workspace-data"
+import { formatRejectionRewritePrompt, openBoundNovelSession, sendNovelSessionInstruction } from "./workspace-data"
 import { showToast } from "@/utils/toast"
 import { base64Encode } from "@opennovel-ai/core/util/encode"
 import { ButtonV2 } from "@opennovel-ai/ui/v2/button-v2"
@@ -64,10 +64,19 @@ export default function ApprovalBar(props: ApprovalBarProps) {
   const [sendRewrite, setSendRewrite] = createSignal(false)
 
   const viewReview = async () => {
-    const boundID = await findBoundNovelSession(sdk, novel, props.novelID)
-    if (boundID) {
-      navigate(`/${base64Encode(sdk().directory)}/novel/${props.novelID}/session/${boundID}`)
-    }
+    await openBoundNovelSession({
+      sdk,
+      novel,
+      novelID: props.novelID,
+      onFound: (boundID) =>
+        navigate(`/${base64Encode(sdk().directory)}/novel/${props.novelID}/session/${boundID}`),
+      onError: (error) =>
+        showToast({
+          variant: "error",
+          title: language.t("toast.session.listFailed.title", { project: props.novelID }),
+          description: error instanceof Error ? error.message : String(error),
+        }),
+    })
   }
 
   const dispatchRewriteInstruction = async (comment?: string) => {

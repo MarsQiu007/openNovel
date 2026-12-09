@@ -142,6 +142,36 @@ export async function findBoundNovelSession(
   return session?.id ?? null
 }
 
+/** 直接导航入口只在完整定位成功后离开当前路由。 */
+export async function openBoundNovelSession(input: {
+  sdk: ReturnType<typeof useSDK>
+  novel: ReturnType<typeof useNovel>
+  novelID: string
+  onFound: (sessionID: string) => void
+  onError: (error: unknown) => void
+}) {
+  const boundID = await findBoundNovelSession(input.sdk, input.novel, input.novelID).catch((error) => {
+    input.onError(error)
+    return null
+  })
+  if (boundID) input.onFound(boundID)
+}
+
+/** 取消生成只中断完整定位到的主线；定位失败与既有中断失败保持分离。 */
+export async function interruptBoundNovelSession(input: {
+  sdk: ReturnType<typeof useSDK>
+  novel: ReturnType<typeof useNovel>
+  novelID: string
+  onError: (error: unknown) => void
+}) {
+  const boundID = await findBoundNovelSession(input.sdk, input.novel, input.novelID).catch((error) => {
+    input.onError(error)
+    return null
+  })
+  if (!boundID) return
+  await input.sdk().client.v2.session.interrupt({ sessionID: boundID }).catch(() => {})
+}
+
 /**
  * 从输入控件栏的当前模型选择构造 session.create 的 model 引用（agent-model-fallback D2）：
  * 编程式创建入口与用户手动提交共用同一事实来源，保证「看到什么模型就用什么模型」；

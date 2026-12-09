@@ -4,6 +4,8 @@ import {
   currentModelRef,
   findBoundNovelSession,
   formatRejectionRewritePrompt,
+  interruptBoundNovelSession,
+  openBoundNovelSession,
   sendNovelSessionInstruction,
 } from "./workspace-data"
 import type { useLocal } from "@/context/local"
@@ -79,6 +81,10 @@ function createDeps(
             calls.push(`prompt:${args.sessionID}:${args.prompt.text}`)
             return {}
           },
+          interrupt: async (args: { sessionID: string }) => {
+            calls.push(`interrupt:${args.sessionID}`)
+            return {}
+          },
         },
       },
     },
@@ -126,6 +132,94 @@ describe("findBoundNovelSession", () => {
       failListPage: 2,
     })
     await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).rejects.toThrow("list page 2 failed")
+  })
+})
+
+describe("openBoundNovelSession", () => {
+  test("后续页定位成功才跳转当前路由到既有会话", async () => {
+    const deps = createDeps({
+      boundSessionID: "s-old",
+      sessionsByPage: [
+        Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })),
+        [{ id: "s-old", parentID: null, time: {} }],
+      ],
+    })
+    const opened: string[] = []
+    const errors: unknown[] = []
+
+    await openBoundNovelSession({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      novelID: "novel-1",
+      onFound: (sessionID) => opened.push(sessionID),
+      onError: (error) => errors.push(error),
+    })
+
+    expect(opened).toEqual(["s-old"])
+    expect(errors).toEqual([])
+  })
+
+  test("后续页定位失败经既有反馈通道报告且保持当前路由", async () => {
+    const deps = createDeps({
+      sessionsByPage: [Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })), []],
+      failListPage: 2,
+    })
+    const opened: string[] = []
+    const errors: unknown[] = []
+
+    await openBoundNovelSession({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      novelID: "novel-1",
+      onFound: (sessionID) => opened.push(sessionID),
+      onError: (error) => errors.push(error),
+    })
+
+    expect(opened).toEqual([])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(Error)
+    expect((errors[0] as Error).message).toBe("list page 2 failed")
+  })
+})
+
+describe("interruptBoundNovelSession", () => {
+  test("后续页定位成功后只中断完整候选指向的会话", async () => {
+    const deps = createDeps({
+      boundSessionID: "s-old",
+      sessionsByPage: [
+        Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })),
+        [{ id: "s-old", parentID: null, time: {} }],
+      ],
+    })
+    const errors: unknown[] = []
+
+    await interruptBoundNovelSession({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      novelID: "novel-1",
+      onError: (error) => errors.push(error),
+    })
+
+    expect(deps.calls).toEqual(["interrupt:s-old"])
+    expect(errors).toEqual([])
+  })
+
+  test("后续页失败不中断首页部分候选并反馈定位错误", async () => {
+    const deps = createDeps({
+      sessionsByPage: [Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })), []],
+      failListPage: 2,
+    })
+    const errors: unknown[] = []
+
+    await interruptBoundNovelSession({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      novelID: "novel-1",
+      onError: (error) => errors.push(error),
+    })
+
+    expect(deps.calls).toEqual([])
+    expect(errors).toHaveLength(1)
   })
 })
 
