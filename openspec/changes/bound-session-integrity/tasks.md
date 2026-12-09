@@ -22,10 +22,10 @@
 
 ## 3. 工具改进整理失败关闭
 
-- [ ] 3.1 实现发车前、启动恢复枚举与 organize 锁内模型工作前三层 `failed` 守卫，把失败状态写入留在同一 organize 锁临界区，保持新证据只追加 pending 且不改 failed，增加 `failed-closed` 无操作结果且守卫不得覆盖原失败原因；在 `packages/plugin` 用失败后 recoverOnce、新证据、supplement 及新证据与旧失败收尾竞争测试验证 `startBackground` 调用数不再增长。
-- [ ] 3.2 为 reorganize 接入宿主在原会话的逐次系统确认，展示指纹与一次后台整理/模型请求含义，不使用可永久保存的权限放行或 AI 自我声明代替；确认前不得改 revision、状态、pending 或队列，拒绝/取消/未装配保持失败现场，确认后仅解锁一次；补 Core 宿主与 plugin 主动入口聚焦测试。
-- [ ] 3.3 增加缺省为 0 的可选 `organize_revision`，让确认后的 reorganize 原子推进代次且不等待旧 organize 锁，旧成功/失败回写按代次返回 `superseded`；补一次确认仅一次发车、旧成功/失败不得覆盖新解锁、旧尝试等待父会话时仍能复位、未失败 pending 重启恢复、两个实例竞争不重复发车及旧文档兼容测试，运行聚焦 `tool-insight/organizer` 与主动入口测试。
-- [ ] 3.4 核对成功整理、取消、create 前模型/agent 失败及归档失败的组合路径，验证证据、失败原因、pending 与既有非阻断语义不回归；在 `packages/plugin` 运行相关测试与 `bun typecheck`。
+- [x] 3.1 实现发车前、启动恢复枚举与 organize 锁内模型工作前三层 `failed` 守卫，把失败状态写入留在同一 organize 锁临界区，保持新证据只追加 pending 且不改 failed，增加 `failed-closed` 无操作结果且守卫不得覆盖原失败原因；在 `packages/plugin` 用失败后 recoverOnce、新证据、supplement 及新证据与旧失败收尾竞争测试验证 `startBackground` 调用数不再增长。
+- [x] 3.2 为 reorganize 接入宿主在原会话的逐次系统确认，展示指纹与一次后台整理/模型请求含义，不使用可永久保存的权限放行或 AI 自我声明代替；确认前不得改 revision、状态、pending 或队列，拒绝/取消/未装配保持失败现场，确认后仅解锁一次；补 Core 宿主与 plugin 主动入口聚焦测试。
+- [x] 3.3 增加缺省为 0 的可选 `organize_revision`，让确认后的 reorganize 原子推进代次且不等待旧 organize 锁，旧成功/失败回写按代次返回 `superseded`；补一次确认仅一次发车、旧成功/失败不得覆盖新解锁、旧尝试等待父会话时仍能复位、未失败 pending 重启恢复、两个实例竞争不重复发车及旧文档兼容测试，运行聚焦 `tool-insight/organizer` 与主动入口测试。
+- [x] 3.4 核对成功整理、取消、create 前模型/agent 失败及归档失败的组合路径，验证证据、失败原因、pending 与既有非阻断语义不回归；在 `packages/plugin` 运行相关测试与 `bun typecheck`。
 
 ## 4. 跨页工作台端到端回归
 
