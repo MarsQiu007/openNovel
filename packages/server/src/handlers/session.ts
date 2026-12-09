@@ -37,7 +37,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const sessions = yield* session.list({
             ...query,
             workspaceID: query.workspace,
-            limit: ctx.query.limit ?? DefaultSessionsLimit,
+            // 续页只携带 cursor 时沿用首页页大小；旧 cursor 没有 limit 时仍回退 50。
+            limit: ctx.query.limit ?? query.limit ?? DefaultSessionsLimit,
           })
           const first = sessions[0]
           const last = sessions.at(-1)

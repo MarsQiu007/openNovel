@@ -5,7 +5,7 @@ import { Session } from "@opennovel-ai/schema/session"
 import { Project } from "@opennovel-ai/schema/project"
 import { AbsolutePath, BooleanFromString, NonNegativeInt, PositiveInt, RelativePath, statics } from "@opennovel-ai/schema/schema"
 import { Workspace } from "@opennovel-ai/schema/workspace"
-import { Context, Effect, Encoding, Result, Schema, Struct } from "effect"
+import { Context, Effect, Encoding, Result, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import {
   CommandNotFoundError,
@@ -59,7 +59,7 @@ const SessionsAllQuery = Schema.Struct(SessionsQueryFields)
 
 const withCursor = <Fields extends Schema.Struct.Fields>(schema: Schema.Struct<Fields>) =>
   schema.mapFields((fields) => ({
-    ...Struct.omit(fields, ["limit"]),
+    ...fields,
     anchor: Session.ListAnchor,
   }))
 

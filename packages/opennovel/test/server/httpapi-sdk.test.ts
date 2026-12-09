@@ -26,6 +26,7 @@ import { ProjectV2 } from "@opennovel-ai/core/project"
 import { AbsolutePath } from "@opennovel-ai/core/schema"
 import { SessionV2 } from "@opennovel-ai/core/session"
 import { SessionTable } from "@opennovel-ai/core/session/sql"
+import { SessionsCursor } from "@opennovel-ai/protocol/groups/session"
 import { httpApiLayer } from "./httpapi-layer"
 
 const noopBootstrapLayer = Layer.succeed(InstanceBootstrap.Service, InstanceBootstrap.Service.of({ run: Effect.void }))
@@ -429,6 +430,47 @@ describe("HttpApi SDK", () => {
             .concat(secondPage.data!.data.map((item) => item.id))
             .sort(),
         ).toEqual(unarchivedRoots)
+
+        const bulkIDs = Array.from({ length: 120 }, (_, index) => `ses_bulk_cursor_${String(index).padStart(3, "0")}`)
+        yield* db
+          .insert(SessionTable)
+          .values(
+            bulkIDs.map((id, index) => ({
+              id: SessionV2.ID.make(id),
+              project_id: ProjectV2.ID.make(root.projectID),
+              slug: `bulk-${index}`,
+              directory: AbsolutePath.make(root.location.directory),
+              title: `bulk-${index}`,
+              version: "test",
+              time_created: 20_000 + index,
+              time_updated: 20_000 + index,
+            })),
+          )
+          .run()
+          .pipe(Effect.orDie)
+        const bulkFirst = yield* call(() =>
+          sdk.v2.session.list({ directory, roots: true, archived: false, order: "asc", limit: 60 }),
+        )
+        const bulkSecond = yield* call(() => sdk.v2.session.list({ cursor: bulkFirst.data!.cursor.next! }))
+        const bulkThird = yield* call(() => sdk.v2.session.list({ cursor: bulkSecond.data!.cursor.next! }))
+        expect(bulkSecond.data!.data).toHaveLength(60)
+        const anchor = bulkFirst.data!.data.at(-1)!
+        const legacyCursor = SessionsCursor.make({
+          directory: AbsolutePath.make(directory),
+          roots: true,
+          archived: false,
+          order: "asc",
+          anchor: { id: SessionV2.ID.make(anchor.id), time: anchor.time.created, direction: "next" },
+        })
+        const legacySecond = yield* call(() => sdk.v2.session.list({ cursor: legacyCursor }))
+        expect(legacySecond.data!.data).toHaveLength(50)
+        expect(legacySecond.data!.data[0]?.id).toBe(bulkSecond.data!.data[0]?.id)
+        expect(
+          bulkFirst.data!.data
+            .concat(bulkSecond.data!.data, bulkThird.data!.data)
+            .map((item) => item.id)
+            .sort(),
+        ).toEqual([...unarchivedRoots, ...bulkIDs].sort())
       }),
   )
 
