@@ -98,7 +98,22 @@ describe("问题文档渲染与解析", () => {
   test("frontmatter 损坏返回 corrupt", () => {
     expect(parseIssueDoc("not-a-doc").error).toBe("corrupt")
     expect(parseIssueDoc("---\n{broken json\n---\n\n# x\n").error).toBe("corrupt")
-    expect(parseIssueDoc("---\n{\"fingerprint\":1}\n---\n\n# x\n").error).toBe("corrupt")
+    expect(parseIssueDoc('---\n{"fingerprint":1}\n---\n\n# x\n').error).toBe("corrupt")
+  })
+
+  test("旧文档缺省整理代次为 0，非法代次拒绝解析", () => {
+    const text = renderIssueDoc(sampleMeta(), {})
+    const legacy = text.replace(/\n\s*"organize_revision": 0,/, "")
+    const parsed = parseIssueDoc(legacy)
+    expect(parsed.error).toBeUndefined()
+    if (parsed.error) return
+    expect(parsed.meta.organize_revision).toBe(0)
+    expect(parseIssueDoc(legacy.replace(/"format": 1,/, '"format": 1,\n  "organize_revision": -1,')).error).toBe(
+      "corrupt",
+    )
+    expect(parseIssueDoc(legacy.replace(/"format": 1,/, '"format": 1,\n  "organize_revision": 0.5,')).error).toBe(
+      "corrupt",
+    )
   })
 })
 
@@ -110,9 +125,7 @@ describe("确定性索引", () => {
     const one = renderToolInsightIndex([a, b, c])
     const two = renderToolInsightIndex([c, a, b])
     expect(one).toBe(two)
-    const rows = one
-      .split("\n")
-      .filter((line) => line.startsWith("| ") && !line.startsWith("| --- "))
+    const rows = one.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| --- "))
     expect(rows).toHaveLength(4)
     expect(rows[1]).toContain("aaaa0000aaaa0000")
     expect(rows[2]).toContain("bbbb0000bbbb0000")

@@ -6,7 +6,12 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
-import { toolInsightCasePath, toolInsightIssuePath, toolInsightPaths, toolInsightRunPath } from "@opennovel-ai/novel-store"
+import {
+  toolInsightCasePath,
+  toolInsightIssuePath,
+  toolInsightPaths,
+  toolInsightRunPath,
+} from "@opennovel-ai/novel-store"
 import { issueFingerprint, parseIssueDoc, type ToolInsightIssueMeta } from "@opennovel-ai/plugin/tool-insight/issue-doc"
 import {
   appendRunRecords,
@@ -14,7 +19,6 @@ import {
   organizeUnderLock,
   parseCaseDoc,
   readRunRecords,
-  recordOrganizeFailure,
   writeToolInsightCaseDoc,
   type IngestIssueInput,
 } from "@opennovel-ai/plugin/tool-insight/issue-store"
@@ -86,11 +90,23 @@ describe("确定性摄取（document 锁）", () => {
     const { root, paths } = newPaths()
     try {
       const fp = issueFingerprint(facts())
-      const first = await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }))
+      const first = await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }),
+      )
       expect(first).toEqual({ documented: true, created: true, newOccurrence: true })
-      const second = await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }))
+      const second = await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }),
+      )
       expect(second).toEqual({ documented: true, created: false, newOccurrence: false })
-      const third = await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }))
+      const third = await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({ fingerprint: fp, occurrenceID: "oci_same0000000001" }),
+      )
       expect(third).toEqual({ documented: true, created: false, newOccurrence: false })
       const meta = readMeta(paths, fp)
       expect(meta.occurrence_count).toBe(1)
@@ -125,8 +141,16 @@ describe("确定性摄取（document 锁）", () => {
     try {
       const fpA = issueFingerprint(facts({ scenario: "chapter_revise" }))
       const fpB = issueFingerprint(facts({ scenario: "chapter_outline" }))
-      await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fpA, facts: facts({ scenario: "chapter_revise" }) }))
-      await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fpB, facts: facts({ scenario: "chapter_outline" }) }))
+      await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({ fingerprint: fpA, facts: facts({ scenario: "chapter_revise" }) }),
+      )
+      await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({ fingerprint: fpB, facts: facts({ scenario: "chapter_outline" }) }),
+      )
       expect(readMeta(paths, fpA).occurrence_count).toBe(1)
       expect(readMeta(paths, fpB).occurrence_count).toBe(1)
       expect(readMeta(paths, fpA).evidence_ids).not.toEqual(readMeta(paths, fpB).evidence_ids)
@@ -204,11 +228,25 @@ describe("确定性摄取（document 锁）", () => {
     try {
       // 非 tool_failure 场景不桥接
       const fpDetection = issueFingerprint(facts({ scenario: "recovery_failed", errorCategory: "not_found" }))
-      await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fpDetection, facts: facts({ scenario: "recovery_failed", errorCategory: "not_found" }) }))
+      await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({
+          fingerprint: fpDetection,
+          facts: facts({ scenario: "recovery_failed", errorCategory: "not_found" }),
+        }),
+      )
       expect(readMeta(paths, fpDetection).aliases).toEqual([])
       // tool_failure 但无任何旧机制文档时不桥接
       const fpLonely = issueFingerprint(facts({ scenario: "tool_failure", errorCategory: "state_conflict" }))
-      await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fpLonely, facts: facts({ scenario: "tool_failure", errorCategory: "state_conflict" }) }))
+      await ingestEvidenceIssue(
+        file,
+        paths,
+        ingestInput({
+          fingerprint: fpLonely,
+          facts: facts({ scenario: "tool_failure", errorCategory: "state_conflict" }),
+        }),
+      )
       expect(readMeta(paths, fpLonely).aliases).toEqual([])
     } finally {
       cleanup(root)
@@ -239,9 +277,8 @@ describe("后台整理（organize 锁 + document 锁）", () => {
       await ingestEvidenceIssue(file, paths, e1)
       await ingestEvidenceIssue(file, paths, e2)
       const applied = await organizeUnderLock(file, paths, { fingerprint: fp }, async () => ({
-        hypotheses: "假设 A（推测）",
-        suggestions: "建议 B",
-        acceptance: "标准 C",
+        status: "success",
+        sections: { hypotheses: "假设 A（推测）", suggestions: "建议 B", acceptance: "标准 C" },
       }))
       expect(applied).toEqual({ applied: true, organized: [e1.evidenceID, e2.evidenceID] })
       const meta = readMeta(paths, fp)
@@ -260,9 +297,8 @@ describe("后台整理（organize 锁 + document 锁）", () => {
       expect(readFileSync(paths.index, "utf-8")).toContain("organized")
       // 已无 pending：再次整理返回 nothing-pending
       const second = await organizeUnderLock(file, paths, { fingerprint: fp }, async () => ({
-        hypotheses: "x",
-        suggestions: "y",
-        acceptance: "z",
+        status: "success",
+        sections: { hypotheses: "x", suggestions: "y", acceptance: "z" },
       }))
       expect(second).toEqual({ applied: false, reason: "nothing-pending" })
     } finally {
@@ -280,7 +316,7 @@ describe("后台整理（organize 锁 + document 锁）", () => {
         expect(pending).toEqual([e1.evidenceID])
         // work 期间另一进程摄取了新证据（fake 锁跨键并行，document 锁可用）
         await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp }))
-        return { hypotheses: "h", suggestions: "s", acceptance: "a" }
+        return { status: "success", sections: { hypotheses: "h", suggestions: "s", acceptance: "a" } }
       })
       expect(applied).toEqual({ applied: true, organized: [e1.evidenceID] })
       const meta = readMeta(paths, fp)
@@ -296,11 +332,11 @@ describe("后台整理（organize 锁 + document 锁）", () => {
     try {
       const fp = issueFingerprint(facts())
       await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp }))
-      const result = await recordOrganizeFailure(file, paths, {
-        fingerprint: fp,
+      const result = await organizeUnderLock(file, paths, { fingerprint: fp }, async () => ({
+        status: "failure",
         message: "model timeout after Authorization=sk-abc123",
-      })
-      expect(result).toEqual({ recorded: true })
+      }))
+      expect(result).toEqual({ applied: false, reason: "failure-recorded" })
       const meta = readMeta(paths, fp)
       expect(meta.organize_status).toBe("failed")
       expect(meta.organize_error).toContain("<redacted>")
@@ -321,9 +357,8 @@ describe("失败非阻断", () => {
       const ingest = await ingestEvidenceIssue(file, paths, ingestInput({ fingerprint: fp }))
       expect(ingest).toEqual({ documented: false, reason: "corrupt-doc" })
       const organize = await organizeUnderLock(file, paths, { fingerprint: fp }, async () => ({
-        hypotheses: "h",
-        suggestions: "s",
-        acceptance: "a",
+        status: "success",
+        sections: { hypotheses: "h", suggestions: "s", acceptance: "a" },
       }))
       expect(organize).toEqual({ applied: false, reason: "corrupt-doc" })
       expect(readFileSync(toolInsightIssuePath(paths, fp), "utf-8")).toBe(broken)
@@ -339,9 +374,8 @@ describe("失败非阻断", () => {
       const ingest = await ingestEvidenceIssue(brokenFile, paths, ingestInput({ fingerprint: fp }))
       expect(ingest).toEqual({ documented: false, reason: "lock-failed" })
       const organize = await organizeUnderLock(brokenFile, paths, { fingerprint: fp }, async () => ({
-        hypotheses: "h",
-        suggestions: "s",
-        acceptance: "a",
+        status: "success",
+        sections: { hypotheses: "h", suggestions: "s", acceptance: "a" },
       }))
       expect(organize).toEqual({ applied: false, reason: "lock-failed" })
       expect(() => readFileSync(toolInsightIssuePath(paths, fp))).toThrow()

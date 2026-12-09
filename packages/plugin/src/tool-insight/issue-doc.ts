@@ -56,6 +56,8 @@ export interface ToolInsightIssueMeta {
   impact: ToolInsightImpact
   organize_status: ToolInsightOrganizeStatus
   organize_error: string | null
+  /** 显式重新整理代次；旧文档缺省为 0，用于废弃跨越解锁的旧结果 */
+  organize_revision?: number
   created_at: string
   updated_at: string
   first_seen_at: string
@@ -112,6 +114,7 @@ export function createIssueMeta(input: CreateIssueMetaInput): ToolInsightIssueMe
     impact: "unknown",
     organize_status: "pending",
     organize_error: null,
+    organize_revision: 0,
     created_at: now,
     updated_at: now,
     first_seen_at: now,
@@ -140,11 +143,15 @@ function sanitizeSectionContent(content: string): string {
 }
 
 export function renderIssueDoc(meta: ToolInsightIssueMeta, sections: IssueSections): string {
-  const body = ISSUE_SECTION_TITLES.map((title) => `## ${title}\n\n${sanitizeSectionContent((sections[title] ?? "未知").trim())}\n`).join("\n")
+  const body = ISSUE_SECTION_TITLES.map(
+    (title) => `## ${title}\n\n${sanitizeSectionContent((sections[title] ?? "未知").trim())}\n`,
+  ).join("\n")
   return `---\n${JSON.stringify(meta, null, 2)}\n---\n\n# ${meta.title}\n\n${body}`
 }
 
-export type ParsedIssueDoc = { error: "corrupt" } | { error?: undefined; meta: ToolInsightIssueMeta; sections: IssueSections }
+export type ParsedIssueDoc =
+  | { error: "corrupt" }
+  | { error?: undefined; meta: ToolInsightIssueMeta; sections: IssueSections }
 
 function isIssueMeta(value: unknown): value is ToolInsightIssueMeta {
   if (!isRecord(value)) return false
@@ -152,6 +159,10 @@ function isIssueMeta(value: unknown): value is ToolInsightIssueMeta {
     typeof value.fingerprint === "string" &&
     typeof value.title === "string" &&
     typeof value.occurrence_count === "number" &&
+    (value.organize_revision === undefined ||
+      (typeof value.organize_revision === "number" &&
+        Number.isSafeInteger(value.organize_revision) &&
+        value.organize_revision >= 0)) &&
     Array.isArray(value.evidence_ids) &&
     Array.isArray(value.pending_evidence_ids) &&
     Array.isArray(value.organized_evidence_ids)
@@ -170,12 +181,14 @@ export function parseIssueDoc(text: string): ParsedIssueDoc {
     return { error: "corrupt" }
   }
   if (!isIssueMeta(meta)) return { error: "corrupt" }
+  meta.organize_revision ??= 0
 
   const body = text.slice(end + 5)
   const sections: IssueSections = {}
   let current: string | null = null
   let buffer: string[] = []
-  const isIssueSectionTitle = (value: string): value is IssueSectionTitle => (ISSUE_SECTION_TITLES as readonly string[]).includes(value)
+  const isIssueSectionTitle = (value: string): value is IssueSectionTitle =>
+    (ISSUE_SECTION_TITLES as readonly string[]).includes(value)
   const flush = () => {
     // 未知标题段落不属于规范段落，渲染时只按已知标题读取，跳过即可
     if (current !== null && isIssueSectionTitle(current)) sections[current] = buffer.join("\n").trim()
@@ -208,7 +221,12 @@ export function renderFactsSection(meta: ToolInsightIssueMeta): string {
 }
 
 /** 「客观证据」段落的单行引用；一行一条，按落盘顺序排列 */
-export function renderEvidenceLine(input: { evidenceID: string; occurredAt: number; kind: ToolInsightEvidenceKind; occurrenceID: string }): string {
+export function renderEvidenceLine(input: {
+  evidenceID: string
+  occurredAt: number
+  kind: ToolInsightEvidenceKind
+  occurrenceID: string
+}): string {
   return `- ${input.evidenceID}（${new Date(input.occurredAt).toISOString()}，${input.kind}，${input.occurrenceID}）`
 }
 

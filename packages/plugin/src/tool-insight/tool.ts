@@ -17,9 +17,7 @@
  * 开关未启用时显式拒绝，不静默落盘。全部写入走跨进程锁与既有非阻断纪律。
  */
 import { Schema } from "effect"
-import {
-  appendEvidenceUnderLock,
-} from "./evidence-store.js"
+import { appendEvidenceUnderLock } from "./evidence-store.js"
 import {
   createContentException,
   createUlid,
@@ -31,11 +29,7 @@ import { openToolInsightGate } from "./gate.js"
 import { issueFingerprint, type ToolInsightFingerprintInput } from "./issue-doc.js"
 import { ingestEvidenceIssue, readIssueMeta, requestReorganize } from "./issue-store.js"
 import type { ToolInsightRetest } from "./retest.js"
-import {
-  listSignals,
-  toUpgradedEvidenceFields,
-  type ToolInsightSignal,
-} from "./signal-store.js"
+import { listSignals, toUpgradedEvidenceFields, type ToolInsightSignal } from "./signal-store.js"
 import type { ToolInsightOwnership } from "./ownership.js"
 import type { FileDomain } from "../v2/effect/file.js"
 import { defineTool } from "../v2/effect/tool.js"
@@ -62,11 +56,21 @@ export function createToolInsightTool(deps: {
   enqueue: (fingerprint: string, sessionID?: string) => void
   /** 隔离复测编排引擎（任务 5.2-5.4）：prepare_retest/run_retest/record_manual_result 委托给它 */
   retest: ToolInsightRetest
-}) {  return defineTool({
+}) {
+  return defineTool({
     description:
-      "记录、补充或重新整理工具改进问题（工具改进日志）。action=record 记录新问题：无报错的繁琐操作、理解偏差、写作之外的交互问题都可以，feedback 描述用户目标与实际体验；正文片段必须用 content_exception 字段单独提交（显式同意本地保留），不能混入 feedback。action=supplement 按 fingerprint 向既有问题补充反馈，沿用原发生实例不增加出现次数，只有明确报告新一次发生时才传 new_occurrence=true。action=reorganize 按 fingerprint 触发重新整理：全部证据重新生成原因假设与改进建议。action=prepare_retest 按 fingerprint 准备确定性复测案例（只写案例文档预览，不确认不执行）。action=run_retest 按 fingerprint 在隔离临时项目中自动复测：runs 为 1–20 整数、fix_version 非空，执行前须经用户系统确认，未确认不执行任何事。action=record_manual_result 按 fingerprint 留痕人工验证结论（passed 与 fix_version 必填）。action=list_signals 只展示负反馈信号 ID、时间、目标范围、反馈类别和升级状态，不展示提示原文或附件；action=upgrade_signal 必须由用户确认后调用，把已确认信号升级为 user_report，同一信号只升级一次。signals.jsonl 不保存完整对话原文、正文、附件或敏感信息，升级反馈仍走脱敏截断和正文授权规则。全部动作都不修改任何写作数据。",
+      "记录、补充或重新整理工具改进问题（工具改进日志）。action=record 记录新问题：无报错的繁琐操作、理解偏差、写作之外的交互问题都可以，feedback 描述用户目标与实际体验；正文片段必须用 content_exception 字段单独提交（显式同意本地保留），不能混入 feedback。action=supplement 按 fingerprint 向既有问题补充反馈，沿用原发生实例不增加出现次数，只有明确报告新一次发生时才传 new_occurrence=true。action=reorganize 按 fingerprint 触发重新整理：每次都必须经原会话系统确认，本次仅创建一次后台整理和模型请求，不形成永久授权；确认后全部证据重新生成原因假设与改进建议。action=prepare_retest 按 fingerprint 准备确定性复测案例（只写案例文档预览，不确认不执行）。action=run_retest 按 fingerprint 在隔离临时项目中自动复测：runs 为 1–20 整数、fix_version 非空，执行前须经用户系统确认，未确认不执行任何事。action=record_manual_result 按 fingerprint 留痕人工验证结论（passed 与 fix_version 必填）。action=list_signals 只展示负反馈信号 ID、时间、目标范围、反馈类别和升级状态，不展示提示原文或附件；action=upgrade_signal 必须由用户确认后调用，把已确认信号升级为 user_report，同一信号只升级一次。signals.jsonl 不保存完整对话原文、正文、附件或敏感信息，升级反馈仍走脱敏截断和正文授权规则。全部动作都不修改任何写作数据。",
     args: Schema.Struct({
-      action: Schema.Literals(["record", "supplement", "reorganize", "prepare_retest", "run_retest", "record_manual_result", "list_signals", "upgrade_signal"]).annotate({
+      action: Schema.Literals([
+        "record",
+        "supplement",
+        "reorganize",
+        "prepare_retest",
+        "run_retest",
+        "record_manual_result",
+        "list_signals",
+        "upgrade_signal",
+      ]).annotate({
         description:
           "record=记录新问题/supplement=补充既有问题/reorganize=重新整理既有问题/prepare_retest=准备复测案例/run_retest=确认后隔离复测/record_manual_result=人工结果留痕/list_signals=查看负反馈信号/upgrade_signal=确认后升级信号",
       }),
@@ -79,20 +83,20 @@ export function createToolInsightTool(deps: {
         }),
       ),
       fingerprint: Schema.optional(
-        Schema.String.annotate({ description: "supplement/reorganize/复测类动作所需的问题指纹（index.md 或问题文档可查）" }),
+        Schema.String.annotate({
+          description: "supplement/reorganize/复测类动作所需的问题指纹（index.md 或问题文档可查）",
+        }),
       ),
       new_occurrence: Schema.optional(
-        Schema.Boolean.annotate({ description: "supplement 专用：仅当明确是又一次新发生时才传 true（会新增出现次数）" }),
+        Schema.Boolean.annotate({
+          description: "supplement 专用：仅当明确是又一次新发生时才传 true（会新增出现次数）",
+        }),
       ),
-      runs: Schema.optional(
-        Schema.Number.annotate({ description: "run_retest 专用：1–20 的整数运行次数" }),
-      ),
+      runs: Schema.optional(Schema.Number.annotate({ description: "run_retest 专用：1–20 的整数运行次数" })),
       fix_version: Schema.optional(
         Schema.String.annotate({ description: "run_retest/record_manual_result 专用：非空修复版本" }),
       ),
-      passed: Schema.optional(
-        Schema.Boolean.annotate({ description: "record_manual_result 专用：人工验证是否通过" }),
-      ),
+      passed: Schema.optional(Schema.Boolean.annotate({ description: "record_manual_result 专用：人工验证是否通过" })),
       signal_ids: Schema.optional(
         Schema.Array(Schema.String).annotate({ description: "upgrade_signal 专用：已确认的负反馈信号 ID 列表" }),
       ),
@@ -101,10 +105,21 @@ export function createToolInsightTool(deps: {
       ),
     }),
     async execute(args, ctx) {
-      if (args.action !== "record" && args.action !== "list_signals" && args.action !== "upgrade_signal" && args.fingerprint === undefined) {
-        return { title: "tool_insight", output: `action=${args.action} 需要提供 fingerprint（可在问题索引 index.md 查到）。` }
+      if (
+        args.action !== "record" &&
+        args.action !== "list_signals" &&
+        args.action !== "upgrade_signal" &&
+        args.fingerprint === undefined
+      ) {
+        return {
+          title: "tool_insight",
+          output: `action=${args.action} 需要提供 fingerprint（可在问题索引 index.md 查到）。`,
+        }
       }
-      const ownership = deps.resolveOwnership === undefined ? { projectID: ctx.directory, directory: ctx.directory } : await deps.resolveOwnership(ctx.sessionID)
+      const ownership =
+        deps.resolveOwnership === undefined
+          ? { projectID: ctx.directory, directory: ctx.directory }
+          : await deps.resolveOwnership(ctx.sessionID)
       if (ownership === undefined) {
         return { title: "tool_insight", output: "无法确认当前会话的项目归属：本次未记录任何内容。" }
       }
@@ -156,7 +171,11 @@ export function createToolInsightTool(deps: {
           const facts = signalIssueFacts(signal)
           const fingerprintHash = issueFingerprint(facts)
           return {
-            id: deriveEvidenceID({ projectID: opened.projectID, eventID: `signal-upgrade:${signal.id}`, kind: "user_report" }),
+            id: deriveEvidenceID({
+              projectID: opened.projectID,
+              eventID: `signal-upgrade:${signal.id}`,
+              kind: "user_report",
+            }),
             ts: Date.now(),
             kind: "user_report",
             projectID: opened.projectID,
@@ -201,7 +220,12 @@ export function createToolInsightTool(deps: {
         return {
           title: "tool_insight",
           output: `已升级 ${selected.length} 条信号并创建用户报告问题。\n证据 ${records.map((record) => record.id).join("、")} 已保存。${ingestNote}`,
-          metadata: { action: "upgrade_signal", fingerprint, signal_ids: selected.map((signal) => signal.id), evidence_ids: records.map((record) => record.id) },
+          metadata: {
+            action: "upgrade_signal",
+            fingerprint,
+            signal_ids: selected.map((signal) => signal.id),
+            evidence_ids: records.map((record) => record.id),
+          },
         }
       }
 
@@ -216,7 +240,11 @@ export function createToolInsightTool(deps: {
                 confirm: ctx.confirm,
                 sessionID: ctx.sessionID,
               })
-        return { title: "tool_insight", output: outcome.message, ...(outcome.metadata === undefined ? {} : { metadata: outcome.metadata }) }
+        return {
+          title: "tool_insight",
+          output: outcome.message,
+          ...(outcome.metadata === undefined ? {} : { metadata: outcome.metadata }),
+        }
       }
 
       if (args.action === "record_manual_result") {
@@ -226,10 +254,21 @@ export function createToolInsightTool(deps: {
           fixVersion: args.fix_version ?? "",
           detail: args.detail,
         })
-        return { title: "tool_insight", output: outcome.message, ...(outcome.metadata === undefined ? {} : { metadata: outcome.metadata }) }
+        return {
+          title: "tool_insight",
+          output: outcome.message,
+          ...(outcome.metadata === undefined ? {} : { metadata: outcome.metadata }),
+        }
       }
 
       if (args.action === "reorganize") {
+        const confirmed = (await ctx.confirmReorganize?.({ fingerprint: args.fingerprint! })) === true
+        if (!confirmed) {
+          return {
+            title: "tool_insight",
+            output: `重新整理未确认：问题 ${args.fingerprint} 的整理代次、状态、pending、失败原因与后台队列均未修改。`,
+          }
+        }
         const result = await requestReorganize(file, paths, { fingerprint: args.fingerprint! })
         if (!result.queued) {
           return {
@@ -275,7 +314,11 @@ export function createToolInsightTool(deps: {
       const issueRef = { fingerprint: fingerprintHash, issue: { ...USER_REPORT_FACTS } }
       if (args.feedback !== undefined) {
         records.push({
-          id: deriveEvidenceID({ projectID: opened.projectID, eventID: `user:${ts}:${occurrenceID}:feedback`, kind: "user_report" }),
+          id: deriveEvidenceID({
+            projectID: opened.projectID,
+            eventID: `user:${ts}:${occurrenceID}:feedback`,
+            kind: "user_report",
+          }),
           ts,
           kind: "user_report",
           projectID: opened.projectID,
@@ -289,7 +332,11 @@ export function createToolInsightTool(deps: {
       if (args.content_exception !== undefined) {
         const exception = createContentException({ text: args.content_exception, retainedAt: ts })
         records.push({
-          id: deriveEvidenceID({ projectID: opened.projectID, eventID: `user:${ts}:${occurrenceID}:exception`, kind: "content_exception" }),
+          id: deriveEvidenceID({
+            projectID: opened.projectID,
+            eventID: `user:${ts}:${occurrenceID}:exception`,
+            kind: "content_exception",
+          }),
           ts,
           kind: "content_exception",
           projectID: opened.projectID,

@@ -40,7 +40,6 @@ import {
   listPendingFingerprints,
   organizeUnderLock,
   readIssueMeta,
-  recordOrganizeFailure,
   requeueEvidence,
   rebuildIssueIndex,
 } from "./issue-store.js"
@@ -52,8 +51,6 @@ const ORGANIZE_AGENT = "insight-organizer"
 
 const OUTPUT_HINT = `只输出一个 JSON 对象（不要代码围栏，不要其他文本）：
 {"hypotheses": "原因假设（简体中文，1-3 条，标注推测性质）", "suggestions": "改进建议", "acceptance": "验收标准"}`
-
-const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const isEvidenceRecord = (entry: unknown): entry is ToolInsightEvidence => {
   if (!isRecord(entry)) return false
@@ -103,7 +100,9 @@ const buildOrganizePrompt = (paths: ToolInsightPaths, fingerprint: string, pendi
     skeleton = `（问题文档读取失败：${fingerprint}）`
   }
   const pending = new Set(pendingIDs)
-  const batch = readToolInsightJsonl(paths.evidence).entries.filter(isEvidenceRecord).filter((record) => pending.has(record.id))
+  const batch = readToolInsightJsonl(paths.evidence)
+    .entries.filter(isEvidenceRecord)
+    .filter((record) => pending.has(record.id))
   const evidenceLines = batch.map((record) => JSON.stringify(evidenceForPrompt(record)))
   const authorized = batch
     .filter((record) => record.kind === "content_exception")
@@ -132,8 +131,13 @@ const buildOrganizePrompt = (paths: ToolInsightPaths, fingerprint: string, pendi
 }
 
 /** 模型输出校验：三段均为非空字符串才算有效；容忍一层代码围栏 */
-const parseOrganizerOutput = (text: string): { hypotheses: string; suggestions: string; acceptance: string } | undefined => {
-  const stripped = text.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?```\s*$/, "")
+const parseOrganizerOutput = (
+  text: string,
+): { hypotheses: string; suggestions: string; acceptance: string } | undefined => {
+  const stripped = text
+    .trim()
+    .replace(/^```(?:json)?\s*\n?/, "")
+    .replace(/\n?```\s*$/, "")
   let parsed: unknown
   try {
     parsed = JSON.parse(stripped)
@@ -150,16 +154,6 @@ const parseOrganizerOutput = (text: string): { hypotheses: string; suggestions: 
   const acceptance = read("acceptance")
   if (hypotheses === undefined || suggestions === undefined || acceptance === undefined) return undefined
   return { hypotheses, suggestions, acceptance }
-}
-
-/** 整理发车/产出的业务失败信号：cancelled 静默保留 pending，failure 落失败状态 */
-class OrganizeSignal extends Error {
-  constructor(
-    readonly kind: "cancelled" | "failure",
-    reason: string,
-  ) {
-    super(reason)
-  }
 }
 
 export interface ToolInsightOrganizer {
@@ -218,60 +212,51 @@ export function createToolInsightOrganizer(input: {
     if (opened === undefined) return
     const paths = opened.paths
     const meta = readIssueMeta(paths, fingerprint)
-    if (meta.error !== undefined || meta.meta.pending_evidence_ids.length === 0) return
-    try {
-      const outcome = await organizeUnderLock(ctx.file, paths, { fingerprint }, async (pendingIDs) => {
-        const prompt = buildOrganizePrompt(paths, fingerprint, pendingIDs)
-        // 模型固定由宿主在 create 前完成（agent 提示→目录默认→可用性校验）：解析失败
-        // 即失败关闭并保留 pending，不隐式改用其他模型
-        const handle = await session.startBackground({
-          mode: "organize",
-          agent: ORGANIZE_AGENT,
-          prompt,
-          expectedTools: [],
-          ...(parentID === undefined ? { directory: projectDirectory } : { parentID }),
-        })
-        const done = await handle.done
-        if (done.status === "cancelled") throw new OrganizeSignal("cancelled", "后台归因会话被取消")
-        if (done.status !== "success") throw new OrganizeSignal("failure", done.reason)
-        const sections = parseOrganizerOutput(done.text)
-        if (sections === undefined) {
-          throw new OrganizeSignal("failure", `归因输出不是有效的三段 JSON（输出长度 ${done.text.length}）`)
-        }
-        return sections
+    if (
+      meta.error !== undefined ||
+      meta.meta.organize_status === "failed" ||
+      meta.meta.pending_evidence_ids.length === 0
+    )
+      return
+    await organizeUnderLock(ctx.file, paths, { fingerprint }, async (pendingIDs) => {
+      const prompt = buildOrganizePrompt(paths, fingerprint, pendingIDs)
+      // 模型固定由宿主在 create 前完成（agent 提示→目录默认→可用性校验）：解析失败
+      // 即失败关闭并保留 pending，不隐式改用其他模型
+      const handle = await session.startBackground({
+        mode: "organize",
+        agent: ORGANIZE_AGENT,
+        prompt,
+        expectedTools: [],
+        ...(parentID === undefined ? { directory: projectDirectory } : { parentID }),
       })
-      if (!outcome.applied && outcome.reason !== "nothing-pending") {
-        await recordOrganizeFailure(ctx.file, paths, { fingerprint, message: `整理落盘未完成（${outcome.reason}）` })
+      const done = await handle.done
+      if (done.status === "cancelled") return { status: "cancelled" } as const
+      if (done.status !== "success") return { status: "failure", message: done.reason } as const
+      const sections = parseOrganizerOutput(done.text)
+      if (sections === undefined) {
+        return { status: "failure", message: `归因输出不是有效的三段 JSON（输出长度 ${done.text.length}）` } as const
       }
-    } catch (error) {
-      if (error instanceof OrganizeSignal) {
-        if (error.kind === "failure") {
-          await recordOrganizeFailure(ctx.file, paths, { fingerprint, message: error.message })
-        }
-        return
-      }
-      // startBackground 自身 reject：宿主 create 前失败关闭（无模型/模型不可用/agent 缺失等）
-      await recordOrganizeFailure(ctx.file, paths, { fingerprint, message: describeError(error) })
-    }
+      return { status: "success", sections } as const
+    })
   }
 
-/**
- * 启动对账前的零写入探测：没有任何真实记录或可修复尾部时，连锁目录也不创建。
- * 空索引不是真实记录；问题文档、证据、信号和复测运行才是对账对象。
- */
-function hasReconcileArtifacts(paths: ToolInsightPaths): boolean {
-  const evidence = readToolInsightJsonl(paths.evidence)
-  const signals = readToolInsightJsonl(paths.signals)
-  if (evidence.entries.length > 0 || evidence.tailIncomplete || evidence.corruptLines > 0) return true
-  if (signals.entries.length > 0 || signals.tailIncomplete || signals.corruptLines > 0) return true
-  try {
-    if (readdirSync(paths.issuesDir).some((name) => name.endsWith(".md"))) return true
-  } catch {}
-  try {
-    if (readdirSync(paths.runsDir).some((name) => name.endsWith(".jsonl"))) return true
-  } catch {}
-  return false
-}
+  /**
+   * 启动对账前的零写入探测：没有任何真实记录或可修复尾部时，连锁目录也不创建。
+   * 空索引不是真实记录；问题文档、证据、信号和复测运行才是对账对象。
+   */
+  function hasReconcileArtifacts(paths: ToolInsightPaths): boolean {
+    const evidence = readToolInsightJsonl(paths.evidence)
+    const signals = readToolInsightJsonl(paths.signals)
+    if (evidence.entries.length > 0 || evidence.tailIncomplete || evidence.corruptLines > 0) return true
+    if (signals.entries.length > 0 || signals.tailIncomplete || signals.corruptLines > 0) return true
+    try {
+      if (readdirSync(paths.issuesDir).some((name) => name.endsWith(".md"))) return true
+    } catch {}
+    try {
+      if (readdirSync(paths.runsDir).some((name) => name.endsWith(".jsonl"))) return true
+    } catch {}
+    return false
+  }
 
   let recovered = false
   const recoverOnce = async () => {

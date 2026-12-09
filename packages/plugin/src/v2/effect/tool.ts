@@ -26,6 +26,11 @@ export interface ConfirmRetestInput {
   readonly expectedTools: readonly string[]
 }
 
+/** 一次显式重新整理的窄确认输入；不携带或签发任何可复用授权。 */
+export interface ConfirmReorganizeInput {
+  readonly fingerprint: string
+}
+
 /** Per-invocation context handed to a plugin tool. */
 export interface ToolContext {
   readonly sessionID: string
@@ -39,6 +44,11 @@ export interface ToolContext {
    * `ask` 的结果不产生任何执行授权，不能冒充确认。
    */
   readonly confirm?: (input: ConfirmRetestInput) => Promise<BackgroundSessionAuthorization | undefined>
+  /**
+   * 原会话的逐次重新整理确认：仅返回本次是否确认，不保存权限、不签发复测 token。
+   * 宿主未装配 QuestionV2、用户拒绝或取消时都返回 false/保持未确认。
+   */
+  readonly confirmReorganize?: (input: ConfirmReorganizeInput) => Promise<boolean>
 }
 
 export const ToolResult = Schema.Union([

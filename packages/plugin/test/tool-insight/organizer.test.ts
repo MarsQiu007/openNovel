@@ -21,7 +21,7 @@ import {
 import { appendEvidenceUnderLock } from "../../src/tool-insight/evidence-store.js"
 import { openToolInsightGate } from "../../src/tool-insight/gate.js"
 import { issueFingerprint, parseIssueDoc } from "../../src/tool-insight/issue-doc.js"
-import { ingestEvidenceIssue, organizeUnderLock } from "../../src/tool-insight/issue-store.js"
+import { ingestEvidenceIssue, organizeUnderLock, requestReorganize } from "../../src/tool-insight/issue-store.js"
 import { createToolInsightOrganizer } from "../../src/tool-insight/organizer.js"
 import { toolInsightProjectSlug } from "../../src/tool-insight/settings.js"
 import type { PluginContext } from "../../src/v2/effect/context.js"
@@ -54,7 +54,10 @@ function fixture(name: string) {
   const configDir = mkdtempSync(join(tmpdir(), `tool-insight-organizer-${name}-cfg-`))
   const logRoot = mkdtempSync(join(tmpdir(), `tool-insight-organizer-${name}-log-`))
   const projectDir = mkdtempSync(join(tmpdir(), `tool-insight-organizer-${name}-proj-`))
-  writeFileSync(join(configDir, "opennovel.json"), JSON.stringify({ toolInsight: { enabled: true, directory: logRoot } }))
+  writeFileSync(
+    join(configDir, "opennovel.json"),
+    JSON.stringify({ toolInsight: { enabled: true, directory: logRoot } }),
+  )
   return { configDir, logRoot, projectDir }
 }
 
@@ -82,10 +85,16 @@ const issueFacts = (record: unknown): { tool: string; scenario: string; errorCat
   const tool = str(record, "tool")
   const scenario = str(record, "scenario")
   const errorCategory = str(record, "errorCategory")
-  return tool === undefined || scenario === undefined || errorCategory === undefined ? undefined : { tool, scenario, errorCategory }
+  return tool === undefined || scenario === undefined || errorCategory === undefined
+    ? undefined
+    : { tool, scenario, errorCategory }
 }
 
-const ORGANIZE_OUTPUT = { hypotheses: "工具描述遗漏了必填参数说明", suggestions: "补充参数文档并在校验失败时提示", acceptance: "再次调用时不再出现同类 NotFoundError" }
+const ORGANIZE_OUTPUT = {
+  hypotheses: "工具描述遗漏了必填参数说明",
+  suggestions: "补充参数文档并在校验失败时提示",
+  acceptance: "再次调用时不再出现同类 NotFoundError",
+}
 const success = (payload: unknown): BackgroundSessionResult => ({ status: "success", text: JSON.stringify(payload) })
 
 interface FakeSession {
@@ -163,7 +172,11 @@ describe("归因整理队列（任务 4.1）", () => {
         facts: issueFacts(first.fields.issue)!,
       })
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       const release = fake.deferred()
 
       organizer.enqueue(fingerprint, "ses_user")
@@ -258,7 +271,11 @@ describe("归因整理队列（任务 4.1）", () => {
         facts,
       })
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       const release = fake.deferred()
 
       organizer.enqueue(fingerprint, "ses_user")
@@ -334,7 +351,11 @@ describe("归因整理队列（任务 4.1）", () => {
       // 非法输出：不是 JSON
       const fp1 = await seed("ev_bad_json")
       const fake1 = fakeSession()
-      const organizer1 = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake1.session })
+      const organizer1 = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake1.session,
+      })
       organizer1.enqueue(fp1, "ses_user")
       await sleep()
       fake1.deferred()({ status: "success", text: "我认为原因是配置问题" })
@@ -345,9 +366,14 @@ describe("归因整理队列（任务 4.1）", () => {
       expect(badMeta.pending_evidence_ids).toContain("ev_bad_json")
 
       // 执行失败：reason 落入失败状态，pending 保留
+      await requestReorganize(file, paths, { fingerprint: fp1 })
       const fp2 = await seed("ev_run_fail")
       const fake2 = fakeSession()
-      const organizer2 = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake2.session })
+      const organizer2 = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake2.session,
+      })
       organizer2.enqueue(fp2, "ses_user")
       await sleep()
       fake2.deferred()({ status: "failure", reason: "无已配置模型：后台整理保留 pending，不隐式改用其他模型" })
@@ -358,9 +384,14 @@ describe("归因整理队列（任务 4.1）", () => {
       expect(runMeta.pending_evidence_ids).toContain("ev_run_fail")
 
       // 围栏容忍：```json 包裹的合法输出照常写回
+      await requestReorganize(file, paths, { fingerprint: fp2 })
       const fp4 = await seed("ev_fenced")
       const fake4 = fakeSession()
-      const organizer4 = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake4.session })
+      const organizer4 = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake4.session,
+      })
       organizer4.enqueue(fp4, "ses_user")
       await sleep()
       fake4.deferred()({
@@ -391,7 +422,11 @@ describe("归因整理队列（任务 4.1）", () => {
         facts: issueFacts(record.fields.issue)!,
       })
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       organizer.enqueue(fingerprint, "ses_user")
       await sleep()
       fake.deferred()({ status: "cancelled" })
@@ -427,7 +462,11 @@ describe("归因整理队列（任务 4.1）", () => {
           return Promise.reject(new Error("无已配置模型：后台整理保留 pending，不隐式改用其他模型"))
         },
       }
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: rejecting })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: rejecting,
+      })
       organizer.enqueue(fingerprint, "ses_user")
       await sleep(50)
       // 宿主 create 前解析失败以 startBackground reject 表达：未派生后台会话、pending 原样保留、失败状态落盘
@@ -447,7 +486,11 @@ describe("空状态与旧日志兼容（任务 1）", () => {
     const { configDir, logRoot, projectDir } = fixture("empty")
     const projectLogRoot = join(logRoot, toolInsightProjectSlug(projectDir))
     const fake = fakeSession()
-    const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+    const organizer = createToolInsightOrganizer({
+      ctx: fakeCtx(configDir),
+      projectDirectory: projectDir,
+      session: fake.session,
+    })
     try {
       await organizer.recoverOnce()
       await sleep(50)
@@ -467,7 +510,11 @@ describe("空状态与旧日志兼容（任务 1）", () => {
       const raw = readFileSync(paths.evidence, "utf-8")
       writeFileSync(paths.evidence, raw + '{"id":"ev_torn","kind":', "utf-8")
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       const release = fake.deferred()
       await organizer.recoverOnce()
       await sleep(50)
@@ -494,7 +541,11 @@ describe("启动崩溃恢复（任务 4.2）", () => {
       const record = toolFailedEvidence()
       await appendEvidenceUnderLock(file, paths, [record])
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
 
       await organizer.recoverOnce()
       await sleep(50)
@@ -540,7 +591,10 @@ describe("启动崩溃恢复（任务 4.2）", () => {
         facts: issueFacts(record.fields.issue)!,
       })
       // 模拟已完成整理后 pending/organized 均被清空的崩溃残留
-      await organizeUnderLock(file, paths, { fingerprint }, async () => ({ hypotheses: "旧假设", suggestions: "旧建议", acceptance: "旧标准" }))
+      await organizeUnderLock(file, paths, { fingerprint }, async () => ({
+        status: "success",
+        sections: { hypotheses: "旧假设", suggestions: "旧建议", acceptance: "旧标准" },
+      }))
       const docPath = toolInsightIssuePath(paths, fingerprint)
       const wiped = readFileSync(docPath, "utf-8")
         .replace(/"pending_evidence_ids": \[[^\]]*\]/, '"pending_evidence_ids": []')
@@ -550,7 +604,11 @@ describe("启动崩溃恢复（任务 4.2）", () => {
       rmSync(paths.index, { force: true })
 
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       await organizer.recoverOnce()
       await sleep(50)
       const meta = readDoc(paths, fingerprint).meta
@@ -572,7 +630,11 @@ describe("启动崩溃恢复（任务 4.2）", () => {
     const disabledConfig = mkdtempSync(join(tmpdir(), "tool-insight-organizer-disabled-cfg-"))
     const disabledProject = mkdtempSync(join(tmpdir(), "tool-insight-organizer-disabled-proj-"))
     try {
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(disabledConfig), projectDirectory: disabledProject, session: fakeSession().session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(disabledConfig),
+        projectDirectory: disabledProject,
+        session: fakeSession().session,
+      })
       await organizer.recoverOnce()
       expect(existsSync(join(disabledProject, ".novel"))).toBe(false)
     } finally {
@@ -588,7 +650,11 @@ describe("启动崩溃恢复（任务 4.2）", () => {
       const raw = readFileSync(paths.evidence, "utf-8")
       writeFileSync(paths.evidence, `{"broken":\n${raw}`, "utf-8")
       const fake = fakeSession()
-      const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: projectDir, session: fake.session })
+      const organizer = createToolInsightOrganizer({
+        ctx: fakeCtx(configDir),
+        projectDirectory: projectDir,
+        session: fake.session,
+      })
       await organizer.recoverOnce()
       await sleep(50)
       expect(fake.inputs).toHaveLength(0)
@@ -617,7 +683,11 @@ describe("启动崩溃恢复（任务 4.2）", () => {
       // organizer 绑定另一个目录：gate 按 projectDirectory 解析出不同日志根，本日志根不入队
       const otherDir = mkdtempSync(join(tmpdir(), "tool-insight-organizer-gate-other-"))
       try {
-        const organizer = createToolInsightOrganizer({ ctx: fakeCtx(configDir), projectDirectory: otherDir, session: fake.session })
+        const organizer = createToolInsightOrganizer({
+          ctx: fakeCtx(configDir),
+          projectDirectory: otherDir,
+          session: fake.session,
+        })
         organizer.enqueue(fingerprint, "ses_user")
         await sleep(50)
         expect(fake.inputs).toHaveLength(0)
