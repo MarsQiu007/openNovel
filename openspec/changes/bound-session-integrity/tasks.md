@@ -15,7 +15,7 @@
 - [x] 2.1 补齐 Core `ListInput.roots` 并新增 `archived`，分别实现 roots true 的 `parent_id IS NULL`、archived true/false 的 `time_archived IS NOT NULL/IS NULL`，保持 roots false/缺省与 archived 缺省原行为；增加根/子、归档/未归档、组合过滤及 cursor 测试，在 `packages/core` 运行聚焦会话测试与 `bun typecheck`。
 - [x] 2.2 在 Protocol 的 `SessionsQueryFields` 增加可选 `archived` 并确认 cursor 固化与公开 OpenAPI query 文档同步，扩展真实 HttpApi/SDK 回归，断言 roots/archived true、false、缺省及组合翻页均真实过滤，不再以“请求返回 200”代替行为断言；在 `packages/opennovel` 运行 `test/server/httpapi-sdk.test.ts` 与相关游标测试。
 - [x] 2.3 在 `packages/client` 运行 `bun run generate` 重新生成 Client/SDK，核对仅产生 `archived` 查询字段及关联生成物 diff，运行 `bun run check:generated`、Client 聚焦测试与 `bun typecheck`，禁止手改生成目录。
-- [ ] 2.4 实现 `startBackground` 对已创建内部 ID 的成功、失败、取消终态归档，保证 create 前失败/取消不写归档、父会话不级联、取消不能跳过归档收尾、归档错误只告警且不覆盖原结果；在 `packages/core` 增加这五类路径及普通会话隔离测试并运行聚焦测试。
+- [x] 2.4 实现 `startBackground` 对已创建内部 ID 的成功、失败、取消终态归档，保证 create 前失败/取消不写归档、父会话不级联、取消不能跳过归档收尾、归档错误只告警且不覆盖原结果；在 `packages/core` 增加这五类路径及普通会话隔离测试并运行聚焦测试。
 - [ ] 2.5 为子代理作业引入不依赖 `started_at` 的唯一内部 generation 并兼容旧后台记录，拆分 `SubagentCompletion.deliver` 的通知持久化与 `completeBackground` 清账；实现 Location 作用域归档协调器及全局重启经 LocationServiceMap 的接线，统一前台/后台/恢复的通知→按代次幂等归档→最后清账顺序，补同毫秒连续代次、旧观察者跨代次仍取得原结果、清账前崩溃重放、不可恢复孤儿记录不伪造交付/归档、归档失败不覆盖原结果及依赖方向组合测试。
 - [ ] 2.6 实现普通子代理归档资格、延期状态与家族重评：复用 WorkRun.current，活动/可恢复及任何未归档后代阻断祖先并自底向上重试，延期保留待归档 generation 与后台恢复记录，只有成功、不可重试失败或代次取代才收尾；保证 consumed 历史、idle、replay 及手动解归档不制造同代次新候选，父链环/缺失/跨 Location 与协调器/agent 不可解析均失败关闭，事件异步去重且不重入家族锁，并补前台/后台延期后重启不丢重评且不重复通知、旧代次取代仍先交付结果及手动解归档测试。
 - [ ] 2.7 实现凭 sessionID 续用、新后代创建和显式 WorkRun 恢复时恢复目标及所需普通子代理祖先的可见性，用唯一 generation 与会话家族短临界区防止旧收尾及祖先归档隐藏新工作/新后代；补权限/parentID 校验先于可见性变更、新旧代次、新建/恢复后代竞态、重启身份识别、逐节点原归档时间补偿、admission/wake 失败补偿、主会话状态不变及历史 replay 不批量归档的聚焦测试，并在 `packages/core` 运行 `bun typecheck`。
