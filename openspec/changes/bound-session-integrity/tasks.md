@@ -37,7 +37,7 @@
 ## 5. 真实数据验收与收尾验证
 
 - [x] 5.1 验收真实 `D:/AI/Novels/projects/adult` 目录中的《堕落系统》和《堕落天使之不归路》，验收前重新只读记录主会话位置、WorkRun 单元数与状态，确认原主会话与后续页子代理恢复可见、未完成单元仍可读且 paused 状态不被自动修改；若现场未变则核对既有 91 单元基线，记录不依赖手工解归档或改绑定的验收证据。
-- [ ] 5.2 使用持续失败的工具改进问题夹具验收失败关闭，连续两次恢复与追加新证据均不新增归因 Session/模型请求，未确认 reorganize 不解锁，系统确认后仅新增一次；确认新建内部会话与新完成普通子代理均终态归档、后续分页不再扫描这些归档记录、续用子代理及普通祖先自动解除归档，而主会话和历史会话未被批量改写。
+- [x] 5.2 使用持续失败的工具改进问题夹具验收失败关闭，连续两次恢复与追加新证据均不新增归因 Session/模型请求，未确认 reorganize 不解锁，系统确认后仅新增一次；确认新建内部会话与新完成普通子代理均终态归档、后续分页不再扫描这些归档记录、续用子代理及普通祖先自动解除归档，而主会话和历史会话未被批量改写。
 - [ ] 5.3 等待人工冒烟通过后运行全量回归：仓库根 `bun turbo typecheck`，`packages/app`、`packages/core`、`packages/plugin`、`packages/client`、`packages/opennovel` 各自全量测试，以及变更文件 oxlint；任一失败先归因并修复后重跑。
 - [ ] 5.4 运行 `packages/opennovel` 的 `bun run script/httpapi-exercise.ts --mode coverage`（至少 coverage 模式）与 `packages/client` 的 `bun run check:generated`，确认 roots/archived 行为变化、生成物一致性及既有 HttpApi 覆盖无回归。
 - [ ] 5.5 检查 `bookSessionListParams` 无残留、无重复分页/归档实现、无人引用的新导出、只服务死代码的 import 或未消费查询通道，并确认主会话未接入自动归档、普通 cutter/cleaner 仅在明确作业终态归档；运行 `openspec validate bound-session-integrity --strict`，检查提交 trailer 与最终干净工作树。
