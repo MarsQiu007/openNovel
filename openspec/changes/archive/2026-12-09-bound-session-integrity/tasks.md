@@ -77,3 +77,7 @@
 - `53b073ba35` docs(openspec): 记录游标与真实书籍验收
 - `00fe2bce6d` docs(openspec): 记录失败关闭与归档验收
 - `dfeee89365` docs(openspec): 记录全量回归与收尾审计
+
+### 归档后收尾修复
+
+- `53e11c87ca` chore(sdk): 同步会话归档查询契约——补跑仓库根 generate，同步 archived 查询参数并修复 CI generate 差异。
