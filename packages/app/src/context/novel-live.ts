@@ -20,10 +20,16 @@ export function isNovelLiveKey(queryKey: readonly unknown[], directory: string, 
 
 /** 绑定会话的元数据更新（尤其自动标题）需要立即刷新 bound-sessions，不能等内容轮询兜底。 */
 export function shouldInvalidateNovelSessionUpdate(
-  event: { readonly type: string; readonly properties: { readonly sessionID: string } },
+  event: {
+    readonly type: string
+    readonly properties: { readonly sessionID: string; readonly title?: string; readonly archived?: number | null }
+  },
   boundSessionIds: ReadonlySet<string>,
 ) {
-  return event.type === "session.next.updated" && boundSessionIds.has(event.properties.sessionID)
+  return (
+    event.type === "session.next.updated" &&
+    ("archived" in event.properties || boundSessionIds.has(event.properties.sessionID))
+  )
 }
 
 /**
@@ -39,6 +45,19 @@ export function createNovelInvalidator(input: {
   return () =>
     input.queryClient.invalidateQueries({
       predicate: (query) => isNovelLiveKey(query.queryKey, input.directory(), input.novelID()),
+    })
+}
+
+/** 归档状态只影响书内会话树，不 broad invalidate 当前书的其他编辑数据。 */
+export function createBoundSessionsInvalidator(input: {
+  queryClient: QueryClient
+  directory: Accessor<string>
+  novelID: Accessor<string>
+}) {
+  return () =>
+    input.queryClient.invalidateQueries({
+      queryKey: ["novel", "bound-sessions", input.directory(), input.novelID()],
+      exact: true,
     })
 }
 
@@ -77,6 +96,7 @@ export function useNovelLiveInvalidation(directory: Accessor<string>, novelID: A
   const novel = useNovel()
 
   const invalidateNovel = createNovelInvalidator({ queryClient, directory, novelID })
+  const invalidateBoundSessions = createBoundSessionsInvalidator({ queryClient, directory, novelID })
 
   // ---- bound session tracking ----
   // 之前依赖 getQueryData(for-session) 判断会话归属，但该 hook 从未被组件调用，
@@ -139,7 +159,10 @@ export function useNovelLiveInvalidation(directory: Accessor<string>, novelID: A
 
   const unsub = sdk.event.on(directory(), (event: Event) => {
     if (event.type === "session.next.updated") {
-      if (shouldInvalidateNovelSessionUpdate(event, boundSessionIds)) void invalidateNovel()
+      if (shouldInvalidateNovelSessionUpdate(event, boundSessionIds)) {
+        if ("archived" in event.properties) void invalidateBoundSessions()
+        else void invalidateNovel()
+      }
       return
     }
 

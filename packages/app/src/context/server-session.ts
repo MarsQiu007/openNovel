@@ -883,7 +883,8 @@ export function createServerSession(client: OpenNovelClient, options?: { retry?:
             time: { ...current.time, updated: props.timestamp, ...(archived === undefined ? {} : { archived }) },
           })
         }
-        if (props.archived) evict([props.sessionID])
+        // 当前路由 pinned 的会话即使归档也继续保留 lineage 与消息；离开后才按未归档树失效。
+        if (props.archived && !pinned.has(props.sessionID)) evict([props.sessionID])
         return true
       }
       case "session.next.retried": {

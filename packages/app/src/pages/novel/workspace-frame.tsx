@@ -35,7 +35,6 @@ import {
   useCharacters,
   useBoundNovelSessions,
   resolveAutoAdoptTarget,
-  settleRememberedSession,
   flattenNovelSessionOptions,
   novelKeys,
   type NovelSessionOption,
@@ -77,6 +76,7 @@ import {
   RAIL_PANE_MIN_WIDTH,
   resolvePaneWidth,
 } from "./workspace-pane-width"
+import { settleWorkspaceSessionMemory } from "./workspace-session-memory"
 
 const exportFormatItems = [
   { value: "markdown", label: "Markdown" },
@@ -344,8 +344,9 @@ export default function NovelWorkspaceFrame() {
     const remembered = perBookState[novelID()]?.sessionId
     const state = boundSessionsForBook()
     if (state?.status !== "success") return
-    const settled = settleRememberedSession({
+    const settled = settleWorkspaceSessionMemory({
       rememberedSessionID: remembered,
+      currentSessionID: params.id,
       sessions: state.data ?? [],
       fetching: state.fetchStatus === "fetching",
     })

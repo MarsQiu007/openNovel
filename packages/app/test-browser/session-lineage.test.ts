@@ -3,7 +3,7 @@ import { ErrorBoundary, createRoot, createSignal } from "solid-js"
 import { createSessionLineage } from "@/pages/session/session-lineage"
 import { isLocalSessionNotFoundError } from "@/utils/server-errors"
 
-type Lineage = { session: { id: string; directory: string } }
+type Lineage = { session: { id: string; directory: string; time?: { archived?: number } } }
 
 const lineageOf = (id: string): Lineage => ({ session: { id, directory: `/dir/${id}` } })
 
@@ -226,6 +226,25 @@ test("throws not found when the settled session is deleted", async () => {
       fixture.remove("ses_a")
       current()
     }).toThrow("Session not found: ses_a")
+
+    dispose()
+  })
+})
+
+test("keeps an archived session readable while its lineage remains pinned", async () => {
+  await createRoot(async (dispose) => {
+    const archived = {
+      session: { id: "ses_a", directory: "/dir/ses_a", time: { archived: 100 } },
+    }
+    const fixture = createFixture({ ses_a: archived })
+    const current = createSessionLineage(
+      () => "ses_a",
+      () => fixture.lineage,
+    )
+
+    await flush()
+    expect(current()).toBe(archived)
+    expect(fixture.resolves).toEqual([])
 
     dispose()
   })

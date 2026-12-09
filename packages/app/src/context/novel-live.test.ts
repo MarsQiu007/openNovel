@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/solid-query"
 import { createSignal } from "solid-js"
 import {
   createNovelInvalidator,
+  createBoundSessionsInvalidator,
   isNovelLiveKey,
   refreshNovelBoundSessionIds,
   shouldInvalidateNovelSessionUpdate,
@@ -44,6 +45,23 @@ describe("shouldInvalidateNovelSessionUpdate", () => {
       ),
     ).toBe(false)
   })
+
+  test("未绑定后代的归档与解归档也要求定向刷新书内会话树", () => {
+    for (const archived of [100, null]) {
+      expect(
+        shouldInvalidateNovelSessionUpdate(
+          { type: "session.next.updated", properties: { sessionID: "ses-unbound", archived } },
+          new Set(),
+        ),
+      ).toBe(true)
+    }
+    expect(
+      shouldInvalidateNovelSessionUpdate(
+        { type: "session.next.updated", properties: { sessionID: "ses-unbound", title: "标题" } },
+        new Set(),
+      ),
+    ).toBe(false)
+  })
 })
 
 describe("createNovelInvalidator", () => {
@@ -74,6 +92,29 @@ describe("createNovelInvalidator", () => {
     await invalidate()
     expect(queryClient.getQueryState(keyB)?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(keyA)?.isInvalidated).toBe(false)
+  })
+})
+
+describe("createBoundSessionsInvalidator", () => {
+  test("归档变化只失效当前书 bound-sessions，不做全小说 broad invalidation", async () => {
+    const queryClient = new QueryClient()
+    const invalidate = createBoundSessionsInvalidator({
+      queryClient,
+      directory: () => directory,
+      novelID: () => "book-a",
+    })
+    const boundKey = ["novel", "bound-sessions", directory, "book-a"] as const
+    const detailKey = ["novel", "detail", directory, "book-a"] as const
+    const otherKey = ["novel", "bound-sessions", directory, "book-b"] as const
+    queryClient.setQueryData(boundKey, [])
+    queryClient.setQueryData(detailKey, { id: "book-a" })
+    queryClient.setQueryData(otherKey, [])
+
+    await invalidate()
+
+    expect(queryClient.getQueryState(boundKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(detailKey)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false)
   })
 })
 

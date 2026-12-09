@@ -1571,6 +1571,25 @@ describe("server session V2 events", () => {
     expect(ctx.store.data.message.root).toBeUndefined()
   })
 
+  test("retains pinned lineage and messages when the open session is archived", () => {
+    const ctx = setup({})
+    created(ctx.store)
+    ctx.store.pin("root")
+    ctx.store.apply({
+      type: "message.updated",
+      properties: { info: userMessage("message-1", { sessionID: "root" }) },
+    })
+
+    ctx.store.apply({
+      type: "session.next.updated",
+      properties: { timestamp: 99, sessionID: "root", archived: 100 },
+    })
+
+    expect(ctx.store.get("root")?.time.archived).toBe(100)
+    expect(ctx.store.data.message.root?.map((message) => message.id)).toEqual(["message-1"])
+    expect(ctx.store.lineage.peek("root")?.session.id).toBe("root")
+  })
+
   test("maps session.next.retried to retry status", () => {
     const ctx = setup({})
     created(ctx.store)
