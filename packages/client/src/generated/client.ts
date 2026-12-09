@@ -625,6 +625,7 @@ export function make(options: ClientOptions) {
               limit: input?.["limit"],
               order: input?.["order"],
               roots: input?.["roots"],
+              archived: input?.["archived"],
               search: input?.["search"],
               directory: input?.["directory"],
               project: input?.["project"],

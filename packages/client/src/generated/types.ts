@@ -247,6 +247,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -258,6 +259,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -269,6 +271,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -280,17 +283,31 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
     readonly subpath?: string | undefined
     readonly cursor?: string | undefined
   }["roots"]
+  readonly archived?: {
+    readonly workspace?: string | undefined
+    readonly limit?: number | undefined
+    readonly order?: "asc" | "desc" | undefined
+    readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
+    readonly search?: string | undefined
+    readonly directory?: string | undefined
+    readonly project?: string | undefined
+    readonly subpath?: string | undefined
+    readonly cursor?: string | undefined
+  }["archived"]
   readonly search?: {
     readonly workspace?: string | undefined
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -302,6 +319,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -313,6 +331,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -324,6 +343,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined
@@ -335,6 +355,7 @@ export type SessionsListInput = {
     readonly limit?: number | undefined
     readonly order?: "asc" | "desc" | undefined
     readonly roots?: boolean | undefined
+    readonly archived?: boolean | undefined
     readonly search?: string | undefined
     readonly directory?: string | undefined
     readonly project?: string | undefined

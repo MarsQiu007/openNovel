@@ -36,6 +36,9 @@ const SessionsQueryFields = {
   roots: Schema.optional(BooleanFromString).annotate({
     description: "Only return root sessions (sessions without a parent).",
   }),
+  archived: Schema.optional(BooleanFromString).annotate({
+    description: "Filter by archive status: true returns only archived sessions, false only unarchived sessions.",
+  }),
   search: Schema.optional(Schema.String),
 }
 

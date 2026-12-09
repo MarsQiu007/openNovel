@@ -3817,6 +3817,7 @@ export class Session extends HeyApiClient {
       limit?: number
       order?: "asc" | "desc"
       roots?: boolean | "true" | "false"
+      archived?: boolean | "true" | "false"
       search?: string
       directory?: string
       project?: string
@@ -3834,6 +3835,7 @@ export class Session extends HeyApiClient {
             { in: "query", key: "limit" },
             { in: "query", key: "order" },
             { in: "query", key: "roots" },
+            { in: "query", key: "archived" },
             { in: "query", key: "search" },
             { in: "query", key: "directory" },
             { in: "query", key: "project" },

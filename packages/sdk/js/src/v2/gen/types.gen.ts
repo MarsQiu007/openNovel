@@ -10260,6 +10260,7 @@ export type V2SessionListData = {
     limit?: number
     order?: "asc" | "desc"
     roots?: boolean | "true" | "false"
+    archived?: boolean | "true" | "false"
     search?: string
     directory?: string
     project?: string
