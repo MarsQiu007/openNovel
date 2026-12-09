@@ -7,6 +7,7 @@ import { PermissionV2 } from "@opennovel-ai/core/permission"
 import { PluginV2 } from "@opennovel-ai/core/plugin"
 import { Project } from "@opennovel-ai/core/project"
 import { ProjectTable } from "@opennovel-ai/core/project/sql"
+import { QuestionV2 } from "@opennovel-ai/core/question"
 import { AbsolutePath } from "@opennovel-ai/core/schema"
 import { SessionV2 } from "@opennovel-ai/core/session"
 import { SessionMessage } from "@opennovel-ai/core/session/message"
@@ -112,9 +113,7 @@ describe("PluginHost tool domain", () => {
       expect(text.result).toEqual({ type: "text", value: "echo:hi" })
       const struct = yield* settle("plugin_struct", {})
       expect(struct.result).toEqual({ type: "text", value: "struct-out" })
-      expect(seen).toEqual([
-        { sessionID, agent, messageID: assistantMessageID, directory: expect.any(String) },
-      ])
+      expect(seen).toEqual([{ sessionID, agent, messageID: assistantMessageID, directory: expect.any(String) }])
     }),
   )
 
@@ -304,6 +303,69 @@ describe("PluginHost tool domain", () => {
     }),
   )
 
+  it.effect("重新整理确认复用原会话 QuestionV2，逐次批准且不产生永久权限", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      const plugins = yield* PluginV2.Service
+      const fingerprint = "0123456789abcdef"
+      yield* plugins.add(
+        PluginV2.ID.make("reorganize-confirm"),
+        define({
+          id: "reorganize-confirm",
+          effect: (ctx) =>
+            ctx.tool
+              .transform((editor) => {
+                editor.add("reorganize_confirm_tool", {
+                  description: "asks reorganize confirmation",
+                  args: Schema.Struct({ fingerprint: Schema.String }),
+                  execute: async (args, toolCtx) =>
+                    String((await toolCtx.confirmReorganize?.({ fingerprint: args.fingerprint })) === true),
+                })
+              })
+              .pipe(Effect.asVoid),
+        }).effect,
+      )
+
+      const invoke = (decision: "approve" | "cancel" | "reject") =>
+        Effect.gen(function* () {
+          const pending = yield* settle("reorganize_confirm_tool", { fingerprint }).pipe(Effect.forkChild)
+          yield* Effect.yieldNow
+          const questions = yield* QuestionV2.Service
+          const requests = yield* questions.list()
+          expect(requests).toHaveLength(1)
+          const request = requests[0]
+          expect(request.sessionID).toBe(sessionID)
+          expect(request.questions[0]).toMatchObject({
+            header: "重新整理确认",
+            custom: false,
+          })
+          expect(request.questions[0]?.question).toContain(fingerprint)
+          expect(request.questions[0]?.question).toContain("一次后台整理和一次模型请求")
+          expect(request.questions[0]?.options.map((option) => option.label)).toEqual(["确认重新整理", "取消"])
+          if (decision === "reject") yield* questions.reject(request.id)
+          if (decision !== "reject") {
+            yield* questions.reply({
+              requestID: request.id,
+              answers: [[decision === "approve" ? "确认重新整理" : "取消"]],
+            })
+          }
+          return yield* Fiber.join(pending)
+        })
+
+      expect((yield* invoke("approve")).result).toEqual({ type: "text", value: "true" })
+      expect((yield* invoke("cancel")).result).toEqual({ type: "text", value: "false" })
+      expect((yield* invoke("reject")).result).toEqual({ type: "text", value: "false" })
+      expect((yield* settle("reorganize_confirm_tool", { fingerprint: "invalid" })).result).toEqual({
+        type: "text",
+        value: "false",
+      })
+      const questions = yield* QuestionV2.Service
+      const permission = yield* PermissionV2.Service
+      expect(yield* questions.list()).toEqual([])
+      expect(yield* permission.list()).toEqual([])
+    }),
+  )
+
   it.effect("registers system context sources into the Location registry", () =>
     Effect.gen(function* () {
       const plugins = yield* PluginV2.Service
@@ -380,7 +442,10 @@ describe("PluginHost tool domain", () => {
       )
 
       // get 回填规范 stored.location（任务 5.3：复测隔离核验据此定位原书）
-      expect(seen).toEqual([{ id: sessionID, parentID: "ses_parent", location: "/project", projectID: "global", purpose: undefined }, undefined])
+      expect(seen).toEqual([
+        { id: sessionID, parentID: "ses_parent", location: "/project", projectID: "global", purpose: undefined },
+        undefined,
+      ])
     }),
   )
 })

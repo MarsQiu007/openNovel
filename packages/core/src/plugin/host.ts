@@ -4,6 +4,7 @@ import type {
   AnyToolSpec,
   AskInput,
   BackgroundSessionAuthorization,
+  ConfirmReorganizeInput,
   ConfirmRetestInput,
   PluginContext as Interface,
   SystemContextSource,
@@ -113,6 +114,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
 
   const CONFIRM_APPROVE_LABEL = "执行复测"
   const CONFIRM_CANCEL_LABEL = "取消"
+  const CONFIRM_REORGANIZE_LABEL = "确认重新整理"
 
   /**
    * 系统复测确认（任务 5.2）：经 QuestionV2.ask 在原会话展示问题、运行次数、修复
@@ -120,7 +122,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
    * 非 1–20 整数、修复版本或摘要为空、白名单为空）不弹确认直接拒绝；用户确认后
    * 签发随机执行授权并登记绑定，取消/拒绝/未装配 Question 层返回 undefined。
    */
-  const confirmRetest = (input: ConfirmRetestInput, context: Tool.Context): Promise<BackgroundSessionAuthorization | undefined> =>
+  const confirmRetest = (
+    input: ConfirmRetestInput,
+    context: Tool.Context,
+  ): Promise<BackgroundSessionAuthorization | undefined> =>
     Effect.runPromise(
       Effect.gen(function* () {
         if (!RetestAuthorization.validateConfirmInput(input)) return undefined
@@ -134,7 +139,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
                 question: `${input.question}（运行 ${input.runs} 次，修复版本 ${input.fixVersion}，案例摘要 ${input.caseDigest.slice(0, 12)}…）`,
                 header: "隔离复测确认",
                 options: [
-                  { label: CONFIRM_APPROVE_LABEL, description: `在隔离临时项目中执行 ${input.expectedTools.join("、")}，共 ${input.runs} 次` },
+                  {
+                    label: CONFIRM_APPROVE_LABEL,
+                    description: `在隔离临时项目中执行 ${input.expectedTools.join("、")}，共 ${input.runs} 次`,
+                  },
                   { label: CONFIRM_CANCEL_LABEL, description: "不执行，本次复测取消" },
                 ],
                 custom: false,
@@ -156,6 +164,36 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
       }),
     )
 
+  const confirmReorganize = (input: ConfirmReorganizeInput, context: Tool.Context): Promise<boolean> =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        if (!/^[0-9a-f]{16}$/.test(input.fingerprint)) return false
+        const questionService = Option.getOrUndefined(questions)
+        if (questionService === undefined) return false
+        const answers = yield* questionService
+          .ask({
+            sessionID: SessionSchema.ID.make(context.sessionID),
+            questions: [
+              {
+                question: `是否重新整理工具问题 ${input.fingerprint}？本次确认只创建一次后台整理和一次模型请求。`,
+                header: "重新整理确认",
+                options: [
+                  {
+                    label: CONFIRM_REORGANIZE_LABEL,
+                    description: `仅解锁问题 ${input.fingerprint} 的这一次整理，不授权后续自动重试或其他问题`,
+                  },
+                  { label: CONFIRM_CANCEL_LABEL, description: "保持当前整理代次、状态、pending 与失败现场" },
+                ],
+                custom: false,
+              },
+            ],
+            tool: { messageID: context.assistantMessageID, callID: context.toolCallID },
+          })
+          .pipe(Effect.catchTag("QuestionV2.RejectedError", () => Effect.succeed(undefined)))
+        return answers?.[0]?.includes(CONFIRM_REORGANIZE_LABEL) === true
+      }),
+    )
+
   const wrapTool = (spec: AnyToolSpec) => {
     const tool = Tool.make({
       description: spec.description,
@@ -171,7 +209,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
               directory: location.directory,
               ask: (ask) => Effect.runPromise(askPermission(ask, context)),
               ...(Option.isSome(questions)
-                ? { confirm: (confirm) => confirmRetest(confirm, context) }
+                ? {
+                    confirm: (confirm) => confirmRetest(confirm, context),
+                    confirmReorganize: (confirm) => confirmReorganize(confirm, context),
+                  }
                 : {}),
             }),
           catch: (cause) => {
@@ -190,7 +231,9 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
             })
           },
         }),
-      toModelOutput: ({ output }) => [{ type: "text" as const, text: typeof output === "string" ? output : output.output }],
+      toModelOutput: ({ output }) => [
+        { type: "text" as const, text: typeof output === "string" ? output : output.output },
+      ],
     })
     return spec.permission ? Tool.withPermission(tool, spec.permission) : tool
   }
@@ -240,7 +283,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
       return events.subscribe(definition).pipe(
         Stream.map((payload) => {
           // 宿主信封在公开类型外携带 sessionID：Reflect.get 安全读取，无需断言
-          const rawSessionID = typeof payload.data === "object" && payload.data !== null ? Reflect.get(payload.data, "sessionID") : undefined
+          const rawSessionID =
+            typeof payload.data === "object" && payload.data !== null
+              ? Reflect.get(payload.data, "sessionID")
+              : undefined
           const sessionID = typeof rawSessionID === "string" ? rawSessionID : undefined
           const purpose = sessionID === undefined ? undefined : SessionPurpose.lookup(sessionID)
           const base = { id: payload.id, type: payload.type, properties: payload.data }
@@ -268,27 +314,25 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
       state: globalPaths.state,
       tmp: globalPaths.tmp,
     },
-    session:
-      sessionFull ??
-      {
-        // 降级 get：仅装配 recording 层时以 SessionStore 兜底（不含 purpose 回填，链读取同语义）
-        get: (id) =>
-          Effect.runPromise(
-            sessions.get(SessionSchema.ID.make(id)).pipe(
-              Effect.map((info) =>
-                info === undefined
-                  ? undefined
-                  : {
-                      id: info.id as string,
-                      parentID: info.parentID as string | undefined,
-                      location: info.location.directory,
-                    },
-              ),
+    session: sessionFull ?? {
+      // 降级 get：仅装配 recording 层时以 SessionStore 兜底（不含 purpose 回填，链读取同语义）
+      get: (id) =>
+        Effect.runPromise(
+          sessions.get(SessionSchema.ID.make(id)).pipe(
+            Effect.map((info) =>
+              info === undefined
+                ? undefined
+                : {
+                    id: info.id as string,
+                    parentID: info.parentID as string | undefined,
+                    location: info.location.directory,
+                  },
             ),
           ),
-        settled: degraded.settled,
-        startBackground: degraded.startBackground,
-      },
+        ),
+      settled: degraded.settled,
+      startBackground: degraded.startBackground,
+    },
     systemContext: {
       register: registerSource,
     },
@@ -384,9 +428,13 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
       // 预检统一失败关闭
       defaultModel: () =>
         Effect.runPromise(
-          catalog.model.default().pipe(
-            Effect.map((info) => (info === undefined ? undefined : { providerID: info.providerID, modelID: info.id })),
-          ),
+          catalog.model
+            .default()
+            .pipe(
+              Effect.map((info) =>
+                info === undefined ? undefined : { providerID: info.providerID, modelID: info.id },
+              ),
+            ),
         ),
       transform: (callback) =>
         catalog.transform((draft) =>
@@ -502,7 +550,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
                 })
               },
               remove: (id, method) =>
-                draft.method.remove(Integration.ID.make(id), decodeHostValue("integration method", Integration.Method, method)),
+                draft.method.remove(
+                  Integration.ID.make(id),
+                  decodeHostValue("integration method", Integration.Method, method),
+                ),
             },
           }),
         ),

@@ -20,6 +20,7 @@ import { PermissionV2 } from "@opennovel-ai/core/permission"
 import { PermissionSaved } from "@opennovel-ai/core/permission/saved"
 import { PluginV2 } from "@opennovel-ai/core/plugin"
 import { Policy } from "@opennovel-ai/core/policy"
+import { QuestionV2 } from "@opennovel-ai/core/question"
 import { Reference } from "@opennovel-ai/core/reference"
 import { SessionExecution } from "@opennovel-ai/core/session/execution"
 import { SessionStore } from "@opennovel-ai/core/session/store"
@@ -56,6 +57,7 @@ export const PluginTestLayer = AppNodeBuilder.build(
     Global.node,
     LayerNodePlatform.httpClient,
     PluginV2.node,
+    QuestionV2.node,
     AgentV2.node,
     AISDK.node,
     ApplicationTools.node,
