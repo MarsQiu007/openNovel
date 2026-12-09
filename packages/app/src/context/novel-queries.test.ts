@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import type { Session } from "@opennovel-ai/sdk/v2/client"
+import { QueryClient } from "@tanstack/solid-query"
+import type { Session, SessionV2Info } from "@opennovel-ai/sdk/v2/client"
 import {
   boundNovelSessions,
+  fetchBoundNovelSessions,
   flattenNovelSessionOptions,
+  loadDirectorySessions,
   loadBoundSessionsWithEmptyGuard,
   novelNotFoundAsNull,
   resolveAutoAdoptTarget,
@@ -18,6 +21,28 @@ function session(id: string, title?: string, archived?: boolean, parentID?: stri
     title: title ?? `会话 ${id}`,
     time: { created: 1, updated: 1, archived: archived ? 1 : undefined },
   } as unknown as Session
+}
+
+function v2Session(id: string, parentID?: string): SessionV2Info {
+  return {
+    id,
+    parentID,
+    projectID: "project-1",
+    location: { directory: "dir-1" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    title: `会话 ${id}`,
+    time: { created: 1, updated: 1 },
+  } as unknown as SessionV2Info
+}
+
+function sessionPage(ids: string[], next?: string) {
+  return {
+    data: {
+      data: ids.map((id) => v2Session(id)),
+      cursor: next === undefined ? {} : { next },
+    },
+  }
 }
 
 function binding(sessionID: string, novelID = "novel-1"): NovelSessionBinding {
@@ -388,7 +413,167 @@ describe("flattenNovelSessionOptions", () => {
   })
 })
 
+describe("loadDirectorySessions", () => {
+  type List = Parameters<typeof loadDirectorySessions>[0]["list"]
+
+  test("完整读取 1001 条，首页过滤未归档，后续页仅携带游标并透传 signal", async () => {
+    const controller = new AbortController()
+    const calls: unknown[] = []
+    const first = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    const list: List = async (query, options) => {
+      calls.push({ query, signal: options.signal })
+      return "cursor" in query && query.cursor ? sessionPage(["s-1000"], "tail") : sessionPage(first, "page-2")
+    }
+
+    const result = await loadDirectorySessions({ list, directory: "dir-1", signal: controller.signal })
+
+    expect(result.map((item) => item.id)).toEqual([...first, "s-1000"])
+    expect(calls).toEqual([
+      {
+        query: { directory: "dir-1", limit: 1000, order: "desc", archived: false },
+        signal: controller.signal,
+      },
+      { query: { cursor: "page-2" }, signal: controller.signal },
+    ])
+  })
+
+  test("页大小整数倍时多拉一个空页确认结束", async () => {
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    const list: List = async (query) =>
+      "cursor" in query && query.cursor ? sessionPage([]) : sessionPage(ids, "page-2")
+
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).resolves.toHaveLength(1000)
+  })
+
+  test("首页为空且没有后续游标时返回真实空集合", async () => {
+    const list: List = async () => sessionPage([])
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).resolves.toEqual([])
+  })
+
+  test("非空短尾页携带游标时作为正常尾页完成", async () => {
+    const list: List = async () => sessionPage(["s-1"], "tail")
+    const result = await loadDirectorySessions({ list, directory: "dir-1" })
+    expect(result.map((item) => item.id)).toEqual(["s-1"])
+  })
+
+  test("跨页重复 ID 保持首次出现顺序并去重", async () => {
+    const first = Array.from({ length: 1000 }, (_, index) => (index === 0 ? "duplicate" : `s-${index}`))
+    const list: List = async (query) =>
+      "cursor" in query && query.cursor
+        ? sessionPage(["duplicate", "last"], "tail")
+        : sessionPage(first, "page-2")
+
+    const result = await loadDirectorySessions({ list, directory: "dir-1" })
+    expect(result).toHaveLength(1001)
+    expect(result[0]?.id).toBe("duplicate")
+    expect(result.at(-1)?.id).toBe("last")
+    expect(result.filter((item) => item.id === "duplicate")).toHaveLength(1)
+  })
+
+  test("非空页缺失 next 时失败，不把短页当完整集合", async () => {
+    const list: List = async () => sessionPage(["partial"])
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("cursor")
+  })
+
+  test("空串游标失败", async () => {
+    const list: List = async () => sessionPage([], "")
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("cursor")
+  })
+
+  test("重复游标失败且不无限请求", async () => {
+    let calls = 0
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    const list: List = async () => {
+      calls++
+      return sessionPage(ids, "repeat")
+    }
+
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("cursor")
+    expect(calls).toBe(2)
+  })
+
+  test("循环游标失败且不无限请求", async () => {
+    let calls = 0
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    const cursors = ["a", "b", "a"]
+    const list: List = async () => sessionPage(ids, cursors[Math.min(calls++, 2)])
+
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("cursor")
+    expect(calls).toBe(3)
+  })
+
+  test("后续页失败时抛错，不返回首页部分数组", async () => {
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    const list: List = async (query) => {
+      if ("cursor" in query && query.cursor) throw new Error("second page failed")
+      return sessionPage(ids, "page-2")
+    }
+
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("second page failed")
+  })
+
+  test.each([
+    ["缺少成功响应", {}],
+    ["缺少数据数组", { data: { cursor: {} } }],
+    ["缺少分页游标信封", { data: { data: [] } }],
+  ])("%s时失败", async (_name, response) => {
+    const list: List = async () => response as never
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("page")
+  })
+
+  test("请求前已中止时不发起请求", async () => {
+    const controller = new AbortController()
+    controller.abort(new Error("query aborted"))
+    let calls = 0
+    const list: List = async () => {
+      calls++
+      return sessionPage([])
+    }
+
+    await expect(
+      loadDirectorySessions({ list, directory: "dir-1", signal: controller.signal }),
+    ).rejects.toThrow("query aborted")
+    expect(calls).toBe(0)
+  })
+
+  test("请求期间中止后不继续翻页", async () => {
+    const controller = new AbortController()
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    let calls = 0
+    const list: List = async () => {
+      calls++
+      controller.abort(new Error("query aborted"))
+      return sessionPage(ids, "page-2")
+    }
+
+    await expect(
+      loadDirectorySessions({ list, directory: "dir-1", signal: controller.signal }),
+    ).rejects.toThrow("query aborted")
+    expect(calls).toBe(1)
+  })
+})
+
 describe("loadBoundSessionsWithEmptyGuard", () => {
+  test("空结果重试等待响应 signal，中止后不再发起下一轮", async () => {
+    const controller = new AbortController()
+    let calls = 0
+    const pending = loadBoundSessionsWithEmptyGuard({
+      novelID: "novel-1",
+      maxAttempts: 4,
+      delayMs: 60_000,
+      signal: controller.signal,
+      fetchOnce: async (signal) => {
+        expect(signal).toBe(controller.signal)
+        calls++
+        setTimeout(() => controller.abort(new Error("retry aborted")), 0)
+        return { options: [], bindings: [binding("s1")] }
+      },
+    })
+
+    await expect(pending).rejects.toThrow("retry aborted")
+    expect(calls).toBe(1)
+  })
+
   test("首拉为空但绑定存在（启动窗口期）：重拉至非空，fetcher 调用 2 次", async () => {
     let calls = 0
     const result = await loadBoundSessionsWithEmptyGuard({
@@ -441,6 +626,82 @@ describe("loadBoundSessionsWithEmptyGuard", () => {
     })
     expect(result).toEqual([])
     expect(calls).toBe(1)
+  })
+})
+
+describe("fetchBoundNovelSessions", () => {
+  type List = Parameters<typeof fetchBoundNovelSessions>[0]["list"]
+
+  test("首页已有归属会话时仍读取后续页主会话与未绑定后代", async () => {
+    const first = ["main-first", ...Array.from({ length: 999 }, (_, index) => `other-${index}`)]
+    const list: List = async (query) => {
+      if (!("cursor" in query && query.cursor)) return sessionPage(first, "page-2")
+      return {
+        data: {
+          data: [v2Session("main-old"), v2Session("unbound-child", "main-old")],
+          cursor: { next: "tail" },
+        },
+      }
+    }
+
+    const result = await fetchBoundNovelSessions({
+      novelID: "novel-1",
+      directory: "dir-1",
+      listBindings: async () => [binding("main-first"), binding("main-old")],
+      list,
+    })
+
+    expect(result.map((item) => item.sessionID)).toEqual(["main-first", "main-old"])
+    expect(result[1]?.children.map((item) => item.sessionID)).toEqual(["unbound-child"])
+  })
+
+  test("第二页失败进入查询错误态且不提交首页部分结果", async () => {
+    const queryClient = new QueryClient()
+    const queryKey = ["test", "bound-sessions"] as const
+    const first = Array.from({ length: 1000 }, (_, index) => `other-${index}`)
+    const list: List = async (query) => {
+      if ("cursor" in query && query.cursor) throw new Error("second page failed")
+      return sessionPage(first, "page-2")
+    }
+    const pending = queryClient.fetchQuery({
+      queryKey,
+      queryFn: ({ signal }) =>
+        fetchBoundNovelSessions({
+          novelID: "novel-1",
+          directory: "dir-1",
+          signal,
+          listBindings: async () => [binding("main-old")],
+          list,
+        }),
+    })
+
+    await expect(pending).rejects.toThrow("second page failed")
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error")
+    expect(queryClient.getQueryData(queryKey)).toBeUndefined()
+  })
+
+  test("绑定响应异常不让查询退化为真实空集合", async () => {
+    await expect(
+      fetchBoundNovelSessions({
+        novelID: "novel-1",
+        directory: "dir-1",
+        listBindings: async () => null,
+        list: async () => sessionPage([]),
+      }),
+    ).rejects.toThrow("bindings")
+  })
+
+  test("绑定请求抛错保留原错误且不返回部分列表", async () => {
+    await expect(
+      fetchBoundNovelSessions({
+        novelID: "novel-1",
+        directory: "dir-1",
+        listBindings: async () => {
+          throw new Error("bindings failed")
+        },
+        list: async () => sessionPage(["main-first"], "tail"),
+      }),
+    ).rejects.toThrow("bindings failed")
   })
 })
 

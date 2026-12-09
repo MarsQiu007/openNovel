@@ -1,5 +1,5 @@
 import { type Accessor, createMemo } from "solid-js"
-import { bookSessionListParams, useNovelDetail, useVolumes, useChapters, useBindSession } from "@/context/novel-queries"
+import { loadDirectorySessions, useNovelDetail, useVolumes, useChapters, useBindSession } from "@/context/novel-queries"
 import type { useLocal } from "@/context/local"
 import type { useNovel } from "@/context/novel"
 import type { useSDK } from "@/context/sdk"
@@ -124,12 +124,17 @@ export async function findBoundNovelSession(
   novel: ReturnType<typeof useNovel>,
   novelID: string,
 ): Promise<string | null> {
-  const [{ data: sessionPage }, bindings] = await Promise.all([
-    sdk().client.v2.session.list({ ...bookSessionListParams }),
+  const current = sdk()
+  const sessionClient = current.client.v2.session
+  const [sessionList, bindingResponse] = await Promise.all([
+    loadDirectorySessions({
+      directory: current.directory,
+      list: (query, options) => sessionClient.list(query, options),
+    }),
     novel.listSessionBindings(),
   ])
-  const sessionList = sessionPage?.data
-  if (!sessionList || !bindings) return null
+  if (!Array.isArray(bindingResponse)) throw new Error("Invalid session bindings response")
+  const bindings = bindingResponse
   const boundIds = new Set(bindings.filter((b) => b.novelID === novelID).map((b) => b.sessionID))
   if (boundIds.size === 0) return null
   // 子代理会话（parentID 非空）会被上下文注入的懒绑定连带标记，不属于用户的对话线

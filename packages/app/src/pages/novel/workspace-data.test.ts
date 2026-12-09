@@ -20,12 +20,25 @@ type Deps = {
   bindSession: ReturnType<typeof useBindSession>
 }
 
-function createDeps(opts: { failAt?: "create" | "bind"; boundSessionID?: string; sessions?: unknown[] } = {}): Deps {
+function createDeps(
+  opts: {
+    failAt?: "create" | "bind" | "bindings"
+    boundSessionID?: string
+    sessions?: unknown[]
+    sessionsByPage?: unknown[][]
+    failListPage?: number
+    bindingResponse?: unknown
+  } = {},
+): Deps {
   const calls: string[] = []
   const listArgs: unknown[] = []
   const createArgs: unknown[] = []
   const novel = {
-    listSessionBindings: async () => (opts.boundSessionID ? [{ novelID: "novel-1", sessionID: opts.boundSessionID }] : []),
+    listSessionBindings: async () => {
+      if (opts.failAt === "bindings") throw new Error("bindings failed")
+      if ("bindingResponse" in opts) return opts.bindingResponse
+      return opts.boundSessionID ? [{ novelID: "novel-1", sessionID: opts.boundSessionID }] : []
+    },
   } as unknown as ReturnType<typeof useNovel>
   const bindSession = {
     mutateAsync: async (input: { novelID: string; sessionID: string }) => {
@@ -40,11 +53,19 @@ function createDeps(opts: { failAt?: "create" | "bind"; boundSessionID?: string;
         session: {
           list: async (args?: unknown) => {
             listArgs.push(args)
+            const page = listArgs.length
+            if (opts.failListPage === page) throw new Error(`list page ${page} failed`)
+            const pages = opts.sessionsByPage ?? [
+              opts.sessions ?? (opts.boundSessionID
+                ? [{ id: opts.boundSessionID, parentID: null, time: { archived: false } }]
+                : []),
+            ]
+            const sessions = pages[Math.min(page - 1, pages.length - 1)] ?? []
+            const next = page < pages.length ? `page-${page + 1}` : sessions.length > 0 ? "tail" : undefined
             return {
               data: {
-                data: opts.sessions ?? (opts.boundSessionID
-                  ? [{ id: opts.boundSessionID, parentID: null, time: { archived: false } }]
-                  : []),
+                data: sessions,
+                cursor: next === undefined ? {} : { next },
               },
             }
           },
@@ -64,6 +85,49 @@ function createDeps(opts: { failAt?: "create" | "bind"; boundSessionID?: string;
   })) as unknown as ReturnType<typeof useSDK>
   return { calls, listArgs, createArgs, sdk, novel, bindSession }
 }
+
+describe("findBoundNovelSession", () => {
+  test("既有绑定主会话位于后续页时仍返回它，后续请求仅携带游标", async () => {
+    const deps = createDeps({
+      boundSessionID: "s-old",
+      sessionsByPage: [
+        Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })),
+        [{ id: "s-old", parentID: null, time: {} }],
+      ],
+    })
+
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).resolves.toBe("s-old")
+    expect(deps.listArgs).toEqual([
+      { directory: "dir-1", limit: 1000, order: "desc", archived: false },
+      { cursor: "page-2" },
+    ])
+  })
+
+  test("完整查询为真实空集合时返回 null", async () => {
+    const deps = createDeps()
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).resolves.toBeNull()
+    expect(deps.listArgs).toHaveLength(1)
+  })
+
+  test("绑定响应不是数组时抛错而不是确认零绑定", async () => {
+    const deps = createDeps({ bindingResponse: null })
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).rejects.toThrow("bindings")
+  })
+
+  test("绑定请求失败保留原错误", async () => {
+    const deps = createDeps({ failAt: "bindings" })
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).rejects.toThrow("bindings failed")
+  })
+
+  test("后续页失败抛错而不是使用首页候选或确认空集合", async () => {
+    const deps = createDeps({
+      boundSessionID: "s-old",
+      sessionsByPage: [Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })), []],
+      failListPage: 2,
+    })
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).rejects.toThrow("list page 2 failed")
+  })
+})
 
 describe("createAndBindSession", () => {
   test("成功路径按 create → bind → prompt 顺序执行，prompt 为用户输入原文", async () => {
@@ -174,6 +238,57 @@ describe("formatRejectionRewritePrompt", () => {
 })
 
 describe("sendNovelSessionInstruction", () => {
+  test("后续页既有会话接收指令，不创建替代会话", async () => {
+    const deps = createDeps({
+      boundSessionID: "s-old",
+      sessionsByPage: [
+        Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })),
+        [{ id: "s-old", parentID: null, time: {} }],
+      ],
+    })
+    const sessionID = await sendNovelSessionInstruction({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      bindSession: deps.bindSession,
+      novelID: "novel-1",
+      prompt: "annotation prompt",
+    })
+
+    expect(sessionID).toBe("s-old")
+    expect(deps.calls).toEqual(["prompt:s-old:annotation prompt"])
+  })
+
+  test("后续页读取失败不创建会话也不发送指令", async () => {
+    const deps = createDeps({
+      sessionsByPage: [Array.from({ length: 1000 }, (_, index) => ({ id: `other-${index}`, time: {} })), []],
+      failListPage: 2,
+    })
+    await expect(
+      sendNovelSessionInstruction({
+        sdk: deps.sdk,
+        novel: deps.novel,
+        bindSession: deps.bindSession,
+        novelID: "novel-1",
+        prompt: "annotation prompt",
+      }),
+    ).rejects.toThrow("list page 2 failed")
+    expect(deps.calls).toEqual([])
+  })
+
+  test("绑定读取失败不创建会话也不发送指令", async () => {
+    const deps = createDeps({ failAt: "bindings" })
+    await expect(
+      sendNovelSessionInstruction({
+        sdk: deps.sdk,
+        novel: deps.novel,
+        bindSession: deps.bindSession,
+        novelID: "novel-1",
+        prompt: "annotation prompt",
+      }),
+    ).rejects.toThrow("bindings failed")
+    expect(deps.calls).toEqual([])
+  })
+
   test("优先发送到最近绑定会话并返回该会话 ID", async () => {
     const deps = createDeps({ boundSessionID: "s-existing" })
     const sessionID = await sendNovelSessionInstruction({

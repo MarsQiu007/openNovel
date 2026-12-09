@@ -1,7 +1,7 @@
 import { createQuery, keepPreviousData, useMutation, useQueryClient } from "@tanstack/solid-query"
 import { type Accessor, createMemo } from "solid-js"
 import { OpenNovel } from "@opennovel-ai/client"
-import type { Session } from "@opennovel-ai/sdk/v2/client"
+import type { Session, SessionV2Info } from "@opennovel-ai/sdk/v2/client"
 import { useSDK } from "./sdk"
 import { useServerSDK, type ServerSDK } from "./server-sdk"
 import type {
@@ -512,12 +512,69 @@ export function useNovelForSession(sessionID: Accessor<string>) {
   }))
 }
 
-/**
- * 书内会话查询参数：按最近窗口取 1000 条（默认 50 条窗口会被子代理会话频繁刷新的
- * time_updated 挤占，导致绑定会话被截出窗口而书内列表静默丢失，novel-session-list-cutoff）。
- * 不滤 roots：子代理会话要在同一次查询内按 parentID 归组进切换器主会话（session-book-only D3）。
- */
-export const bookSessionListParams = { limit: 1000 } as const
+// 1000 只是传输批次；不滤 roots，未绑定后代也必须进入同一份完整快照。
+const DIRECTORY_SESSION_PAGE_LIMIT = 1000
+
+/** 完整读取固定目录的未归档会话；任何分页异常都使整次读取失败，不暴露部分数组。 */
+export async function loadDirectorySessions(input: {
+  list: (
+    query: {
+      directory?: string
+      limit?: number
+      order?: "desc"
+      archived?: false
+      cursor?: string
+    },
+    options: { signal?: AbortSignal },
+  ) => Promise<{
+    data?: {
+      data?: SessionV2Info[]
+      cursor?: { next?: string }
+    }
+  }>
+  directory: string
+  signal?: AbortSignal
+}): Promise<SessionV2Info[]> {
+  const sessions: SessionV2Info[] = []
+  const seenSessions = new Set<string>()
+  const usedCursors = new Set<string>()
+  let cursor: string | undefined
+
+  for (;;) {
+    input.signal?.throwIfAborted()
+    const response = await input.list(
+      cursor === undefined
+        ? {
+            directory: input.directory,
+            limit: DIRECTORY_SESSION_PAGE_LIMIT,
+            order: "desc",
+            archived: false,
+          }
+        : { cursor },
+      { signal: input.signal },
+    )
+    input.signal?.throwIfAborted()
+
+    const page = response.data
+    if (!page || !Array.isArray(page.data) || !page.cursor || typeof page.cursor !== "object") {
+      throw new Error("Invalid session page envelope")
+    }
+    const next = page.cursor.next
+    if (page.data.length > 0 && next === undefined) throw new Error("Invalid session cursor: missing next")
+    if (next !== undefined && (typeof next !== "string" || next.length === 0 || usedCursors.has(next))) {
+      throw new Error("Invalid session cursor: empty, repeated, or cyclic next")
+    }
+
+    for (const session of page.data) {
+      if (seenSessions.has(session.id)) continue
+      seenSessions.add(session.id)
+      sessions.push(session)
+    }
+    if (page.data.length < DIRECTORY_SESSION_PAGE_LIMIT) return sessions
+    usedCursors.add(next!)
+    cursor = next
+  }
+}
 
 /**
  * 书内会话列表空守卫：桌面端 server 启动窗口期内，session-bindings 与 session.list
@@ -529,14 +586,68 @@ export async function loadBoundSessionsWithEmptyGuard(input: {
   novelID: string
   maxAttempts: number
   delayMs: number
-  fetchOnce: () => Promise<{ options: NovelSessionOption[]; bindings: readonly NovelSessionBinding[] }>
+  signal?: AbortSignal
+  fetchOnce: (
+    signal?: AbortSignal,
+  ) => Promise<{ options: NovelSessionOption[]; bindings: readonly NovelSessionBinding[] }>
 }): Promise<NovelSessionOption[]> {
   for (let attempt = 1; ; attempt++) {
-    const { options, bindings } = await input.fetchOnce()
+    input.signal?.throwIfAborted()
+    const { options, bindings } = await input.fetchOnce(input.signal)
+    input.signal?.throwIfAborted()
     const uncertain = options.length === 0 && bindings.some((b) => b.novelID === input.novelID)
     if (!uncertain || attempt >= input.maxAttempts) return options
-    await new Promise((resolve) => setTimeout(resolve, input.delayMs))
+    await new Promise<void>((resolve, reject) => {
+      const signal = input.signal
+      if (!signal) {
+        setTimeout(resolve, input.delayMs)
+        return
+      }
+      const onDone = () => {
+        signal.removeEventListener("abort", onAbort)
+        resolve()
+      }
+      const onAbort = () => {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", onAbort)
+        reject(signal.reason)
+      }
+      const timer = setTimeout(onDone, input.delayMs)
+      signal.addEventListener("abort", onAbort, { once: true })
+    })
   }
+}
+
+/** 拉取一次完整的书内会话查询；绑定与分页响应都必须真实成功。 */
+export async function fetchBoundNovelSessions(input: {
+  novelID: string
+  directory: string
+  listBindings: () => Promise<unknown>
+  list: Parameters<typeof loadDirectorySessions>[0]["list"]
+  signal?: AbortSignal
+}): Promise<NovelSessionOption[]> {
+  return loadBoundSessionsWithEmptyGuard({
+    novelID: input.novelID,
+    maxAttempts: 4,
+    delayMs: 1000,
+    signal: input.signal,
+    fetchOnce: async (signal) => {
+      const [bindingResponse, sessions] = await Promise.all([
+        input.listBindings(),
+        loadDirectorySessions({ list: input.list, directory: input.directory, signal }),
+      ])
+      if (!Array.isArray(bindingResponse)) throw new Error("Invalid session bindings response")
+      const bindings = bindingResponse as readonly NovelSessionBinding[]
+      return {
+        options: boundNovelSessions({
+          novelID: input.novelID,
+          bindings,
+          sessions: sessions.map(adaptInfo),
+        }),
+        bindings,
+      }
+    },
+  })
 }
 
 /** 书内会话列表：绑定关系 × 会话列表取交集并过滤已归档（组合逻辑见 boundNovelSessions，供切换器使用） */
@@ -552,27 +663,17 @@ export function useBoundNovelSessions(novelID: Accessor<string>) {
     return {
       queryKey: novelKeys["bound-sessions"](dir, book),
       enabled: !!book,
-      queryFn: async () =>
-        loadBoundSessionsWithEmptyGuard({
+      queryFn: async ({ signal }) => {
+        const session = sdk().client.v2.session
+        const novel = client()
+        return fetchBoundNovelSessions({
           novelID: book,
-          maxAttempts: 4,
-          delayMs: 1000,
-          fetchOnce: async () => {
-            const [bindings, { data: sessionPage }] = await Promise.all([
-              client()["server.novel"]["session-bindings"]({ location: { directory: dir } }),
-              sdk().client.v2.session.list({ directory: dir, ...bookSessionListParams }),
-            ])
-            const safeBindings = (bindings ?? []) as readonly NovelSessionBinding[]
-            return {
-              options: boundNovelSessions({
-                novelID: book,
-                bindings: safeBindings,
-                sessions: (sessionPage?.data ?? []).map(adaptInfo),
-              }),
-              bindings: safeBindings,
-            }
-          },
-        }),
+          directory: dir,
+          signal,
+          listBindings: () => novel["server.novel"]["session-bindings"]({ location: { directory: dir } }),
+          list: (query, options) => session.list(query, options),
+        })
+      },
       // staleTime 0 + refetchOnMount：重新打开书籍工作台总是 background refetch，
       // 不依赖用户强制刷新整窗（session-list-first-pull-stuck D3）
       staleTime: 0,

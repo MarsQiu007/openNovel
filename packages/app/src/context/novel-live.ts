@@ -4,14 +4,6 @@ import { useServerSDK } from "./server-sdk"
 import { useNovel } from "./novel"
 import type { Event } from "@opennovel-ai/sdk/v2/client"
 
-// Query keys matching novel-queries.ts pattern
-const novelKeys = {
-  detail: (directory: string, novelID: string) => ["novel", "detail", directory, novelID] as const,
-  chapters: (directory: string, novelID: string) => ["novel", "chapters", directory, novelID] as const,
-  outline: (directory: string, novelID: string) => ["novel", "outline", directory, novelID] as const,
-  tension: (directory: string, novelID: string) => ["novel", "tension", directory, novelID] as const,
-}
-
 // 失效范围排除清单：单章正文/版本/批注在对应面板挂载时凭 refetchOnMount 自行拉取，
 // 实时失效可能覆盖编辑器里未保存的改动。
 const EXCLUDED_LIVE = new Set(["chapter", "chapter-versions", "chapter-reviews", "annotations"])
@@ -50,6 +42,22 @@ export function createNovelInvalidator(input: {
     })
 }
 
+/** 绑定刷新保持尽力而为：失败保留上一轮结果，成功后才替换当前书过滤集合。 */
+export async function refreshNovelBoundSessionIds(input: {
+  list: () => Promise<readonly { sessionID: string; novelID: string }[]>
+  bound: Set<string>
+  novelID: Accessor<string>
+}) {
+  const bindings = await input.list().catch(() => undefined)
+  if (!bindings) return
+  input.bound.clear()
+  // await 期间可能已切书：按落地时的当前书过滤，不把旧书的绑定留作本作用域
+  const current = input.novelID()
+  for (const binding of bindings) {
+    if (binding.novelID === current) input.bound.add(binding.sessionID)
+  }
+}
+
 /**
  * Subscribes to directory SSE events and invalidates novel query keys.
  *
@@ -76,15 +84,12 @@ export function useNovelLiveInvalidation(directory: Accessor<string>, novelID: A
 
   const boundSessionIds = new Set<string>()
 
-  async function refreshBindings() {
-    const bindings = await novel.listSessionBindings()
-    boundSessionIds.clear()
-    if (!bindings) return
-    // await 期间可能已切书：按落地时的当前书过滤，不把旧书的绑定留作本作用域
-    const current = novelID()
-    for (const b of bindings) {
-      if (b.novelID === current) boundSessionIds.add(b.sessionID)
-    }
+  function refreshBindings() {
+    return refreshNovelBoundSessionIds({
+      list: () => novel.listSessionBindings(),
+      bound: boundSessionIds,
+      novelID,
+    })
   }
 
   void refreshBindings()

@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { QueryClient } from "@tanstack/solid-query"
 import { createSignal } from "solid-js"
-import { createNovelInvalidator, isNovelLiveKey, shouldInvalidateNovelSessionUpdate } from "./novel-live"
+import {
+  createNovelInvalidator,
+  isNovelLiveKey,
+  refreshNovelBoundSessionIds,
+  shouldInvalidateNovelSessionUpdate,
+} from "./novel-live"
 
 const directory = "C:/Novels/Live"
 
@@ -69,5 +74,34 @@ describe("createNovelInvalidator", () => {
     await invalidate()
     expect(queryClient.getQueryState(keyB)?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(keyA)?.isInvalidated).toBe(false)
+  })
+})
+
+describe("refreshNovelBoundSessionIds", () => {
+  test("绑定读取失败跳过本轮并保留既有归属过滤", async () => {
+    const bound = new Set(["ses-existing"])
+    await expect(
+      refreshNovelBoundSessionIds({
+        list: async () => {
+          throw new Error("bindings failed")
+        },
+        bound,
+        novelID: () => "book-a",
+      }),
+    ).resolves.toBeUndefined()
+    expect([...bound]).toEqual(["ses-existing"])
+  })
+
+  test("成功读取后仅保留当前书绑定", async () => {
+    const bound = new Set(["ses-stale"])
+    await refreshNovelBoundSessionIds({
+      list: async () => [
+        { sessionID: "ses-a", novelID: "book-a", novelTitle: "A" },
+        { sessionID: "ses-b", novelID: "book-b", novelTitle: "B" },
+      ],
+      bound,
+      novelID: () => "book-a",
+    })
+    expect([...bound]).toEqual(["ses-a"])
   })
 })
