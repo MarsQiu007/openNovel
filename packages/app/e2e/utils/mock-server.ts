@@ -60,6 +60,10 @@ export async function mockOpenNovelServer(page: Page, config: MockServerConfig) 
     localStorage.setItem("opennovel-color-scheme", "light")
   })
   const cursors = new Map<string, string>()
+  const sessionCursors = new Map<
+    string,
+    { offset: number; limit: number; directory?: string; roots: boolean; archived?: boolean }
+  >()
   let nextCursor = 0
   const createdSessions: MockSession[] = []
   const staticRoutes: Record<string, unknown> = {
@@ -95,11 +99,33 @@ export async function mockOpenNovelServer(page: Page, config: MockServerConfig) 
       createdSessions.push(session)
       return json(route, { data: v2Session(session, config.directory) })
     }
-    if (path === "/api/session")
-      return json(route, {
-        data: currentSessionList(config, createdSessions).map((session) => v2Session(session, config.directory)),
-        cursor: {},
+    if (path === "/api/session") {
+      const token = url.searchParams.get("cursor")
+      const previous = token ? sessionCursors.get(token) : undefined
+      if (token && !previous) return json(route, { error: "Invalid session cursor" }, undefined, 400)
+      const archivedParam = url.searchParams.get("archived")
+      const archived = previous?.archived ?? (archivedParam === null ? undefined : archivedParam === "true")
+      const roots = previous?.roots ?? url.searchParams.get("roots") === "true"
+      const directory = previous?.directory ?? url.searchParams.get("directory") ?? undefined
+      const requestedLimit = previous?.limit ?? Number(url.searchParams.get("limit") ?? 1000)
+      const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? requestedLimit : 1000
+      const offset = previous?.offset ?? 0
+      const filtered = currentSessionList(config, createdSessions).filter((session) => {
+        if (directory && session.directory !== undefined && session.directory !== directory) return false
+        if (roots && session.parentID !== undefined && session.parentID !== null) return false
+        const time = session.time && typeof session.time === "object" ? session.time : {}
+        const archivedAt = "archived" in time ? time.archived : undefined
+        const isArchived = archivedAt !== undefined && archivedAt !== null
+        return archived === undefined || isArchived === archived
       })
+      const items = filtered.slice(offset, offset + limit)
+      const next = items.length > 0 ? `session_cursor_${++nextCursor}` : undefined
+      if (next) sessionCursors.set(next, { offset: offset + limit, limit, directory, roots, archived })
+      return json(route, {
+        data: items.map((session) => v2Session(session, config.directory)),
+        cursor: next ? { next } : {},
+      })
+    }
     // app 启动固定读取面：空信封而非 404——smoke 断言把任何 404 资源错误计为失败
     if (path === "/api/session/active")
       return json(route, {
