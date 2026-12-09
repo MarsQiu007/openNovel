@@ -42,7 +42,7 @@
 
 在 `packages/app/src/context/novel-queries.ts` 用一个可被 `useBoundNovelSessions` 与 `workspace-data.ts` 复用的读取器替换 `bookSessionListParams`。页大小保留 1000，但它只是传输批次大小，不再是结果总量上限。
 
-读取器输入为首页前已固定的目录级 SDK 客户端、规范化后的目录和可选 `AbortSignal`，输出为完整的 V2 `Session.Info[]`。首页请求携带 `{ directory, limit: 1000, order: "desc", archived: false }`，后续请求在同一目录与 Location 上下文下携带 `cursor`（其中已固化 `archived:false`）；每页都传查询提供的 signal，使切书或查询失效能够取消后续页。后续页不得重新读取可变的 `sdk().directory` 或切换客户端，避免一次遍历跨 Location 拼出混合结果。
+读取器输入为首页前已固定的目录级 SDK 客户端、规范化后的目录和可选 `AbortSignal`，输出为完整的 V2 `Session.Info[]`。首页请求携带 `{ directory, limit: 1000, order: "desc", archived: false }`，后续请求在同一目录与 Location 上下文下携带 `cursor`（其中已固化 `archived:false` 与首页 `limit`）；每页都传查询提供的 signal，使切书或查询失效能够取消后续页。后续页不得重新读取可变的 `sdk().directory` 或切换客户端，避免一次遍历跨 Location 拼出混合结果。真实 HTTP 验收发现旧 cursor 丢弃 limit 会让续页退回服务端默认 50 条，因此 Protocol 必须把 limit 固化进 cursor，Server 在续页仅携带 cursor 时读取该值；旧 cursor 没有 limit 时仍按默认 50 兼容。
 
 `useBoundNovelSessions` 的 `queryFn` 必须接收 TanStack Query 提供的 signal，并经 `loadBoundSessionsWithEmptyGuard` 传入每次 `fetchOnce`。空结果重试的等待也监听该 signal；中止后不再发起下一轮绑定或会话请求，不能只取消 HTTP 而让延迟重试继续运行。
 
@@ -60,7 +60,7 @@
 
 现状阻碍该语义落地：`useNovel.listSessionBindings` 捕获全部异常并返回 `null`（novel-live 的绑定刷新依赖该尽力而为语义）。本变更把吞错移回真正需要尽力而为的调用方：`listSessionBindings` 改为如实抛出，novel-live 的绑定刷新在其调用点本地 catch 并保持现有「失败跳过本轮刷新」行为，`findBoundNovelSession` 因此获得失败可见的绑定读取——不新增 strict 变体、不改换客户端工厂。
 
-终止节奏沿用现有 Home 分页读取器并增加严格信封校验：空页且无 `cursor.next` 正常完成；当前 Server 的非空短尾页仍返回 `next`，属于正常尾页并可完成；满页携带新 `next` 时继续，页数量恰好为页大小的真实末尾允许多拉一个空页确认。任何非空页缺失 `next`、空串、重复或循环都先按异常失败，不能被短页分支吞成正常完成；读取器记录已使用游标，避免无限请求。
+终止节奏沿用现有 Home 分页读取器并增加严格信封校验：空页且无 `cursor.next` 正常完成；在 cursor 固定首页 limit 后，当前 Server 的非空短尾页仍返回 `next`，属于正常尾页并可完成；满页携带新 `next` 时继续，页数量恰好为页大小的真实末尾允许多拉一个空页确认。任何非空页缺失 `next`、空串、重复或循环都先按异常失败，不能被短页分支吞成正常完成；读取器记录已使用游标，避免无限请求。
 
 跨页重复会话 ID 按 ID 去重，保持首次出现顺序；这不改变 `boundNovelSessions` 的既有输入语义。缺页、请求失败与游标异常不得被转换为 `[]`，否则会再次触发空态和误建会话。
 

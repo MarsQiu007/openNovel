@@ -32,10 +32,11 @@
 - [x] 4.1 构造局部 `/api/session` 多页 HTTP 夹具，使用至少 1001 条未归档轻量元数据及不参与结果的归档记录、两个分居首页/后续页的绑定主会话及后续页未完成 WorkRun；验证每页归档过滤正确、切换器完整列出归属项、未绑定后代仍嵌套且按书记忆恢复到后续页会话。
 - [x] 4.2 构造首页成功而第二页失败或游标重复的回归，验证原按书记忆保留、不改跳首页候选、不进入懒创建、不显示部分成功列表，并提供既有失败重试入口。
 - [x] 4.3 运行新增 Playwright 用例及受影响的既有会话切换器/子代理/批注/审批/导入/记忆/设定收件箱 e2e 与 `bun typecheck:e2e`，验证完成子代理从未归档树移除、当前打开路由仍可读、活动后代与未完成 WorkRun 不被隐藏、续用/恢复后祖先链重新可见，并确认 1001 条夹具不创建 provider turn、消息时间线或大规模可见 DOM。
+- [x] 4.4 修复真实 HTTP 验收发现的 cursor 页大小断裂：cursor 固化可选 limit，Server 续页优先使用显式 limit、其次 cursor limit、最后默认 50；以 122 个根会话验证首页 60、续页仅 cursor 仍返回 60 并连续读完，兼容旧 cursor，重新生成 Client 并复跑 App 跨页与真实数据验收。
 
 ## 5. 真实数据验收与收尾验证
 
-- [ ] 5.1 验收真实 `D:/AI/Novels/projects/adult` 目录中的《堕落系统》和《堕落天使之不归路》，验收前重新只读记录主会话位置、WorkRun 单元数与状态，确认原主会话与后续页子代理恢复可见、未完成单元仍可读且 paused 状态不被自动修改；若现场未变则核对既有 91 单元基线，记录不依赖手工解归档或改绑定的验收证据。
+- [x] 5.1 验收真实 `D:/AI/Novels/projects/adult` 目录中的《堕落系统》和《堕落天使之不归路》，验收前重新只读记录主会话位置、WorkRun 单元数与状态，确认原主会话与后续页子代理恢复可见、未完成单元仍可读且 paused 状态不被自动修改；若现场未变则核对既有 91 单元基线，记录不依赖手工解归档或改绑定的验收证据。
 - [ ] 5.2 使用持续失败的工具改进问题夹具验收失败关闭，连续两次恢复与追加新证据均不新增归因 Session/模型请求，未确认 reorganize 不解锁，系统确认后仅新增一次；确认新建内部会话与新完成普通子代理均终态归档、后续分页不再扫描这些归档记录、续用子代理及普通祖先自动解除归档，而主会话和历史会话未被批量改写。
 - [ ] 5.3 等待人工冒烟通过后运行全量回归：仓库根 `bun turbo typecheck`，`packages/app`、`packages/core`、`packages/plugin`、`packages/client`、`packages/opennovel` 各自全量测试，以及变更文件 oxlint；任一失败先归因并修复后重跑。
 - [ ] 5.4 运行 `packages/opennovel` 的 `bun run script/httpapi-exercise.ts --mode coverage`（至少 coverage 模式）与 `packages/client` 的 `bun run check:generated`，确认 roots/archived 行为变化、生成物一致性及既有 HttpApi 覆盖无回归。
