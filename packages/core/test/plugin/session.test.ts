@@ -63,7 +63,7 @@ const fakeSessions = (overrides: Partial<SessionV2.Interface> = {}): SessionV2.I
     compactCancel: dieUnused,
     wait: dieUnused,
     command: dieUnused,
-    update: dieUnused,
+    update: (input) => Effect.succeed(fakeInfo(String(input.sessionID))),
     move: dieUnused,
     remove: dieUnused,
     todo: dieUnused,
@@ -217,6 +217,7 @@ const inside = <A>(body: Effect.Effect<A, unknown, Scope.Scope>) => Effect.runPr
 describe("PluginSession 后台会话生命周期", () => {
   test("organize 携带非空工具集合在 create 前拒绝", async () => {
     const created: string[] = []
+    const archived: string[] = []
     // oxlint-disable-next-line typescript-eslint/await-thenable -- bun:test 的 expect().rejects.toThrow 返回 Promise，类型感知误判
     await expect(
       inside(
@@ -228,6 +229,11 @@ describe("PluginSession 后台会话生命周期", () => {
                   created.push(input.id ?? "ses_unspecified")
                   return fakeInfo(input.id ?? "ses_unspecified")
                 }),
+              update: (input) =>
+                Effect.sync(() => {
+                  archived.push(String(input.sessionID))
+                  return fakeInfo(String(input.sessionID))
+                }),
             }),
             execution: fakeExecution().service,
             pluginID: "test-plugin",
@@ -238,6 +244,7 @@ describe("PluginSession 后台会话生命周期", () => {
       ),
     ).rejects.toThrow("预期工具集合必须为空")
     expect(created).toEqual([])
+    expect(archived).toEqual([])
   })
 
   test("retest 缺少宿主执行授权在 create 前拒绝", async () => {
@@ -610,6 +617,7 @@ describe("PluginSession 后台会话生命周期", () => {
 
   test("等待父会话落定期间取消则不再 create", async () => {
     const created: string[] = []
+    const archived: string[] = []
     const createdInputs: Array<Parameters<SessionV2.Interface["create"]>[0]> = []
     const { service, interrupts } = fakeExecution()
     const outcome = await inside(
@@ -627,6 +635,11 @@ describe("PluginSession 后台会话生命周期", () => {
                 createdInputs.push(input)
                 created.push(input.id ?? "ses_unspecified")
                 return fakeInfo(input.id ?? "ses_unspecified")
+              }),
+            update: (input) =>
+              Effect.sync(() => {
+                archived.push(String(input.sessionID))
+                return fakeInfo(String(input.sessionID))
               }),
           }),
           execution: service,
@@ -650,6 +663,7 @@ describe("PluginSession 后台会话生命周期", () => {
     expect(outcome.result).toEqual({ status: "cancelled" })
     expect(created).toEqual([])
     expect(createdInputs).toEqual([])
+    expect(archived).toEqual([])
     expect(interrupts).toContain(outcome.handleID)
   })
 
@@ -737,12 +751,18 @@ describe("PluginSession 后台会话生命周期", () => {
       open: Effect.runSync(Deferred.make<void>()),
     }
     const resumes: string[] = []
+    const archived: string[] = []
     const { service, interrupts } = fakeExecution()
     const outcome = await inside(
       Effect.gen(function* () {
         const domain = yield* PluginSession.make({
           sessions: fakeSessions({
             create: (input) => Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified")),
+            update: (input) =>
+              Effect.sync(() => {
+                archived.push(String(input.sessionID))
+                return fakeInfo(String(input.sessionID))
+              }),
             prompt: (input) => Effect.sync(() => admittedFake(input)),
             resume: (sessionID) =>
               Effect.gen(function* () {
@@ -764,6 +784,7 @@ describe("PluginSession 后台会话生命周期", () => {
     expect(outcome.result).toEqual({ status: "cancelled" })
     expect(resumes).toHaveLength(1)
     expect(interrupts.filter((id) => id === outcome.handleID).length).toBeGreaterThan(0)
+    expect(archived).toEqual([outcome.handleID])
   })
 
   test("settled 观察点：pending wake 重新活动则继续等待下一边界", async () => {
@@ -804,11 +825,17 @@ describe("PluginSession 后台会话生命周期", () => {
 
   test("真实执行错误不被 wait 吞掉：resume 失败落为 failure 并 interrupt 残余", async () => {
     const { service, interrupts } = fakeExecution()
+    const archived: string[] = []
     const outcome = await inside(
       Effect.gen(function* () {
         const domain = yield* PluginSession.make({
           sessions: fakeSessions({
             create: (input) => Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified")),
+            update: (input) =>
+              Effect.sync(() => {
+                archived.push(String(input.sessionID))
+                return fakeInfo(String(input.sessionID))
+              }),
             prompt: (input) => Effect.sync(() => admittedFake(input)),
             resume: (sessionID) => Effect.fail(new SessionV2.NotFoundError({ sessionID })),
             wait: () => Effect.void,
@@ -824,15 +851,24 @@ describe("PluginSession 后台会话生命周期", () => {
     if (outcome.result.status !== "failure") throw new Error("应为 failure 结果")
     expect(outcome.result.reason).toContain("后台会话执行失败")
     expect(interrupts).toContain(outcome.handleID)
+    expect(archived).toEqual([outcome.handleID])
   })
 
   test("成功路径携带最终 assistant 文本并 interrupt 剩余活动", async () => {
     const { service, interrupts } = fakeExecution()
+    const archived: Array<{ id: string; timestamp: number | null | undefined }> = []
     const outcome = await inside(
       Effect.gen(function* () {
         const domain = yield* PluginSession.make({
           sessions: fakeSessions({
-            create: (input) => Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified")),
+            create: (input) =>
+              Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified", input.parentID?.toString())),
+            get: (sessionID) => Effect.succeed(fakeInfo(String(sessionID))),
+            update: (input) =>
+              Effect.sync(() => {
+                archived.push({ id: String(input.sessionID), timestamp: input.archived })
+                return fakeInfo(String(input.sessionID))
+              }),
             prompt: (input) => Effect.sync(() => admittedFake(input)),
             resume: () => Effect.void,
             wait: () => Effect.void,
@@ -842,12 +878,68 @@ describe("PluginSession 后台会话生命周期", () => {
           pluginID: "test-plugin",
           withinLocation: fakeWithinLocation([]),
         })
-        const handle = yield* Effect.promise(() => domain.startBackground(organizeInput()))
+        const handle = yield* Effect.promise(() =>
+          domain.startBackground({
+            mode: "organize",
+            agent: "build",
+            prompt: "整理该问题",
+            expectedTools: [],
+            parentID: "ses_parent",
+          }),
+        )
         return { result: yield* Effect.promise(() => handle.done), handleID: handle.id }
       }),
     )
     expect(outcome.result).toEqual({ status: "success", text: "最终结论：工具描述有歧义" })
     expect(interrupts).toContain(outcome.handleID)
+    expect(archived).toEqual([{ id: outcome.handleID, timestamp: expect.any(Number) }])
+    expect(archived.some((entry) => entry.id === "ses_parent")).toBe(false)
+  })
+
+  test("归档失败只告警，不覆盖成功结果", async () => {
+    const result = await inside(
+      Effect.gen(function* () {
+        const domain = yield* PluginSession.make({
+          sessions: fakeSessions({
+            create: (input) => Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified")),
+            update: () => Effect.die(new Error("archive failed")),
+            prompt: (input) => Effect.sync(() => admittedFake(input)),
+            resume: () => Effect.void,
+            wait: () => Effect.void,
+            messages: () => Effect.succeed([assistantMessage("完成")]),
+          }),
+          execution: fakeExecution().service,
+          pluginID: "test-plugin",
+          withinLocation: fakeWithinLocation([]),
+        })
+        const handle = yield* Effect.promise(() => domain.startBackground(organizeInput()))
+        return yield* Effect.promise(() => handle.done)
+      }),
+    )
+    expect(result).toEqual({ status: "success", text: "完成" })
+  })
+
+  test("归档失败不覆盖原执行失败原因", async () => {
+    const result = await inside(
+      Effect.gen(function* () {
+        const domain = yield* PluginSession.make({
+          sessions: fakeSessions({
+            create: (input) => Effect.sync(() => fakeInfo(input.id ?? "ses_unspecified")),
+            update: () => Effect.die(new Error("archive failed")),
+            prompt: (input) => Effect.sync(() => admittedFake(input)),
+            resume: () => Effect.die(new Error("execution failed")),
+          }),
+          execution: fakeExecution().service,
+          pluginID: "test-plugin",
+          withinLocation: fakeWithinLocation([]),
+        })
+        const handle = yield* Effect.promise(() => domain.startBackground(organizeInput()))
+        return yield* Effect.promise(() => handle.done)
+      }),
+    )
+    if (result.status !== "failure") throw new Error("应为 failure 结果")
+    expect(result.reason).toContain("execution failed")
+    expect(result.reason).not.toContain("archive failed")
   })
 
   test("无 assistant 文本则失败", async () => {

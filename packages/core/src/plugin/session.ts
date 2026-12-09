@@ -1,6 +1,6 @@
 export * as PluginSession from "./session"
 
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect"
+import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect"
 import type {
   BackgroundRetestAgent,
   BackgroundSessionHandle,
@@ -169,6 +169,7 @@ export const make = (deps: Deps) =>
 
       const cancelled = yield* Deferred.make<void>()
       const done = yield* Deferred.make<BackgroundSessionResult>()
+      let created = false
 
       const lifecycle = Effect.gen(function* () {
         if (input.parentID !== undefined) {
@@ -304,7 +305,10 @@ export const make = (deps: Deps) =>
                   },
                 }),
           })
-          .pipe(Effect.mapError((error) => new Error(`后台会话创建失败: ${describeError(error)}`)))
+          .pipe(
+            Effect.mapError((error) => new Error(`后台会话创建失败: ${describeError(error)}`)),
+            Effect.tap(() => Effect.sync(() => (created = true))),
+          )
 
         // durable admission（resume: false 只落库，不调度执行）
         yield* sessions
@@ -360,7 +364,20 @@ export const make = (deps: Deps) =>
       // 失败/取消路径收尾：interrupt 残余活动（成功路径已显式 interrupt；idle/missing 均为 no-op）
       const fiber = yield* lifecycle.pipe(
         Effect.onError(() => execution.interrupt(sessionID)),
-        Effect.onExit((exit) => Deferred.done(done, Exit.succeed(resultFromExit(exit)))),
+        // 已创建的内部会话在结果完成前定向归档；create 前失败/取消没有归档对象。
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            if (created) {
+              const archived = DateTime.toEpochMillis(yield* DateTime.now)
+              yield* sessions.update({ sessionID, archived }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("后台内部会话归档失败", { sessionID, cause }),
+                ),
+              )
+            }
+            yield* Deferred.done(done, Exit.succeed(resultFromExit(exit)))
+          }),
+        ),
         Effect.forkIn(scope),
       )
 
