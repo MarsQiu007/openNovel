@@ -27,7 +27,7 @@ import { ToolOutputStore } from "@opennovel-ai/core/tool-output-store"
 import { testEffect } from "./lib/effect"
 import { settleTool, toolDefinitions, toolIdentity } from "./lib/tool"
 
-const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
+const location = Location.Ref.make({ directory: AbsolutePath.make(process.cwd()) })
 
 const wakeCalls: SessionV2.ID[] = []
 const execution = Layer.succeed(
@@ -142,7 +142,9 @@ const addAgent = (id: string, mode: "subagent" | "primary", options?: { descript
   })
 
 const sessionRow = (sessionID: SessionV2.ID) =>
-  Database.Service.use(({ db }) => db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie))
+  Database.Service.use(({ db }) =>
+    db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie),
+  )
 
 const promptRows = (sessionID: SessionV2.ID) =>
   Database.Service.use(({ db }) =>
@@ -152,8 +154,8 @@ const promptRows = (sessionID: SessionV2.ID) =>
 const childIDOf = (settlement: { output?: { structured?: unknown } }) =>
   (settlement.output?.structured as { sessionID: SessionV2.ID }).sessionID
 
-const eventually = (check: Effect.Effect<boolean, never, Database.Service>) => {
-  const loop: Effect.Effect<void, never, Database.Service> = Effect.flatMap(check, (ok) =>
+const eventually = <R>(check: Effect.Effect<boolean, never, R>) => {
+  const loop: Effect.Effect<void, never, R> = Effect.flatMap(check, (ok) =>
     ok ? Effect.void : Effect.sleep(5).pipe(Effect.andThen(loop)),
   )
   return loop
@@ -212,7 +214,11 @@ describe("SubagentTool", () => {
 
       const first = yield* settleSubagent(parent.id, { agent: "helper", description: "一级", prompt: "一级" })
       const childID = childIDOf(first)
-      const second = yield* settleSubagent(SessionV2.ID.make(childID), { agent: "helper", description: "二级", prompt: "二级" })
+      const second = yield* settleSubagent(SessionV2.ID.make(childID), {
+        agent: "helper",
+        description: "二级",
+        prompt: "二级",
+      })
       expect(second.result.type).toBe("text")
       const grandchildID = childIDOf(second)
       const grandchild = yield* sessionRow(SessionV2.ID.make(grandchildID))
@@ -247,7 +253,11 @@ describe("SubagentTool", () => {
 
       const first = yield* settleSubagent(parent.id, { agent: "helper", description: "一级", prompt: "一级" })
       const childID = childIDOf(first)
-      const second = yield* settleSubagent(SessionV2.ID.make(childID), { agent: "helper", description: "二级", prompt: "二级" })
+      const second = yield* settleSubagent(SessionV2.ID.make(childID), {
+        agent: "helper",
+        description: "二级",
+        prompt: "二级",
+      })
       expect(second.result.type).toBe("text")
     }),
   )
@@ -277,7 +287,11 @@ describe("SubagentTool", () => {
 
       const first = yield* settleSubagent(parent.id, { agent: "helper", description: "一级", prompt: "一级" })
       const childID = childIDOf(first)
-      const second = yield* settleSubagent(SessionV2.ID.make(childID), { agent: "helper", description: "二级", prompt: "二级" })
+      const second = yield* settleSubagent(SessionV2.ID.make(childID), {
+        agent: "helper",
+        description: "二级",
+        prompt: "二级",
+      })
       expect(second.result).toMatchObject({
         type: "error",
         value: expect.stringContaining('Subagent depth limit reached (1). Increase "experimental.subagent_depth"'),
@@ -310,6 +324,7 @@ describe("SubagentTool", () => {
       const parent = yield* sessions.create({ location })
       const otherParent = yield* sessions.create({ location })
       const otherChild = yield* sessions.create({ parentID: otherParent.id })
+      yield* sessions.update({ sessionID: otherChild.id, archived: 999 })
 
       const settlement = yield* settleSubagent(parent.id, {
         agent: "helper",
@@ -321,6 +336,8 @@ describe("SubagentTool", () => {
         type: "error",
         value: `Session ${otherChild.id} is not a child of the current session`,
       })
+      expect((yield* sessions.get(otherChild.id)).time.archived).toBeDefined()
+      expect(yield* promptRows(otherChild.id)).toEqual([])
     }),
   )
 
@@ -330,8 +347,14 @@ describe("SubagentTool", () => {
       wakeCalls.length = 0
       configEntries.length = 0
       availableModels.length = 0
-      const parentModel = ModelV2.Ref.make({ providerID: ProviderV2.ID.make("prov"), id: ModelV2.ID.make("parent-model") })
-      const agentModel = ModelV2.Ref.make({ providerID: ProviderV2.ID.make("prov"), id: ModelV2.ID.make("agent-model") })
+      const parentModel = ModelV2.Ref.make({
+        providerID: ProviderV2.ID.make("prov"),
+        id: ModelV2.ID.make("parent-model"),
+      })
+      const agentModel = ModelV2.Ref.make({
+        providerID: ProviderV2.ID.make("prov"),
+        id: ModelV2.ID.make("agent-model"),
+      })
       yield* addAgent("chained", "subagent", { model: agentModel })
       yield* addAgent("plain", "subagent")
       availableModels.push(ModelV2.Info.empty(ProviderV2.ID.make("prov"), ModelV2.ID.make("override-model")))
@@ -350,7 +373,9 @@ describe("SubagentTool", () => {
         prompt: "链三",
         model: "prov/override-model",
       })
-      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(viaOverride))))?.model).toMatchObject({ id: "override-model" })
+      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(viaOverride))))?.model).toMatchObject({
+        id: "override-model",
+      })
 
       const missing = yield* settleSubagent(parent.id, {
         agent: "chained",
@@ -370,8 +395,14 @@ describe("SubagentTool", () => {
       assertions.length = 0
       wakeCalls.length = 0
       configEntries.length = 0
-      const directorModel = ModelV2.Ref.make({ providerID: ProviderV2.ID.make("prov"), id: ModelV2.ID.make("director-model") })
-      const subagentModel = ModelV2.Ref.make({ providerID: ProviderV2.ID.make("prov"), id: ModelV2.ID.make("subagent-model") })
+      const directorModel = ModelV2.Ref.make({
+        providerID: ProviderV2.ID.make("prov"),
+        id: ModelV2.ID.make("director-model"),
+      })
+      const subagentModel = ModelV2.Ref.make({
+        providerID: ProviderV2.ID.make("prov"),
+        id: ModelV2.ID.make("subagent-model"),
+      })
       yield* addAgent("director", "primary", { model: directorModel })
       yield* addAgent("unconfigured", "subagent")
       yield* addAgent("configured", "subagent", { model: subagentModel })
@@ -381,9 +412,15 @@ describe("SubagentTool", () => {
       const parent = yield* sessions.create({ location, agent: AgentV2.ID.make("director") })
 
       const inherited = yield* settleSubagent(parent.id, { agent: "unconfigured", description: "继承", prompt: "继承" })
-      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(inherited))))?.model).toMatchObject({ id: "director-model" })
+      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(inherited))))?.model).toMatchObject({
+        id: "director-model",
+      })
 
-      const viaAgent = yield* settleSubagent(parent.id, { agent: "configured", description: "子代理配置", prompt: "子代理配置" })
+      const viaAgent = yield* settleSubagent(parent.id, {
+        agent: "configured",
+        description: "子代理配置",
+        prompt: "子代理配置",
+      })
       expect((yield* sessionRow(SessionV2.ID.make(childIDOf(viaAgent))))?.model).toMatchObject({ id: "subagent-model" })
 
       const viaOverride = yield* settleSubagent(parent.id, {
@@ -392,7 +429,9 @@ describe("SubagentTool", () => {
         prompt: "显式覆盖",
         model: "prov/override-model",
       })
-      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(viaOverride))))?.model).toMatchObject({ id: "override-model" })
+      expect((yield* sessionRow(SessionV2.ID.make(childIDOf(viaOverride))))?.model).toMatchObject({
+        id: "override-model",
+      })
     }),
   )
 
@@ -414,7 +453,11 @@ describe("SubagentTool", () => {
           save: ["helper"],
           sessionID: parent.id,
           agent: "build",
-          source: { type: "tool", messageID: toolIdentity.assistantMessageID, callID: expect.stringContaining("call-subagent") },
+          source: {
+            type: "tool",
+            messageID: toolIdentity.assistantMessageID,
+            callID: expect.stringContaining("call-subagent"),
+          },
         },
       ])
 
@@ -430,7 +473,10 @@ describe("SubagentTool", () => {
       assertions.length = 0
       wakeCalls.length = 0
       configEntries.length = 0
-      const parentModel = ModelV2.Ref.make({ providerID: ProviderV2.ID.make("prov"), id: ModelV2.ID.make("parent-model") })
+      const parentModel = ModelV2.Ref.make({
+        providerID: ProviderV2.ID.make("prov"),
+        id: ModelV2.ID.make("parent-model"),
+      })
       yield* addAgent("plain", "subagent")
       const sessions = yield* SessionV2.Service
       const parent = yield* sessions.create({ location, model: parentModel })
@@ -509,10 +555,13 @@ describe("SubagentTool", () => {
       // 无 assistant 消息的 child 走 NO_TEXT 兜底
       expect(settlement.result.value).toContain('state="completed"')
       expect(settlement.result.value).toContain("Subagent completed without a text response.")
+      const childID = SessionV2.ID.make(childIDOf(settlement))
+      const child = yield* sessions.get(childID)
+      expect(child.time.archived).toBeDefined()
     }),
   )
 
-  it.effect("background branch admits resume-free and notifies the parent on completion", () =>
+  it.live("background branch admits resume-free and notifies the parent on completion", () =>
     Effect.gen(function* () {
       assertions.length = 0
       wakeCalls.length = 0
@@ -542,6 +591,50 @@ describe("SubagentTool", () => {
         Effect.map(promptRows(parent.id), (rows) => rows.some((row) => row.prompt.text.includes('state="completed"'))),
       )
       expect(wakeCalls.filter((id) => id === parent.id)).toHaveLength(1)
+      yield* eventually(
+        Effect.map(
+          SessionStore.Service.use((store) => store.get(childID)),
+          (info) => info?.time.archived !== undefined,
+        ),
+      )
+    }),
+  )
+
+  it.effect("continues an archived child and restores an archived parent for a new descendant", () =>
+    Effect.gen(function* () {
+      assertions.length = 0
+      wakeCalls.length = 0
+      configEntries.length = 0
+      configEntries.push(
+        Config.Document.make({
+          type: "document",
+          info: Config.Info.make({ experimental: ConfigExperimental.Experimental.make({ subagent_depth: 2 }) }),
+        }),
+      )
+      yield* addAgent("helper", "subagent")
+      const sessions = yield* SessionV2.Service
+      const main = yield* sessions.create({ location })
+      const first = yield* settleSubagent(main.id, { agent: "helper", description: "一级", prompt: "一级" })
+      const childID = SessionV2.ID.make(childIDOf(first))
+      expect((yield* sessions.get(childID)).time.archived).toBeDefined()
+
+      const continued = yield* settleSubagent(main.id, {
+        agent: "helper",
+        description: "续用",
+        prompt: "续用",
+        sessionID: childID,
+      })
+      expect(continued.result.type).toBe("text")
+      expect(yield* promptRows(childID)).toHaveLength(2)
+      expect((yield* sessions.get(childID)).time.archived).toBeDefined()
+
+      yield* sessions.update({ sessionID: childID, archived: 1001 })
+      const nested = yield* settleSubagent(childID, { agent: "helper", description: "二级", prompt: "二级" })
+      expect(nested.result.type).toBe("text")
+      expect((yield* sessions.get(childID)).time.archived).toBeUndefined()
+      const grandchildID = SessionV2.ID.make(childIDOf(nested))
+      expect((yield* sessions.get(grandchildID)).time.archived).toBeDefined()
+      expect((yield* sessions.get(main.id)).time.archived).toBeUndefined()
     }),
   )
 })

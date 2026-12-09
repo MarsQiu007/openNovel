@@ -1,4 +1,5 @@
 export * as SessionWorkRun from "./work-run"
+export { Event }
 
 import { randomUUID } from "crypto"
 import { and, asc, eq } from "drizzle-orm"

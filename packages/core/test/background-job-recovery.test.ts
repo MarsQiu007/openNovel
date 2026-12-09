@@ -50,7 +50,10 @@ describe("BackgroundJob recovery surface", () => {
         .pipe(Effect.forkIn(scope))
       yield* Effect.yieldNow
       expect(yield* jobs.background(job.id)).toMatchObject({ id: job.id, status: "running" })
-      expect(yield* Fiber.join(blocked)).toEqual({ type: "backgrounded", info: expect.objectContaining({ id: job.id }) })
+      expect(yield* Fiber.join(blocked)).toEqual({
+        type: "backgrounded",
+        info: expect.objectContaining({ id: job.id }),
+      })
     }),
   )
 
@@ -85,9 +88,7 @@ describe("BackgroundJob recovery surface", () => {
       const second = yield* jobs.start({ type: "test", run: Effect.never })
       const third = yield* jobs.start({ type: "test", run: Effect.never })
       for (const id of [first.id, second.id, third.id])
-        yield* jobs
-          .block({ id, sessionID: id === third.id ? other : sessionID })
-          .pipe(Effect.forkIn(scope))
+        yield* jobs.block({ id, sessionID: id === third.id ? other : sessionID }).pipe(Effect.forkIn(scope))
       yield* Effect.yieldNow
 
       const backgrounded = yield* jobs.backgroundAll({ sessionID })
@@ -125,7 +126,9 @@ describe("BackgroundJob recovery surface", () => {
       expect(yield* jobs.background(job.id)).toMatchObject({ id: job.id, notificationID })
       expect(yield* jobs.runningBackground).toEqual([recovery])
 
-      expect(yield* jobs.pendingBackground).toEqual([{ id: job.id, notificationID, recovery, status: "running" }])
+      expect(yield* jobs.pendingBackground).toEqual([
+        { id: job.id, notificationID, recovery, status: "running", delivery: "background", delivered: false },
+      ])
 
       yield* jobs.completeBackground(notificationID)
       expect(yield* jobs.pendingBackground).toEqual([])
@@ -148,12 +151,44 @@ describe("BackgroundJob recovery surface", () => {
       yield* jobs.wait({ id: job.id })
 
       expect(yield* jobs.pendingBackground).toEqual([
-        { id: job.id, notificationID, recovery, status: "completed", output: "章节产出" },
+        {
+          id: job.id,
+          notificationID,
+          recovery,
+          status: "completed",
+          output: "章节产出",
+          delivery: "foreground",
+          delivered: false,
+        },
       ])
 
       yield* jobs.completeBackground(notificationID)
       expect(yield* jobs.pendingBackground).toEqual([])
       expect(yield* jobs.get(job.id)).toBeUndefined()
+    }),
+  )
+
+  it.live("persists cancellation caused by run interruption", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const notificationID = SessionMessage.ID.create()
+      const recovery = subagentRecovery("ses_parent_interrupt", "ses_child_interrupt")
+      const gate = yield* Deferred.make<void>()
+      const job = yield* jobs.start({
+        id: recovery.childSessionID,
+        type: "subagent",
+        recovery,
+        notificationID,
+        metadata: { generation: "interrupted-generation" },
+        run: Deferred.await(gate).pipe(Effect.andThen(Effect.interrupt)),
+      })
+      yield* jobs.background(job.id)
+      yield* Deferred.succeed(gate, undefined)
+      yield* jobs.wait({ id: job.id })
+
+      expect(yield* jobs.pendingBackground).toEqual([
+        expect.objectContaining({ notificationID, status: "cancelled", generation: "interrupted-generation" }),
+      ])
     }),
   )
 })

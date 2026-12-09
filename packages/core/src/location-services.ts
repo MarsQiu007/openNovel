@@ -44,6 +44,7 @@ import { BuiltInTools } from "./tool/builtins"
 import { ReadToolFileSystem } from "./tool/read-filesystem"
 import { ToolRegistry } from "./tool/registry"
 import { ToolOutputStore } from "./tool-output-store"
+import { SubagentArchive } from "./session/subagent-archive"
 
 export { LocationServiceMap } from "./location-service-map"
 
@@ -91,6 +92,7 @@ export const locationServices = LayerNode.group([
   SessionCompactionRecovery.node,
   SessionWorkRunRecovery.node,
   SessionWorkRunRecovery.reconcileNode,
+  SubagentArchive.node,
 ])
 
 export type LocationServices = LayerNode.Output<typeof locationServices>

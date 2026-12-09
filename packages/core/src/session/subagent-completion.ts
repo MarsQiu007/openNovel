@@ -20,7 +20,7 @@ export function text(message: SessionMessage.Assistant | undefined) {
 
 export const deliver = Effect.fnUntraced(function* (
   sessions: Pick<SessionV2.Interface, "synthetic">,
-  jobs: Pick<BackgroundJob.Interface, "completeBackground">,
+  jobs: Pick<BackgroundJob.Interface, "backgroundDelivered" | "markBackgroundDelivered">,
   input: Pick<BackgroundJob.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<BackgroundJob.Recovery, { kind: "subagent" }>
     resume?: boolean
@@ -34,13 +34,14 @@ export const deliver = Effect.fnUntraced(function* (
       : input.status === "error"
         ? (input.error ?? "Subagent failed")
         : "Subagent cancelled"
+  const delivered = input.notificationID ? yield* jobs.backgroundDelivered(input.notificationID) : false
   // fork 适配：synthetic 面无 description/metadata 参数（design §4），结构信息由
-  // <subagent> 文本块承载
+  // <subagent> 文本块承载。已交付通知重放保留幂等落库，但不再次唤醒父会话。
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
-    ...(input.resume === false ? { resume: false } : {}),
+    ...(input.resume === false || delivered ? { resume: false } : {}),
     text: `<subagent sessionID="${recovery.childSessionID}" state="${input.status}" description="${recovery.description}">\n${text}\n</subagent>`,
   })
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
+  if (input.notificationID) yield* jobs.markBackgroundDelivered(input.notificationID)
 })

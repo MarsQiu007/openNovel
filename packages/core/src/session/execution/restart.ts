@@ -7,9 +7,9 @@ import { KV } from "../../kv"
 import { SessionV2 } from "../../session"
 import { SessionExecution } from "../execution"
 import { SessionMessage } from "../message"
-import { SessionSchema } from "../schema"
 import { SessionStore } from "../store"
 import { SubagentCompletion } from "../subagent-completion"
+import { SubagentJob } from "../subagent-job"
 
 const RESUME_EXHAUSTED = "Execution was interrupted repeatedly and will not be resumed automatically."
 
@@ -43,7 +43,7 @@ export const layer = (options?: Options) =>
       const store = yield* SessionStore.Service
       const execution = yield* SessionExecution.Service
       const jobs = yield* BackgroundJob.Service
-      const sessions = yield* SessionV2.Service
+      const subagents = yield* SubagentJob.Service
       const kv = yield* KV.Service
       const scope = yield* Scope.Scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
@@ -62,12 +62,17 @@ export const layer = (options?: Options) =>
         const notify = Effect.fnUntraced(function* (
           result: Pick<BackgroundJob.Background, "status" | "output" | "error">,
         ) {
-          yield* SubagentCompletion.deliver(sessions, jobs, {
-            ...result,
-            recovery,
-            notificationID: background.notificationID,
-            resume: false,
-          }).pipe(Effect.orDie)
+          yield* subagents
+            .finish(
+              recovery,
+              {
+                ...result,
+                notificationID: background.notificationID,
+                metadata: { generation: background.generation ?? background.notificationID },
+              },
+              { delivery: background.delivery ?? "background", resume: false },
+            )
+            .pipe(Effect.orDie)
         })
 
         if (background.status !== "running") {
@@ -94,6 +99,7 @@ export const layer = (options?: Options) =>
           id: background.id,
           type: "subagent",
           title: recovery.description,
+          metadata: { generation: background.generation ?? background.notificationID },
           notificationID: background.notificationID,
           recovery,
           attempts,
@@ -138,5 +144,5 @@ export const layer = (options?: Options) =>
 export const node = makeGlobalNode({
   service: Service,
   layer: layer(),
-  deps: [SessionStore.node, SessionExecution.node, BackgroundJob.node, SessionV2.node, KV.node],
+  deps: [SessionStore.node, SessionExecution.node, BackgroundJob.node, SessionV2.node, KV.node, SubagentJob.node],
 })

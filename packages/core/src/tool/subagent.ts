@@ -1,7 +1,7 @@
 export * as SubagentTool from "./subagent"
 
 import { ToolFailure } from "@opennovel-ai/llm"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Ref, Schema } from "effect"
 import { BackgroundJob } from "../background-job"
 import { AgentV2 } from "../agent"
 import { Catalog } from "../catalog"
@@ -14,6 +14,7 @@ import { SubagentCompletion } from "../session/subagent-completion"
 import { SubagentJob } from "../session/subagent-job"
 import { Prompt } from "../session/prompt"
 import { SessionSchema } from "../session/schema"
+import { SubagentArchive } from "../session/subagent-archive"
 import { ToolRegistry } from "./registry"
 import { Tool } from "./tool"
 import { Tools } from "./tools"
@@ -80,6 +81,7 @@ const layer = Layer.effectDiscard(
     const tools = yield* Tools.Service
     const jobs = yield* BackgroundJob.Service
     const subagents = yield* SubagentJob.Service
+    const archive = yield* SubagentArchive.Service
 
     const resolveModel = Effect.fn("SubagentTool.resolveModel")(function* (input: string) {
       const ref = yield* Effect.try({
@@ -150,28 +152,32 @@ const layer = Layer.effectDiscard(
               const model = input.model === "" ? undefined : input.model
               const continueID = input.sessionID === "" ? undefined : input.sessionID
 
-              const parent = yield* sessions.get(context.sessionID).pipe(
-                Effect.mapError(
-                  (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
-                ),
-              )
+              const parent = yield* sessions
+                .get(context.sessionID)
+                .pipe(
+                  Effect.mapError(
+                    (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                  ),
+                )
               let current = parent
               let depth = 0
               while (current.parentID) {
                 depth++
-                current = yield* sessions.get(current.parentID).pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Parent session not found: ${current.parentID}`, error }),
-                  ),
-                )
+                current = yield* sessions
+                  .get(current.parentID)
+                  .pipe(
+                    Effect.mapError(
+                      (error) => new ToolFailure({ message: `Parent session not found: ${current.parentID}`, error }),
+                    ),
+                  )
               }
               // 子键级 findLast：整体对象 latest 会被任何声明 experimental 的文档整体遮蔽，
               // novel 项目合成装配文档的深度缺省必须只在无显式子键声明时生效。
               const limit =
                 (yield* config.entries())
                   .filter((entry): entry is Config.Document => entry.type === "document")
-                  .findLast((entry) => entry.info.experimental?.subagent_depth !== undefined)
-                  ?.info.experimental?.subagent_depth ?? 1
+                  .findLast((entry) => entry.info.experimental?.subagent_depth !== undefined)?.info.experimental
+                  ?.subagent_depth ?? 1
               if (depth >= limit)
                 return yield* new ToolFailure({
                   message: `Subagent depth limit reached (${limit}). Increase "experimental.subagent_depth" to allow nested subagents.`,
@@ -192,22 +198,23 @@ const layer = Layer.effectDiscard(
                   source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
                 })
                 .pipe(
-                  Effect.mapError(
-                    (error) =>
-                      error instanceof PermissionV2.CorrectedError
-                        ? error
-                        : new ToolFailure({ message: `Subagent denied: ${agent.id}`, error }),
+                  Effect.mapError((error) =>
+                    error instanceof PermissionV2.CorrectedError
+                      ? error
+                      : new ToolFailure({ message: `Subagent denied: ${agent.id}`, error }),
                   ),
                 )
 
               const existing =
                 continueID === undefined
                   ? undefined
-                  : yield* sessions.get(continueID).pipe(
-                      Effect.mapError(
-                        (error) => new ToolFailure({ message: `Subagent session not found: ${continueID}`, error }),
-                      ),
-                    )
+                  : yield* sessions
+                      .get(continueID)
+                      .pipe(
+                        Effect.mapError(
+                          (error) => new ToolFailure({ message: `Subagent session not found: ${continueID}`, error }),
+                        ),
+                      )
               if (existing !== undefined && existing.parentID !== context.sessionID)
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
@@ -234,57 +241,85 @@ const layer = Layer.effectDiscard(
               // 父会话未显式钉模型时，其生效模型可能来自父 agent 配置；子代理必须继承这条
               // 模型，否则会绕过 director 配置静默滑向目录默认（如发布时间最新的 openai/o3）。
               const parentAgentModel =
-                parent.model === undefined
-                  ? (yield* agents.select(parent.agent ?? undefined)).info?.model
-                  : undefined
+                parent.model === undefined ? (yield* agents.select(parent.agent ?? undefined)).info?.model : undefined
               const childModel = override ?? agent.model ?? parent.model ?? parentAgentModel
-              const child =
-                existing ??
-                (yield* sessions
-                  .create({
-                    parentID: context.sessionID,
-                    title: input.description,
-                    agent: agent.id,
-                    ...(childModel === undefined ? {} : { model: childModel }),
-                  })
-                  .pipe(
-                    Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
-                    ),
-                  ))
-
-              // 标准入库 admission 在作业之外：Job.start 加入正在运行的 child 时跳过
-              // 其 run effect，默认 wake 让 idle child 启动或对运行中的 child steer
               const background = input.background === true
-              yield* sessions
-                .prompt({
-                  sessionID: child.id,
-                  prompt: Prompt.fromUserMessage({
-                    text:
-                      existing === undefined
-                        ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
-                        : input.prompt,
+              const committed = yield* Ref.make(false)
+              const prepared = yield* archive
+                .admit(
+                  {
+                    sessionID: existing?.id,
+                    parentSessionID: context.sessionID,
+                    committed,
+                  },
+                  Effect.gen(function* () {
+                    const child =
+                      existing ??
+                      (yield* sessions
+                        .create({
+                          parentID: context.sessionID,
+                          title: input.description,
+                          agent: agent.id,
+                          ...(childModel === undefined ? {} : { model: childModel }),
+                        })
+                        .pipe(
+                          Effect.mapError(
+                            (error) =>
+                              new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                          ),
+                        ))
+
+                    // 标准入库 admission 在作业之外：Job.start 加入正在运行的 child 时跳过
+                    // 其 run effect，默认 wake 让 idle child 启动或对运行中的 child steer
+                    yield* sessions
+                      .prompt({
+                        sessionID: child.id,
+                        prompt: Prompt.fromUserMessage({
+                          text:
+                            existing === undefined
+                              ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
+                              : input.prompt,
+                        }),
+                        ...(background && existing === undefined ? { resume: false } : {}),
+                      })
+                      .pipe(
+                        Effect.mapError(
+                          (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
+                        ),
+                      )
+                    yield* Ref.set(committed, true)
+
+                    // fork 适配：上游取 agent.name 作展示名；fork AgentV2.Info 无 name 字段，以 id 承载
+                    const recovery = {
+                      kind: "subagent" as const,
+                      parentSessionID: context.sessionID,
+                      childSessionID: child.id,
+                      agent: agent.id,
+                      description: input.description,
+                    }
+                    const job = yield* subagents.start(recovery)
+                    return { child, job, recovery }
                   }),
-                  ...(background && existing === undefined ? { resume: false } : {}),
-                })
+                )
                 .pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
+                  Effect.mapError((error) =>
+                    error instanceof ToolFailure
+                      ? error
+                      : new ToolFailure({ message: "Failed to restore subagent session visibility", error }),
                   ),
                 )
-
-              // fork 适配：上游取 agent.name 作展示名；fork AgentV2.Info 无 name 字段，以 id 承载
-              const recovery = {
-                kind: "subagent" as const,
-                parentSessionID: context.sessionID,
-                childSessionID: child.id,
-                agent: agent.id,
-                description: input.description,
-              }
-              yield* subagents.start(recovery)
+              const child = prepared.child
+              const job = prepared.job
+              const recovery = prepared.recovery
 
               if (background) {
-                yield* subagents.background(recovery)
+                yield* subagents
+                  .background(recovery)
+                  .pipe(
+                    Effect.mapError(
+                      (error) => new ToolFailure({ message: `Failed to notify subagent: ${child.id}`, error }),
+                    ),
+                  )
                 return backgroundResult(child.id)
               }
 
@@ -296,9 +331,28 @@ const layer = Layer.effectDiscard(
                 ),
               )
               if (result?.type === "backgrounded") {
-                yield* subagents.notify(recovery, result.info.started_at)
+                const generation =
+                  typeof result.info.metadata?.generation === "string"
+                    ? result.info.metadata.generation
+                    : (result.info.notificationID ?? job.metadata?.generation)
+                if (typeof generation === "string")
+                  yield* subagents
+                    .notify(recovery, generation)
+                    .pipe(
+                      Effect.mapError(
+                        (error) => new ToolFailure({ message: `Failed to notify subagent: ${child.id}`, error }),
+                      ),
+                    )
                 return backgroundResult(child.id)
               }
+              if (result?.type === "finished")
+                yield* subagents
+                  .finish(recovery, result.info, { delivery: "foreground" })
+                  .pipe(
+                    Effect.mapError(
+                      (error) => new ToolFailure({ message: `Failed to settle subagent: ${child.id}`, error }),
+                    ),
+                  )
               // 失败文案保留 sessionID，模型可续聊子会话
               if (result?.info.status === "error")
                 return yield* new ToolFailure({
@@ -330,5 +384,6 @@ export const node = makeLocationNode({
     Config.node,
     BackgroundJob.node,
     SubagentJob.node,
+    SubagentArchive.node,
   ],
 })

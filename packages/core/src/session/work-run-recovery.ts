@@ -12,6 +12,7 @@ import { SessionInput } from "./input"
 import { SessionMessage } from "./message"
 import { Prompt } from "./prompt"
 import { SessionSchema } from "./schema"
+import { SubagentArchive } from "./subagent-archive"
 import { WorkRunItemTable, WorkRunTable } from "./sql"
 import { publishUpdate, SessionWorkRun, WORK_RUN_RECOVERY_PROMPT } from "./work-run"
 
@@ -33,12 +34,7 @@ export const reconcile = Effect.fn("SessionWorkRunRecovery.reconcile")(function*
   const events = yield* EventV2.Service
   const execution = yield* SessionExecution.Service
   const active = yield* execution.active
-  const stale = yield* db
-    .select()
-    .from(WorkRunTable)
-    .where(eq(WorkRunTable.status, "active"))
-    .all()
-    .pipe(Effect.orDie)
+  const stale = yield* db.select().from(WorkRunTable).where(eq(WorkRunTable.status, "active")).all().pipe(Effect.orDie)
   const targets = stale.filter((row) => !active.has(SessionSchema.ID.make(row.session_id)))
   if (targets.length === 0) return
   const ids = targets.map((row) => row.id)
@@ -80,35 +76,45 @@ const layer = Layer.effect(
     const execution = yield* SessionExecution.Service
     const { db } = yield* Database.Service
     const events = yield* EventV2.Service
-    const resumeWorkRun = Effect.fn("SessionWorkRunRecovery.resumeWorkRun")(function* (
-      sessionID: SessionSchema.ID,
-    ) {
-      const run = yield* workrun.resume(sessionID)
-      const instructAndWake = Effect.gen(function* () {
-        yield* SessionInput.admit(db, events, {
-          id: SessionMessage.ID.create(),
-          sessionID,
-          prompt: Prompt.fromUserMessage({ text: WORK_RUN_RECOVERY_PROMPT }),
-          delivery: "steer",
-        }).pipe(Effect.asVoid)
-        yield* execution.wake(sessionID)
-      }).pipe(Effect.as(run))
-      // 补偿回滚：指令未送达（含 admit/wake 缺陷与中断）就翻回挂起再原样上报，
-      // 避免「已 active 无指令」的半提交状态——面板与守卫都不会把队列当成活动队列
-      return yield* instructAndWake.pipe(
-        Effect.catchCause((cause: Cause.Cause<never>) =>
+    const archive = yield* SubagentArchive.Service
+    const resumeWorkRun = Effect.fn("SessionWorkRunRecovery.resumeWorkRun")(function* (sessionID: SessionSchema.ID) {
+      return yield* archive
+        .admit(
+          { sessionID },
           Effect.gen(function* () {
-            yield* db
-              .update(WorkRunTable)
-              .set({ status: "paused" })
-              .where(eq(WorkRunTable.id, run.id))
-              .run()
-              .pipe(Effect.orDie)
-            yield* publishUpdate(db, events, run.id)
-            return yield* Effect.failCause(cause)
+            const run = yield* workrun.resume(sessionID)
+            const instructAndWake = Effect.gen(function* () {
+              yield* SessionInput.admit(db, events, {
+                id: SessionMessage.ID.create(),
+                sessionID,
+                prompt: Prompt.fromUserMessage({ text: WORK_RUN_RECOVERY_PROMPT }),
+                delivery: "steer",
+              }).pipe(Effect.asVoid)
+              yield* execution.wake(sessionID)
+            }).pipe(Effect.as(run))
+            // 补偿回滚：指令未送达（含 admit/wake 缺陷与中断）就翻回挂起再原样上报，
+            // 避免「已 active 无指令」的半提交状态——面板与守卫都不会把队列当成活动队列
+            return yield* instructAndWake.pipe(
+              Effect.catchCause((cause: Cause.Cause<never>) =>
+                Effect.gen(function* () {
+                  yield* db
+                    .update(WorkRunTable)
+                    .set({ status: "paused" })
+                    .where(eq(WorkRunTable.id, run.id))
+                    .run()
+                    .pipe(Effect.orDie)
+                  yield* publishUpdate(db, events, run.id)
+                  return yield* Effect.failCause(cause)
+                }),
+              ),
+            )
           }),
-        ),
-      )
+        )
+        .pipe(
+          Effect.catch((error) =>
+            error instanceof SessionWorkRun.NoActiveRun ? Effect.fail(error) : Effect.die(error),
+          ),
+        )
     })
     return Service.of({ resumeWorkRun })
   }),
@@ -117,7 +123,7 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Database.node, EventV2.node, SessionExecution.node, SessionWorkRun.node],
+  deps: [Database.node, EventV2.node, SessionExecution.node, SessionWorkRun.node, SubagentArchive.node],
 })
 
 export const reconcileNode = makeLocationNode({

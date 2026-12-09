@@ -31,6 +31,9 @@ const Background = Schema.Struct({
   status: Schema.Literals(["running", "completed", "error", "cancelled"]),
   output: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.String),
+  generation: Schema.optionalKey(Schema.String),
+  delivery: Schema.optionalKey(Schema.Literals(["foreground", "background"])),
+  delivered: Schema.optionalKey(Schema.Boolean),
   // 恢复预算：每次 boot sweep 对 running 子代理 +1，超过上限终态化（design §5）
   attempts: Schema.optionalKey(Schema.Int),
 })
@@ -69,6 +72,7 @@ type Active = {
   consumed: boolean
   recovery?: Recovery
   attempts?: number
+  delivered: boolean
 }
 
 type State = {
@@ -116,6 +120,7 @@ export type StartInput = {
 export type WaitInput = {
   id: string
   timeout?: number
+  generation?: string
 }
 
 export type WaitResult = {
@@ -145,6 +150,8 @@ export interface Interface {
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
+  readonly backgroundDelivered: (notificationID: SessionMessage.ID) => Effect.Effect<boolean>
+  readonly markBackgroundDelivered: (notificationID: SessionMessage.ID) => Effect.Effect<void>
   readonly completeBackground: (notificationID: SessionMessage.ID) => Effect.Effect<void>
 }
 
@@ -215,6 +222,9 @@ export const make = Effect.gen(function* () {
       notificationID: job.info.notificationID,
       recovery: job.recovery,
       status: job.info.status,
+      ...(typeof job.info.metadata?.generation === "string" ? { generation: job.info.metadata.generation } : {}),
+      delivery: job.isBackgrounded ? ("background" as const) : ("foreground" as const),
+      delivered: job.delivered,
       ...(job.info.output !== undefined ? { output: job.info.output } : {}),
       ...(job.info.error !== undefined ? { error: job.info.error } : {}),
       ...(job.attempts !== undefined ? { attempts: job.attempts } : {}),
@@ -250,11 +260,8 @@ export const make = Effect.gen(function* () {
             ...(Exit.isFailure(exit) ? { error: errorText(exit.cause) } : {}),
           },
         }
-        if (status !== "cancelled") yield* persistBackground(next)
-        return [
-          { info: snapshot(next), done: job.done, scope: job.scope },
-          new Map(jobs).set(id, next),
-        ]
+        yield* persistBackground(next)
+        return [{ info: snapshot(next), done: job.done, scope: job.scope }, new Map(jobs).set(id, next)]
       }),
     )
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info).pipe(Effect.ignore)
@@ -320,6 +327,7 @@ export const make = Effect.gen(function* () {
               isBackgrounded: false,
               consumed: false,
               recovery: input.recovery,
+              delivered: false,
               ...(input.attempts !== undefined ? { attempts: input.attempts } : {}),
             }
             return [{ info: snapshot(job), scope, token }, new Map(jobs).set(id, job)] as readonly [
@@ -336,7 +344,29 @@ export const make = Effect.gen(function* () {
 
   const wait: Interface["wait"] = Effect.fn("BackgroundJob.wait")(function* (input) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(input.id)
-    if (!job) return { timedOut: false }
+    const generationOf = (info: Info) =>
+      typeof info.metadata?.generation === "string" ? info.metadata.generation : info.notificationID
+    if (!job || (input.generation !== undefined && generationOf(job.info) !== input.generation)) {
+      if (input.generation === undefined) return { timedOut: false }
+      const records = yield* pendingBackground
+      const record = records.find(
+        (item) => item.id === input.id && (item.generation ?? item.notificationID) === input.generation,
+      )
+      if (!record || record.status === "running") return { timedOut: false }
+      return {
+        info: {
+          id: record.id,
+          type: "subagent",
+          status: record.status,
+          started_at: 0,
+          metadata: { generation: input.generation },
+          notificationID: record.notificationID,
+          ...(record.output === undefined ? {} : { output: record.output }),
+          ...(record.error === undefined ? {} : { error: record.error }),
+        } satisfies Info,
+        timedOut: false,
+      }
+    }
     // 可恢复作业的 wait -> background 交接成立，即使以失败收场也保留消费资格
     return yield* Effect.gen(function* () {
       if (job.info.status !== "running") return { info: snapshot(job), timedOut: false }
@@ -418,14 +448,17 @@ export const make = Effect.gen(function* () {
         return [{ info: snapshot(next), backgrounded: job.backgrounded }, new Map(jobs).set(id, next)]
       }),
     )
-    if (result.info && result.backgrounded) yield* Deferred.succeed(result.backgrounded, result.info).pipe(Effect.ignore)
+    if (result.info && result.backgrounded)
+      yield* Deferred.succeed(result.backgrounded, result.info).pipe(Effect.ignore)
     return result.info
   })
 
   const backgroundAll: Interface["backgroundAll"] = Effect.fn("BackgroundJob.backgroundAll")(function* (input) {
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
-      Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [Required<BackgroundResult>[], Map<string, Active>]> {
+      Effect.fnUntraced(function* (jobs): Effect.fn.Return<
+        readonly [Required<BackgroundResult>[], Map<string, Active>]
+      > {
         const results: Required<BackgroundResult>[] = []
         const next = new Map(jobs)
         for (const [id, job] of jobs) {
@@ -515,6 +548,38 @@ export const make = Effect.gen(function* () {
       ),
   )
 
+  const backgroundDelivered: Interface["backgroundDelivered"] = Effect.fn(
+    "BackgroundJob.backgroundDelivered",
+  )(function* (notificationID) {
+    const job = [...(yield* SynchronizedRef.get(state.jobs)).values()].find(
+      (item) => item.info.notificationID === notificationID,
+    )
+    if (job) return job.delivered
+    const record = Array.filterMap([yield* kv.get(backgroundKey(notificationID))], (value) =>
+      decodeBackground(value),
+    ).at(0)
+    return record?.delivered === true
+  })
+
+  const markBackgroundDelivered: Interface["markBackgroundDelivered"] = Effect.fn(
+    "BackgroundJob.markBackgroundDelivered",
+  )(function* (notificationID) {
+    yield* SynchronizedRef.updateEffect(state.jobs, (jobs) =>
+      Effect.gen(function* () {
+        const entry = [...jobs].find(([, job]) => job.info.notificationID === notificationID)
+        if (!entry) {
+          const record = Array.filterMap([yield* kv.get(backgroundKey(notificationID))], (value) => decodeBackground(value)).at(0)
+          if (record) yield* kv.set(backgroundKey(notificationID), { ...record, delivered: true })
+          return jobs
+        }
+        const [id, job] = entry
+        const next = { ...job, delivered: true }
+        yield* persistBackground(next)
+        return new Map(jobs).set(id, next)
+      }),
+    )
+  })
+
   return Service.of({
     get,
     start,
@@ -525,6 +590,8 @@ export const make = Effect.gen(function* () {
     backgroundAll,
     pendingBackground,
     runningBackground,
+    backgroundDelivered,
+    markBackgroundDelivered,
     completeBackground,
   })
 })
