@@ -3,7 +3,7 @@ export * from "./session/schema"
 
 import { DateTime, Effect, Layer, Schema, Context, Stream, Semaphore } from "effect"
 import { ListAnchor } from "@opennovel-ai/schema/session"
-import { and, asc, desc, eq, gt, like, lt, or, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, like, lt, or, type SQL } from "drizzle-orm"
 import { ProjectV2 } from "./project"
 import { WorkspaceV2 } from "./workspace"
 import { ModelV2 } from "./model"
@@ -62,6 +62,8 @@ export { ListAnchor }
 const ListInputBase = {
   workspaceID: WorkspaceV2.ID.pipe(Schema.optional),
   search: Schema.String.pipe(Schema.optional),
+  roots: Schema.Boolean.pipe(Schema.optional),
+  archived: Schema.Boolean.pipe(Schema.optional),
   limit: PositiveInt.pipe(Schema.optional),
   order: Schema.Literals(["asc", "desc"]).pipe(Schema.optional),
   anchor: ListAnchor.pipe(Schema.optional),
@@ -451,6 +453,9 @@ const layer = Layer.effect(
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
         if (input.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
+        if (input.roots === true) conditions.push(isNull(SessionTable.parent_id))
+        if (input.archived === true) conditions.push(isNotNull(SessionTable.time_archived))
+        if (input.archived === false) conditions.push(isNull(SessionTable.time_archived))
         if (input.anchor) {
           conditions.push(
             order === "asc"
