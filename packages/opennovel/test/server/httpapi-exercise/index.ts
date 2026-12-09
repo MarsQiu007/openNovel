@@ -1123,11 +1123,12 @@ const scenarios: Scenario[] = [
     .at((ctx) => ({
       path: `/api/session?${new URLSearchParams({
         limit: "2",
+        // BooleanFromString 在 cursor JSON 内同样使用线格式字符串，不能直接写 JS boolean。
         cursor: cursor({
           order: "desc",
           directory: ctx.directory,
-          roots: true,
-          archived: false,
+          roots: "true",
+          archived: "false",
           anchor: { id: "ses_httpapi_missing", time: 0, direction: "next" },
         }),
       })}`,
