@@ -9,7 +9,19 @@ import { join } from "path"
 import { mkdirSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { countWords } from "@opennovel-ai/schema/schema"
-import { ChapterTable, getDb, getNovelArchive, NovelArchiveTable, NovelTable, SessionNovelTable, VolumeTable } from "../../src/novel-writer/session-store.js"
+import {
+  ChapterTable,
+  ChapterVersionTable,
+  CharacterTable,
+  EntityRefTable,
+  getDb,
+  getNovelArchive,
+  NovelArchiveTable,
+  NovelTable,
+  SessionNovelTable,
+  VolumeTable,
+} from "../../src/novel-writer/session-store.js"
+import { scanReferences } from "../../src/novel-writer/state-commit.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
 import { parseCutterOutput } from "../../src/novel-writer/cutter-contract.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
@@ -1060,5 +1072,294 @@ describe("import_split 全书开头元信息块", () => {
       "content_rejected",
       "章题强边界",
     )
+  })
+})
+
+describe("AI 拆章标题正文边界", () => {
+  test("原章题只进入 title_hint，清洗正文与原章字数不含标题", async () => {
+    await setupAiBook(TEXT_HEADED)
+    const result = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 3 },
+      toolCtx(),
+    )
+    expect(result.metadata?.title_hint).toBe("第一章 启程")
+    expect(result.metadata?.chapter_text).toBe("清晨出发。山路难行。")
+    expect(result.metadata?.raw_word_count).toBe(countWords("清晨出发。\n\n山路难行。"))
+  })
+
+  test("卷题与章题均不进入正文", async () => {
+    await setupAiBook(TEXT_VOLUMED)
+    const result = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 4 },
+      toolCtx(),
+    )
+    expect(result.metadata?.title_hint).toBe("第一章 启程")
+    expect(result.metadata?.chapter_text).toBe("清晨出发。山路难行。")
+    expect(result.output).not.toContain("卷题行保留在章文本中")
+  })
+
+  test("相邻重复章题整体移除", async () => {
+    await setupAiBook(TEXT_BARE)
+    const result = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 3 },
+      toolCtx(),
+    )
+    expect(result.metadata?.title_hint).toBe("１")
+    expect(result.metadata?.chapter_text).toBe("清晨出发。山路难行。")
+  })
+
+  test("全书开头元信息保留，标题块不进入正文", async () => {
+    await setupAiBook(["测试书名", "作者：测试", "第一卷 风起", "第一章 启程", "清晨出发。山路难行。"].join("\n\n"))
+    const result = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 5 },
+      toolCtx(),
+    )
+    expect(result.metadata?.title_hint).toBe("第一章 启程")
+    expect(result.metadata?.chapter_text).toBe("测试书名\n\n作者：测试\n\n清晨出发。山路难行。")
+  })
+
+  test("cleaner 补写独立章题时落章前移除", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "雨夜",
+        content: "第1章 雨夜\n\n他推开门。\n\n屋内一片漆黑。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
+    )
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toBe("他推开门。\n\n屋内一片漆黑。")
+  })
+
+  test("cleaner 补写行内章号时只移除新增前缀", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "雨夜",
+        content: "第1章 他推开门。\n\n屋内一片漆黑。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
+    )
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toBe("他推开门。\n\n屋内一片漆黑。")
+  })
+
+  test("存档正文原有行内章号样文本不误删", async () => {
+    await setupAiBook(["第3章 他推开门。", "屋内一片漆黑。"].join("\n\n"))
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 2 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "雨夜",
+        content: "第3章 他推开门。\n\n屋内一片漆黑。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
+    )
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toBe("第3章 他推开门。\n\n屋内一片漆黑。")
+  })
+
+  test("原正文有章号时 cleaner 新增的独立标题仍移除", async () => {
+    const body = "他推开门。" + "门后的长廊安静得只能听见自己的脚步声。".repeat(10)
+    await setupAiBook(["第3章 " + body, "屋内一片漆黑。"].join("\n\n"))
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 12 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "雨夜",
+        content: "第1章 雨夜\n\n第3章 " + body + "\n\n屋内一片漆黑。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
+    )
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toBe("第3章 " + body + "\n\n屋内一片漆黑。")
+  })
+
+  test("清洗超限回退到无标题存档正文", async () => {
+    await setupAiBook(TEXT_HEADED)
+    const extract = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_cursor: 0, end_sentence: 3 },
+      toolCtx(),
+    )
+    const metadata = extract.metadata
+    const result = await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        title: "启程",
+        content: "短。",
+        window_cursor: 0,
+        end_offset: Number(metadata?.end_offset),
+        raw_word_count: Number(metadata?.raw_word_count),
+      },
+      toolCtx(),
+    )
+    expect(result.output).toContain("按存档原文落章保底")
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    expect(row?.content).toBe("清晨出发。山路难行。")
+  })
+})
+
+describe("repair_split_title_blocks", () => {
+  function insertRepairChapter(id: string, title: string, content: string, order: number, volumeId?: string) {
+    getDb(projectDir)
+      .insert(ChapterTable)
+      .values({
+        id,
+        novel_id: NOVEL_ID,
+        volume_id: volumeId,
+        title,
+        content,
+        word_count: countWords(content),
+        status: "draft",
+        order,
+        created_at: 1,
+        updated_at: 1,
+      })
+      .run()
+  }
+
+  async function seedRepairBook() {
+    await setupAiBook(TEXT_PLAIN)
+    getDb(projectDir)
+      .insert(VolumeTable)
+      .values({ id: "volume-1", novel_id: NOVEL_ID, title: "第一卷 风起", order: 1 })
+      .run()
+    insertRepairChapter(
+      "chapter-1",
+      "第1章 启程",
+      "第一卷 风起\n\n第一章 启程\n\n第一章 启程\n\n清晨出发。",
+      1,
+      "volume-1",
+    )
+    insertRepairChapter("chapter-2", "第2章 新名", "第二章\n\n夜宿破庙。", 2)
+    insertRepairChapter("chapter-3", "第3章 正文", "第3章 他翻开书。", 3)
+    insertRepairChapter("chapter-4", "第99章 其他", "第98章 不应删除。", 4)
+  }
+
+  test("默认预览只报告候选与歧义跳过，不写正文或版本", async () => {
+    await seedRepairBook()
+    const before = getDb(projectDir).select().from(ChapterTable).all()
+    const result = await importSplitTools.repair_split_title_blocks.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(result.metadata?.dry_run).toBe(true)
+    expect(result.metadata?.candidate_count).toBe(3)
+    expect(result.metadata?.skipped_count).toBe(1)
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(before)
+    expect(getDb(projectDir).select().from(ChapterVersionTable).all()).toHaveLength(0)
+  })
+
+  test("确认后归档旧正文、更新字数并幂等", async () => {
+    await seedRepairBook()
+    const result = await importSplitTools.repair_split_title_blocks.execute(
+      { novel_id: NOVEL_ID, confirm: true },
+      toolCtx(),
+    )
+    expect(result.metadata?.repaired_count).toBe(3)
+    const rows = getDb(projectDir).select().from(ChapterTable).all()
+    expect(rows.find((row) => row.id === "chapter-1")?.content).toBe("清晨出发。")
+    expect(rows.find((row) => row.id === "chapter-2")?.content).toBe("夜宿破庙。")
+    expect(rows.find((row) => row.id === "chapter-3")?.content).toBe("他翻开书。")
+    expect(rows.find((row) => row.id === "chapter-4")?.content).toBe("第98章 不应删除。")
+    expect(rows.find((row) => row.id === "chapter-1")?.word_count).toBe(countWords("清晨出发。"))
+    const versions = getDb(projectDir).select().from(ChapterVersionTable).all()
+    expect(versions).toHaveLength(3)
+    expect(versions.every((version) => version.created_by === "split-title-repair")).toBe(true)
+    expect(versions.find((version) => version.chapter_id === "chapter-1")?.content).toContain("第一章 启程")
+    const second = await importSplitTools.repair_split_title_blocks.execute(
+      { novel_id: NOVEL_ID, confirm: true },
+      toolCtx(),
+    )
+    expect(second.metadata?.repaired_count).toBe(0)
+    expect(getDb(projectDir).select().from(ChapterVersionTable).all()).toHaveLength(3)
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(rows)
+  })
+
+  test("修复后重扫标题造成的实体引用", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    getDb(projectDir)
+      .insert(CharacterTable)
+      .values({
+        id: "character-1",
+        novel_id: NOVEL_ID,
+        name: "标题角色",
+        role: "support",
+        description: "",
+        status: "active",
+      })
+      .run()
+    insertRepairChapter("chapter-1", "第1章 标题角色", "第一章 标题角色\n\n正文没有角色。", 1)
+    const db = getDb(projectDir)
+    await scanReferences(db, NOVEL_ID, "chapter", "chapter-1", "content", "第一章 标题角色\n\n正文没有角色。")
+    expect(db.select().from(EntityRefTable).all()).toHaveLength(1)
+    await importSplitTools.repair_split_title_blocks.execute({ novel_id: NOVEL_ID, confirm: true }, toolCtx())
+    expect(db.select().from(EntityRefTable).all()).toHaveLength(0)
+  })
+
+  test("事务中版本写入失败时所有章节回滚", async () => {
+    await seedRepairBook()
+    const before = getDb(projectDir).select().from(ChapterTable).all()
+    const db = getDb(projectDir)
+    db.$client.exec(
+      "CREATE TRIGGER fail_title_repair BEFORE INSERT ON chapter_versions BEGIN SELECT RAISE(ABORT, 'forced title repair failure'); END",
+    )
+    await expect(
+      importSplitTools.repair_split_title_blocks.execute({ novel_id: NOVEL_ID, confirm: true }, toolCtx()),
+    ).rejects.toThrow("forced title repair failure")
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(before)
+  })
+
+  test("快速拆章书明确拒绝且不修改", async () => {
+    await seedRepairBook()
+    getDb(projectDir).update(NovelTable).set({ split_mode: "fast" }).run()
+    const before = getDb(projectDir).select().from(ChapterTable).all()
+    await expectFailure(
+      importSplitTools.repair_split_title_blocks.execute({ novel_id: NOVEL_ID, confirm: true }, toolCtx()),
+      "param_error",
+      "AI 拆章",
+    )
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(before)
+  })
+
+  test("无原文存档书明确拒绝且不修改", async () => {
+    await seedRepairBook()
+    getDb(projectDir).delete(NovelArchiveTable).run()
+    const before = getDb(projectDir).select().from(ChapterTable).all()
+    await expectFailure(
+      importSplitTools.repair_split_title_blocks.execute({ novel_id: NOVEL_ID, confirm: true }, toolCtx()),
+      "not_found",
+      "未找到原文存档",
+    )
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(before)
   })
 })

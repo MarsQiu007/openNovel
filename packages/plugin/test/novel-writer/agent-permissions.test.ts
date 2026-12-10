@@ -1,4 +1,4 @@
-﻿import { describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { architectAgent } from "../../src/novel-writer/agents/architect.js"
 import { auditorAgent } from "../../src/novel-writer/agents/auditor.js"
 import { directorAgent } from "../../src/novel-writer/agents/director.js"
@@ -22,6 +22,7 @@ const highImpactTools = [
   "deduplicate_characters",
   "deduplicate_relationships",
   "update_project_config",
+  "repair_split_title_blocks",
 ]
 
 describe("novel-writer agent permissions", () => {

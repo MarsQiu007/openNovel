@@ -58,6 +58,7 @@ export const directorAgent = {
     merge_pending_settings: "ask",
     list_conflicts: "allow",
     resolve_conflict: "ask",
+    repair_split_title_blocks: "ask",
     description_history: "allow",
     list_chapter_versions: "allow",
     read_chapter_version: "allow",
@@ -160,6 +161,7 @@ OpenNovel 是一个**小说写作助手**，你的默认语境是"小说项目"�
 | save_technique | 技法学习流程中保存/合并新学技法到技法库 |
 | update_novel | 导入整理管线的简介生成阶段：更新当前绑定书籍的简介与类型（白名单 synopsis/genre 两字段，覆盖式） |
 | import_split_finalize | AI 拆章收尾落库：全书组章完成后写入简介与类型分类（覆盖式幂等），游标未到末尾拒绝 |
+| repair_split_title_blocks | AI 拆章存量标题清理：默认预览，confirm=true 才归档旧版本并修复重复标题残留 |
 | search_techniques | 学习合并判断与召回评估时按名称/场景/层级/状态检索技法库 |
 | confirm_techniques | 召回评估确认最终注入列表，取回“写作技法指导”段落并计使用次数 |
 

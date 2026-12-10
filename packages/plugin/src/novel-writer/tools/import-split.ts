@@ -12,14 +12,16 @@
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { Schema } from "effect"
-import { and, eq } from "drizzle-orm"
+import { and, desc, eq } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
-import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
+import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
 import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
+import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { ChapterTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelTable, VolumeTable, withTransaction } from "../session-store.js"
+import { ChapterTable, ChapterVersionTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
+import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 
@@ -223,17 +225,6 @@ function quoteOpenWarning(text: string, start: number, end: number): string | nu
   return "⚠ 引号警示：收章处引号未闭合（已容错放行）：" + details + "。多为原文缺右引号或异形/直引号错配——cleaner 清洗时在章文本中补配修复，MUST NOT 修改存档原文。"
 }
 
-/** 章题序号前缀（第N章/回/节/卷/部）与同名自编号（k）：拟题书的序号与同名编号由执行器统一编排，模型输出一律剥离。 */
-const TITLE_ORDINAL_PREFIX = /^\s*第\s*[0-9０-９一二三四五六七八九十百千]+\s*[章回节卷部]\s*[：:、.．\-—·\s]*/
-const TITLE_SELF_NUMBER = /[（(]\s*(\d+)\s*[）)]\s*$/
-
-/** 剥离章题的序号前缀与同名编号，取名字部分；裸数字行整体视为序号（名字为空）。 */
-function parseChapterName(title: string): string {
-  const trimmed = title.trim()
-  if (BARE_NUMBER_HEADING.test(trimmed)) return ""
-  return trimmed.replace(TITLE_ORDINAL_PREFIX, "").replace(TITLE_SELF_NUMBER, "").trim()
-}
-
 /**
  * 全书开头元信息块识别：游标 0 且首个标题行前存在非标题单元（书名/作者/简介等元信息）
  * 时，元信息并入第一章（与快速拆章 preamble 并入第一章一致）——标题块（卷题/章题）
@@ -249,10 +240,26 @@ function bookStartTitleBlock(units: SplitUnit[], cursor: number): { readonly tit
   return { titleIdx, chapterIdx: units[titleIdx].volumeHeading ? null : titleIdx, scanStart: titleIdx + 1 }
 }
 
-/** 既有章题的数字章序（「第N章」前缀，中文数字可解析）：特殊章题（序章/番外）无编号返回 null。 */
-function titleNumber(title: string): number | null {
-  const match = /^第([0-9０-９一二两三四五六七八九十百千万]+)章/.exec(title.trim())
-  return match === null ? null : parseChapterNumber(match[1] ?? "")
+/** 本章标题块：正文排除与章题/卷归属共用同一份单元范围，避免 extract 与 commit 各自判断漂移。 */
+function chapterTitleBlock(context: SplitContext, cursor: number, startIdx: number) {
+  const bookStart = bookStartTitleBlock(context.units, cursor)
+  const headingUnits: SplitUnit[] = []
+  let chapterHeadingUnit: SplitUnit | undefined
+  if (bookStart !== null) {
+    let endIdx = bookStart.titleIdx
+    while (endIdx + 1 < context.units.length && context.units[endIdx + 1].heading) endIdx++
+    for (let index = bookStart.titleIdx; index <= endIdx; index++) headingUnits.push(context.units[index])
+    chapterHeadingUnit = bookStart.chapterIdx !== null ? context.units[bookStart.chapterIdx] : undefined
+  } else if (context.units[startIdx]?.heading) {
+    let scanIdx = startIdx
+    while (scanIdx < context.units.length && context.units[scanIdx].heading) {
+      const unit = context.units[scanIdx]
+      headingUnits.push(unit)
+      if (!unit.volumeHeading) chapterHeadingUnit = unit
+      scanIdx++
+    }
+  }
+  return { bookStart, headingUnits, chapterHeadingUnit }
 }
 
 /** 校验名字部分并统一合成「第N章 名字」：N 为全书连续数字章序；与上一章同名（同一叙事单元连续章）时统一编号（1）（2）…，上一章未编号时回溯归一其章题。 */
@@ -266,7 +273,7 @@ function composeNumberedTitle(
   const suffix = TITLE_SELF_NUMBER.exec(previous.title)
   if (suffix !== null)
     return { title: "第" + nextNumber + "章 " + name + "（" + (Number(suffix[1]) + 1) + "）", previousTitle: null }
-  const previousNumber = titleNumber(previous.title) ?? previous.order
+  const previousNumber = chapterTitleNumber(previous.title) ?? previous.order
   return { title: "第" + nextNumber + "章 " + name + "（2）", previousTitle: "第" + previousNumber + "章 " + name + "（1）" }
 }
 
@@ -332,13 +339,18 @@ function recentText(text: string, units: SplitUnit[], startIdx: number): string 
  * cutter 分段点仅在落入行内时把该行再切开；空白折叠为统一段落分隔。
  * 只调整空白与段落边界，不改动正文字符（分段不改正文）。
  */
-function buildParagraphs(slice: string, cutOffsets: number[]): string[] {
+function buildParagraphs(slice: string, cutOffsets: number[], excludedRanges: readonly { readonly start: number; readonly end: number }[] = []): string[] {
   const boundaries = new Set(cutOffsets)
   const paragraphs: string[] = []
   let cursor = 0
   while (cursor < slice.length) {
     const lineEnd = slice.indexOf("\n", cursor)
     const stop = lineEnd === -1 ? slice.length : lineEnd
+    if (excludedRanges.some((range) => cursor >= range.start && cursor < range.end)) {
+      if (lineEnd === -1) break
+      cursor = lineEnd + 1
+      continue
+    }
     let segmentStart = cursor
     for (let offset = cursor + 1; offset <= stop; offset++) {
       if (boundaries.has(offset)) {
@@ -351,6 +363,47 @@ function buildParagraphs(slice: string, cutOffsets: number[]): string[] {
     cursor = lineEnd + 1
   }
   return paragraphs.map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0)
+}
+
+function readTitleRepairPlan(tx: Tx, novelId: string) {
+  const chapters = tx
+    .select({ id: ChapterTable.id, order: ChapterTable.order, title: ChapterTable.title, content: ChapterTable.content, volume_id: ChapterTable.volume_id })
+    .from(ChapterTable)
+    .where(eq(ChapterTable.novel_id, novelId))
+    .orderBy(ChapterTable.order)
+    .all()
+  const volumes = tx.select({ id: VolumeTable.id, title: VolumeTable.title }).from(VolumeTable).where(eq(VolumeTable.novel_id, novelId)).all()
+  return planChapterTitleRepairs(chapters, volumes)
+}
+
+function titleRepairResult(novelId: string, dryRun: boolean, plan: ReturnType<typeof readTitleRepairPlan>) {
+  const previewLines = plan.repairs.slice(0, 20).map((repair) => "- 第 " + repair.order + " 章（" + repair.title + "）：移除 " + repair.removed.join("、") + "；修复后开头：" + repair.content.slice(0, 80))
+  return {
+    title: "repair_split_title_blocks",
+    output: [
+      dryRun
+        ? "预览发现 " + plan.repairs.length + " 个可修复章节、" + plan.skipped.length + " 个歧义跳过章节；当前未修改任何数据。确认无误后以 confirm=true 执行。"
+        : "已修复 " + plan.repairs.length + " 个章节，跳过 " + plan.skipped.length + " 个歧义章节；每个实际修改章节均已归档修改前版本。",
+      ...previewLines,
+      ...plan.skipped.map((chapter) => "- 跳过第 " + chapter.order + " 章（" + chapter.title + "）：" + chapter.reason),
+    ].join("\n"),
+    metadata: {
+      novel_id: novelId,
+      dry_run: dryRun,
+      candidate_count: plan.repairs.length,
+      repaired_count: dryRun ? 0 : plan.repairs.length,
+      skipped_count: plan.skipped.length,
+      repairs: plan.repairs.map((repair) => ({
+        chapter_id: repair.chapter_id,
+        order: repair.order,
+        title: repair.title,
+        removed: repair.removed,
+        content_preview: repair.content.slice(0, 120),
+        version: repair.version,
+      })),
+      skipped: plan.skipped,
+    },
+  }
 }
 
 export const importSplitTools = {
@@ -522,7 +575,9 @@ export const importSplitTools = {
       const quoteWarning = quoteOpenWarning(context.text, chapterStart, chapterEnd)
       const rawSlice = context.text.slice(chapterStart, chapterEnd)
       const cutOffsets = (args.segments ?? []).map((segment) => context.units[range.startIdx + segment - 1].start - chapterStart)
-      const paragraphs = buildParagraphs(rawSlice, cutOffsets)
+      const titleBlock = chapterTitleBlock(context, cursor, range.startIdx)
+      const excludedRanges = titleBlock.headingUnits.map((unit) => ({ start: unit.start - chapterStart, end: unit.end - chapterStart }))
+      const paragraphs = buildParagraphs(rawSlice, cutOffsets, excludedRanges)
       const chapterText = paragraphs.join("\n\n")
       const rawWordCount = countWords(chapterText)
       if (rawWordCount === 0)
@@ -550,19 +605,7 @@ export const importSplitTools = {
             ? "章字数约 " + rawWordCount + "，超出软约束上限 " + SOFT_MAX_WORDS + "：叙事完整性优先，但优先考虑再拆。"
             : "章字数约 " + rawWordCount + "，在软约束区间内。"
       const startUnit = context.units[range.startIdx]
-      // 章题单元：连续标题块中最后一个非卷章题行（卷题行不作章题）
-      let chapterHeadingUnit: (typeof context.units)[number] | undefined
-      if (bookStart !== null) {
-        chapterHeadingUnit = bookStart.chapterIdx !== null ? context.units[bookStart.chapterIdx] : undefined
-      } else if (startUnit.heading) {
-        let lastChapterHeading = -1
-        let scanIdx = range.startIdx
-        while (scanIdx <= range.endIdx && context.units[scanIdx].heading) {
-          if (!context.units[scanIdx].volumeHeading) lastChapterHeading = scanIdx
-          scanIdx++
-        }
-        chapterHeadingUnit = lastChapterHeading >= 0 ? context.units[lastChapterHeading] : undefined
-      }
+      const chapterHeadingUnit = titleBlock.chapterHeadingUnit
       const titleHint = chapterHeadingUnit?.headingTitle ?? null
       return {
         title: "import_split_extract",
@@ -570,7 +613,7 @@ export const importSplitTools = {
           "已切出章文本：约 " + rawWordCount + " 字、" + paragraphs.length + " 段。",
           softHint,
           ...(quoteWarning !== null ? [quoteWarning] : []),
-          ...(startUnit.volumeHeading ? ["本窗口以卷题「" + startUnit.headingTitle + "」开篇：卷由执行器自动创建并归属本章，卷题行保留在章文本中。"] : []),
+          ...(startUnit.volumeHeading ? ["本窗口以卷题「" + startUnit.headingTitle + "」开篇：卷由执行器自动创建并归属本章，卷题行不进入章正文。"] : []),
           titleHint !== null
             ? isPureOrdinalHeading(titleHint)
               ? "存档章题（title_hint）：" + titleHint + "（纯序号章题：title 拟 4-12 字名字部分，执行器将按全书连续章序合成「第N章 名字」）。"
@@ -613,6 +656,13 @@ export const importSplitTools = {
       if (context.cursor !== cursor)
         throw toolFailure("gate_blocked", "拆章游标已推进（当前 " + context.cursor + " 不等于窗口 " + cursor + "）：该章可能已落库或窗口过期，请重新执行 import_split_window，不得重复落章。", { code: "cursor_advanced" })
       const slice = context.text.slice(cursor, endOffset)
+      const startIdx = context.units.findIndex((unit) => unit.start === cursor)
+      const titleBlock = chapterTitleBlock(context, cursor, startIdx)
+      const sourceParagraphs = buildParagraphs(
+        slice,
+        [],
+        titleBlock.headingUnits.map((unit) => ({ start: unit.start - cursor, end: unit.end - cursor })),
+      )
       const trimmedSlice = slice.trimEnd()
       const lastChar = trimmedSlice.at(-1)
       const trimmedEnd = cursor + trimmedSlice.length
@@ -620,7 +670,7 @@ export const importSplitTools = {
       if (lastChar === undefined || (!SENTENCE_CUT_CHARS.has(lastChar) && !lineFinal))
         throw toolFailure("content_rejected", "落章硬校验失败：章末偏移不在句末标点之后且非行尾完整行。")
       const quoteWarning = quoteOpenWarning(context.text, cursor, endOffset)
-      const sliceWordCount = countWords(slice)
+      const sliceWordCount = countWords(sourceParagraphs.join("\n\n"))
       const rawWordCount = requireInt(args.raw_word_count, "raw_word_count", 1, Number.MAX_SAFE_INTEGER)
       if (rawWordCount !== sliceWordCount)
         throw toolFailure("param_error", "raw_word_count 与存档切片字数不符：应为 " + sliceWordCount + "，收到 " + rawWordCount + "。请使用 import_split_extract 返回的元数据。")
@@ -629,15 +679,16 @@ export const importSplitTools = {
       const rawContent = args.content.trim()
       if (rawContent.length === 0) throw toolFailure("param_error", "章正文不能为空。")
       // 段落归一：换行即段落边界（与存档归一约定一致），统一为空行分段，段间空行必须保留
-      const cleanedParagraphs = rawContent.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0)
+      const cleanedParagraphs = stripCleanerTitleArtifacts(
+        rawContent.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0),
+        sourceParagraphs,
+      )
       const cleanedWordCount = countWords(cleanedParagraphs.join("\n\n"))
       const deviation = Math.abs(cleanedWordCount - rawWordCount) / rawWordCount
       // 偏差超限保底：多为模型转写长文被提供方截断（隐晦内容过滤），同一转写通道重试必然复现——
       // 按存档原文落章（拆分优先、清洗可后续补做），不再拒绝卡死
       const fallback = deviation > CLEAN_WORD_DEVIATION
-      const paragraphs = fallback
-        ? slice.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0)
-        : cleanedParagraphs
+      const paragraphs = fallback ? sourceParagraphs : cleanedParagraphs
       const content = paragraphs.join("\n\n")
       const longestParagraph = Math.max(...paragraphs.map((paragraph) => countWords(paragraph)))
       if (!fallback && longestParagraph > MAX_PARAGRAPH_WORDS)
@@ -649,24 +700,8 @@ export const importSplitTools = {
       const fallbackWarning = fallback
         ? "⚠ 清洗文本偏差 " + (deviation * 100).toFixed(1) + "% 超限（原章约 " + rawWordCount + " 字，转写后约 " + cleanedWordCount + " 字，疑似模型转写长文被截断）：已按存档原文落章保底，本章清洗未完成——请记入进度笔记，后续用整理流程补清洗。"
         : null
-      const startIdx = context.units.findIndex((unit) => unit.start === cursor)
-      const startUnit = startIdx >= 0 ? context.units[startIdx] : undefined
-      // 章题单元：起点为章题行，或起点为卷题行时紧随其后首个章题行；
-      // 全书开头元信息块并入第一章时取开头标题块中的章题
-      const bookStart = bookStartTitleBlock(context.units, cursor)
-      // 章题单元：连续标题块中最后一个非卷章题行（卷题行不作章题）
-      let chapterHeadingUnit: (typeof context.units)[number] | undefined
-      if (bookStart !== null) {
-        chapterHeadingUnit = bookStart.chapterIdx !== null ? context.units[bookStart.chapterIdx] : undefined
-      } else if (startUnit !== undefined && startUnit.heading && startIdx >= 0) {
-        let lastChapterHeading = -1
-        let scanIdx = startIdx
-        while (scanIdx < context.units.length && context.units[scanIdx].heading) {
-          if (!context.units[scanIdx].volumeHeading) lastChapterHeading = scanIdx
-          scanIdx++
-        }
-        chapterHeadingUnit = lastChapterHeading >= 0 ? context.units[lastChapterHeading] : undefined
-      }
+      const bookStart = titleBlock.bookStart
+      const chapterHeadingUnit = titleBlock.chapterHeadingUnit
       // 治理卷：章起点之前（含起点）最近的卷题行；章不得跨卷题（强边界），故起点前最近卷题即所属卷
       let governingVolumeTitle: string | null = null
       for (const unit of context.units) {
@@ -685,7 +720,7 @@ export const importSplitTools = {
         const previous = existing.reduce<{ id: string; order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
         const nextOrder = (previous?.order ?? 0) + 1
         // 数字章序取既有章题最大编号 +1：序章/番外等特殊章题不占号，全书章序连贯
-        const nextNumber = existing.reduce((max, row) => Math.max(max, titleNumber(row.title) ?? 0), 0) + 1
+        const nextNumber = existing.reduce((max, row) => Math.max(max, chapterTitleNumber(row.title) ?? 0), 0) + 1
         // 章题统一编排：存档章题取名字按全书章序重排（特殊章题原样）；拟题书由执行器编排序号与同名编号
         const composed =
           chapterHeadingUnit !== undefined
@@ -740,6 +775,54 @@ export const importSplitTools = {
           clean_fallback: fallback,
         },
       }
+    },
+  }),
+
+  repair_split_title_blocks: defineTool({
+    description:
+      "AI 拆章存量标题清理：默认只预览与当前章题、章序或所属卷明确对应的开头标题残留；confirm=true 才在单事务内归档旧版本并修复正文与字数，歧义内容跳过且原文存档不变。",
+    args: Schema.Struct({
+      novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
+      confirm: Schema.optional(Schema.Boolean.annotate({ description: "默认 false 只预览；明确确认预览结果后传 true 才修改" })),
+    }),
+    execute: async (args, ctx) => {
+      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
+      const db = getDb(ctx.directory)
+      const [novel] = db.select({ split_mode: NovelTable.split_mode }).from(NovelTable).where(eq(NovelTable.id, context.novelId)).all()
+      if (novel?.split_mode !== "ai")
+        throw toolFailure("param_error", "存量标题清理仅支持 AI 拆章书；快速拆章书不进入该修复流程。")
+      if (args.confirm !== true) {
+        const plan = withTransaction(db, (tx) => readTitleRepairPlan(tx, context.novelId))
+        return titleRepairResult(context.novelId, true, plan)
+      }
+      const plan = withTransaction(db, (tx) => {
+        const current = readTitleRepairPlan(tx, context.novelId)
+        const now = Date.now()
+        const repairs = current.repairs.map((repair) => {
+          const chapter = tx.select({ content: ChapterTable.content, word_count: ChapterTable.word_count }).from(ChapterTable).where(eq(ChapterTable.id, repair.chapter_id)).all()[0]
+          if (chapter === undefined) throw new Error("章节 " + repair.chapter_id + " 在清理事务中缺失")
+          const version = (tx.select({ version: ChapterVersionTable.version }).from(ChapterVersionTable).where(eq(ChapterVersionTable.chapter_id, repair.chapter_id)).orderBy(desc(ChapterVersionTable.version)).limit(1).all()[0]?.version ?? 0) + 1
+          tx.insert(ChapterVersionTable)
+            .values({
+              id: crypto.randomUUID(),
+              chapter_id: repair.chapter_id,
+              version,
+              content: chapter.content,
+              word_count: chapter.word_count,
+              created_at: now,
+              created_by: "split-title-repair",
+            })
+            .run()
+          tx.update(ChapterTable)
+            .set({ content: repair.content, word_count: countWords(repair.content), updated_at: now })
+            .where(eq(ChapterTable.id, repair.chapter_id))
+            .run()
+          return { ...repair, version }
+        })
+        return { repairs, skipped: current.skipped }
+      })
+      for (const repair of plan.repairs) await scanReferences(db, context.novelId, "chapter", repair.chapter_id, "content", repair.content)
+      return titleRepairResult(context.novelId, false, plan)
     },
   }),
 
