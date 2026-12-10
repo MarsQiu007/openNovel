@@ -23,6 +23,10 @@
 
 - `c082091774` `fix(plugin): 统一 AI 拆章标题正文边界`——分离新管线标题与正文，增加存量安全修复、版本快照、权限和回归测试。
 
+### 归档后收尾修复
+
+- `e835b6999a` 同步新增拆章修复工具后的 Core 工具数量断言。
+
 ## Workflow follow-up
 
 - 提交全部实现改动并记录 `OpenSpec-Change: ai-split-title-boundary` 实现提交。
