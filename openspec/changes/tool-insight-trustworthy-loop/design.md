@@ -26,7 +26,7 @@
 
 归因模型继续由 `agents["insight-organizer"].model` 与既有继承链解析。设置区展示解析结果和来源，并链接既有 agent 模型配置入口；`toolInsight` 设置仍只拥有 `enabled` 与 `directory`。
 
-发车前增加窄预检：模型解析、provider 可用性、认证可用性、专用 agent 存在性及实际工具集为空。预检只读，不发送测试提示，不产生额外计费请求。
+发车前增加窄预检：模型解析、provider 可用性、本地凭证存在性（apiKey / 集成连接 / 既有 auth.json）、专用 agent 存在性及实际工具集为空。预检只读，不发送测试提示，不产生额外计费请求。既有 `Catalog.provider.available()` 只能证明本地存在凭证配置，无法发现已过期或被网关拒绝的远端凭证；远端 401/403 只能在请求返回后归类为 `auth` 并保持 failed-closed，预检不得为探测凭证有效性而额外发请求。
 
 备选：新增 `toolInsight.model`。拒绝，因为这会与 agent 配置形成两条优先级链，并扩大全局设置协议。
 
@@ -34,13 +34,13 @@
 
 问题文档继续使用 `pending/organized/failed`。新增可选 `failure_kind`、`failure_detail`、`attempt_count` 与 `next_retry_at`：`failure_kind` 覆盖 `auth`、`model_unavailable`、`permission_not_ready`、`retryable`、`invalid_output` 与 `evidence_insufficient`。旧读取器忽略新增字段，旧文档缺字段时仍可解析。
 
-认证、模型和权限问题最终保持 failed-closed；临时故障仅在当前已确认任务内做有限退避。重启不把 failed 自动变成 pending。
+认证、模型、权限、无效输出与证据不足问题最终保持 failed-closed；仅限流（429）、超时与临时网络故障在当前已确认任务内做有限退避：单指纹单次确认最多尝试 2 次（首次 + 1 次退避重试），预览必须展示「目标指纹数 × 2」的最大模型请求数上限。重启不把 failed 自动变成 pending。
 
 ### D3：一次确认派生一个有界恢复批次
 
 扩展现有重新整理确认服务，使其接受单个指纹或明确的失败指纹集合，并生成一次性恢复批次。确认前只构造预览，不修改 pending、revision 或队列；确认后批次固定目标快照，串行执行，执行期间新失败项不自动加入本批。
 
-对话工具与 UI 共用同一确认和恢复服务。工具调用使用宿主权限确认，UI 使用显式确认对话框和 `confirm=true` 提交；两条入口最终都调用同一批次创建函数，不能只在一侧绕过确认。
+失败恢复与全量重新整理是两种不同操作：既有 `reorganize` 把全部证据放回 pending 并递增 `organize_revision`；失败恢复（`resume_failed`）仅在 document 锁内把 `organize_status` 从 `failed` 改回 `pending`、清空失败元数据，保留既有 `organized_evidence_ids`、`pending_evidence_ids` 与 `organize_revision`，绝不重跑已整理证据。若文档没有剩余 pending 证据则跳过并报告。对话工具（扩展既有 `tool_insight` action，不新增工具名）与 UI 共用同一确认和恢复服务：工具调用使用宿主权限确认，UI 使用显式确认对话框和 `confirm=true` 提交；两条入口最终都调用同一批次创建函数，不能只在一侧绕过确认。
 
 备选：重启后自动重试全部失败项。拒绝，因为认证错误会持续消耗请求，也会绕过现有每次整理确认边界。
 
@@ -69,11 +69,11 @@
 
 默认查询只返回元数据，单页上限 200 条并支持游标；`include_content=true` 才从本地会话历史读取完整输入输出，结果仅用于本地 API 响应和界面展示，不写入日志，也不进入任何模型请求。会话已删除而证据仍存在时返回部分关联。
 
-HTTP 装配放在可组合 Plugin 与 Session 读取能力的宿主层；Core、Protocol 不引入 Plugin 运行时依赖。公开契约在 Schema/Protocol 描述，Server 只保存通用接口，具体读取器由 opennovel 组合层注册。
+HTTP 契约与装配参照既有 `ProjectCopyApi` 先例放在 `packages/opennovel` 的实例 HttpApi group 中，由 opennovel 组合层直接装配 plugin 诊断读取器与 Core 会话历史只读接口；`packages/core`、`packages/protocol`、`packages/server` 不引入 Plugin 依赖也不新增插件专属接口。
 
 ### D7：UI 是既有设置区的扩展
 
-在 `settings-tool-insight` 增加状态摘要和诊断入口，不另建顶级设置页。模型编辑跳转既有 agent 配置；失败恢复复用 D3；诊断列表默认脱敏，内容查看是本地显式操作。新文案接入既有 locale 流程，不手改其生成物。
+在 `settings-tool-insight` 增加状态摘要和诊断入口，不另建顶级设置页。模型编辑跳转既有 agent 配置；失败恢复复用 D3；诊断列表默认脱敏，内容查看是本地显式操作。文案遵循根 AGENTS.md 与 `settings-tool-insight.tsx` 既有约束：使用内联简体中文，不修改 `packages/app/src/i18n/*.ts`，禁止硬编码英文文案。
 
 API 变更后从 `packages/client` 执行 `bun run generate`，生成物随实现提交，不手改 `src/generated` 或 `src/generated-effect`。
 
@@ -89,5 +89,5 @@ API 变更后从 `packages/client` 执行 `bun run generate`，生成物随实�
 
 1. 先上线兼容读取、分类和预检，再上线恢复与诊断 API，最后接入 UI。
 2. 对现有日志根计算只读基线：证据/信号哈希、问题状态数量、pending 数量；迁移不修改原始 JSONL。
-3. 配置有效归因模型后，由用户显式选择失败项恢复；现有 38 份认证失败文档不得通过脚本直接改状态。
+3. 对真实日志根先只读记录全部证据/信号文件 SHA-256 与问题状态基线并做备份；配置有效归因模型后，由用户显式选择失败项抽样恢复验证，现有 38 份认证失败文档不得通过脚本直接批量改状态，验证后核对原始 JSONL 哈希与出现次数不变。
 4. 回滚时停止新 API 与队列入口，保留新增元数据和信号；旧版本继续读取旧记录，不执行任何清理或降级重写。
