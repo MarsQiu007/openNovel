@@ -242,6 +242,9 @@ export default function ChapterReader(props: ChapterReaderProps) {
                     {language.t(STATUS_LABEL_KEY[chapterQuery.data?.status ?? ""] ?? "novel.chapter.status.none")}
                   </Tag>
                 </Show>
+                <Show when={chapterQuery.data?.splitCleaningPending}>
+                  <Tag variant="warning">待补清洗</Tag>
+                </Show>
               </div>
               <span class="shrink-0 text-xs tabular-nums text-v2-text-text-faint">
                 {language.t("novel.reader.wordCount", { count: chapterQuery.data?.wordCount ?? 0 })}
@@ -250,6 +253,14 @@ export default function ChapterReader(props: ChapterReaderProps) {
 
             {/* Reading content */}
             <div ref={readingEl} class="flex-1 min-h-0 overflow-y-auto">
+              <Show when={chapterQuery.data?.splitCleaningPending}>
+                {(pending) => (
+                  <div class="mx-6 mt-4 rounded border border-v2-state-border-warning bg-v2-state-bg-warning px-3 py-2 text-xs text-v2-state-fg-warning">
+                    本章落章时清洗字数偏差超限，已按原文存档无标题正文保底落章（原章约 {pending().rawWordCount} 字，待补清洗）。
+                    后续完成整章补清洗并通过字数偏差、标题与段落校验后将自动清除此标记。
+                  </div>
+                )}
+              </Show>
               <div class="novel-reading px-6 py-8 select-text" onContextMenu={handleContextMenu}>
                 <For each={visibleParagraphs()}>
                   {(paragraph, idx) => (

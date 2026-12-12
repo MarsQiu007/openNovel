@@ -554,6 +554,15 @@ function ChapterRow(props: {
           when={props.isDeleting}
           fallback={
             <>
+              {/* Split cleaning pending badge */}
+              <Show when={props.chapter.splitCleaningPending}>
+                <span
+                  class="shrink-0 rounded border border-v2-state-border-warning bg-v2-state-bg-warning px-1 text-[10px] text-v2-state-fg-warning group-hover:opacity-0"
+                  title="落章清洗字数偏差超限，已按存档原文保底落章，待补清洗"
+                >
+                  待补清洗
+                </span>
+              </Show>
               {/* Word count */}
               <span class="shrink-0 text-xs tabular-nums text-v2-text-text-faint group-hover:opacity-0">
                 {language.t("novel.chapter.wordCount", { count: props.chapter.wordCount })}
