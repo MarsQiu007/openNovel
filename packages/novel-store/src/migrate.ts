@@ -96,6 +96,8 @@ export function runMigrations(exec: ExecFn, query: QueryFn): void {
   migrateReviewTrail(exec, query)
   migrateMemoryColumns(exec, query)
   migrateCharacterProfile(exec, query)
+  migrateArchiveTextHash(exec, query)
+  migrateChapterSplitCleaningPending(exec, query)
 }
 
 /**
@@ -854,5 +856,39 @@ export function migrateChapterLengthRange(exec: ExecFn, query: QueryFn): void {
     }
   } catch (error) {
     console.warn("[novel-store] chapter length range migration failed:", error instanceof Error ? error.message : error)
+  }
+}
+
+/**
+ * novel_archives 补 archive_text_hash 可空列（ai-split-draft-protocol，幂等）。
+ *
+ * content_hash 为原始导入字节哈希（可能为 GBK/BOM），不能直接当落盘 UTF-8 文本哈希用；
+ * 新增列由 loadSplitContext 在存量书上懒回填，新导入书在事务内直接写入。
+ */
+export function migrateArchiveTextHash(exec: ExecFn, query: QueryFn): void {
+  try {
+    const result = query("PRAGMA table_info(novel_archives)")
+    const cols = Array.isArray(result) ? (result as Array<Record<string, unknown>>) : []
+    if (cols.length > 0 && !cols.some((c) => c.name === "archive_text_hash")) {
+      exec("ALTER TABLE novel_archives ADD COLUMN archive_text_hash text")
+    }
+  } catch {
+    // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带该列创建
+  }
+}
+
+/**
+ * chapters 补 split_cleaning_pending 可空列（ai-split-draft-protocol，幂等）。
+ * 缺省 NULL 表示无待补清洗，存量章节无需回填。
+ */
+export function migrateChapterSplitCleaningPending(exec: ExecFn, query: QueryFn): void {
+  try {
+    const result = query("PRAGMA table_info(chapters)")
+    const cols = Array.isArray(result) ? (result as Array<Record<string, unknown>>) : []
+    if (cols.length > 0 && !cols.some((c) => c.name === "split_cleaning_pending")) {
+      exec("ALTER TABLE chapters ADD COLUMN split_cleaning_pending text")
+    }
+  } catch {
+    // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带该列创建
   }
 }

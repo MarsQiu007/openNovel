@@ -65,6 +65,8 @@ export const NovelArchiveTable = sqliteTable("novel_archives", {
   id: text().primaryKey(),
   novel_id: text().notNull().unique(),
   content_hash: text().notNull(),
+  /** 落盘存档文本（UTF-8）的 SHA-256：与 content_hash（原始导入字节哈希）区分，用于检测外部改档 */
+  archive_text_hash: text(),
   encoding: text().notNull(),
   word_count: integer().notNull(),
   file_path: text().notNull(),
@@ -96,6 +98,35 @@ export const CharacterTable = sqliteTable("characters", {
     .$default(() => Date.now()),
 })
 
+/** AI 拆章组章草稿（ai-split-draft-protocol D2）：只存确定性事实与偏移，不复制正文，随书级联删除 */
+export const NovelSplitDraftTable = sqliteTable(
+  "novel_split_drafts",
+  {
+    id: text().primaryKey(),
+    novel_id: text().notNull(),
+    archive_text_hash: text().notNull(),
+    window_id: text().notNull(),
+    window_cursor: integer().notNull(),
+    end_offset: integer().notNull(),
+    raw_word_count: integer().notNull(),
+    source_hash: text().notNull(),
+    segments_json: text().notNull(),
+    /** 本章标题块单元范围与卷归属等边界事实（JSON） */
+    title_block_json: text().notNull(),
+    status: text().notNull().default("active"),
+    chapter_id: text(),
+    commit_request_hash: text(),
+    created_at: integer()
+      .notNull()
+      .$default(() => Date.now()),
+    settled_at: integer(),
+  },
+  (table) => [
+    index("novel_split_drafts_novel_status_idx").on(table.novel_id, table.status),
+    index("novel_split_drafts_window_idx").on(table.novel_id, table.window_id),
+  ],
+)
+
 export const VolumeTable = sqliteTable("volumes", {
   id: text().primaryKey(),
   novel_id: text().notNull(),
@@ -118,6 +149,8 @@ export const ChapterTable = sqliteTable("chapters", {
   status: text().notNull().default("draft"),
   outline: text().notNull().default(""),
   content_fingerprint: text(),
+  /** AI 拆章清洗偏差超限回退后的待补清洗状态（JSON：reason/raw_word_count/fallback_hash/created_at） */
+  split_cleaning_pending: text(),
   order: integer().notNull(),
   created_at: integer()
     .notNull()
@@ -1026,7 +1059,11 @@ WHERE NOT EXISTS (
   SELECT 1 FROM memory_fact_fts t WHERE t.fact_id = f.id
 );
 CREATE TABLE IF NOT EXISTS memory_injection_snapshot (novel_id text NOT NULL, chapter_id text NOT NULL, payload text DEFAULT '{}' NOT NULL, budget_used integer DEFAULT 0 NOT NULL, built_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS novel_archives (id text PRIMARY KEY, novel_id text NOT NULL UNIQUE, content_hash text NOT NULL, encoding text NOT NULL, word_count integer NOT NULL, file_path text NOT NULL, split_cursor integer DEFAULT 0 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);`
+CREATE TABLE IF NOT EXISTS novel_archives (id text PRIMARY KEY, novel_id text NOT NULL UNIQUE, content_hash text NOT NULL, archive_text_hash text, encoding text NOT NULL, word_count integer NOT NULL, file_path text NOT NULL, split_cursor integer DEFAULT 0 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);`
+CREATE_TABLES_SQL += `
+CREATE TABLE IF NOT EXISTS novel_split_drafts (id text PRIMARY KEY, novel_id text NOT NULL, archive_text_hash text NOT NULL, window_id text NOT NULL, window_cursor integer NOT NULL, end_offset integer NOT NULL, raw_word_count integer NOT NULL, source_hash text NOT NULL, segments_json text NOT NULL, title_block_json text NOT NULL, status text DEFAULT 'active' NOT NULL, chapter_id text, commit_request_hash text, created_at integer NOT NULL, settled_at integer, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS novel_split_drafts_novel_status_idx ON novel_split_drafts(novel_id, status);
+CREATE INDEX IF NOT EXISTS novel_split_drafts_window_idx ON novel_split_drafts(novel_id, window_id);`
 
 // ─── DB 连接缓存 ───
 
@@ -1626,6 +1663,7 @@ export function createChapterTx(
   order?: number,
   volumeId?: string | null,
   content?: string,
+  splitCleaningPending?: string | null,
 ): string {
   const id = crypto.randomUUID()
   const now = Date.now()
@@ -1649,6 +1687,7 @@ export function createChapterTx(
       status: "draft",
       content: content ?? "",
       word_count: content === undefined ? 0 : countWords(content),
+      split_cleaning_pending: splitCleaningPending ?? null,
       created_at: now,
       updated_at: now,
     })
