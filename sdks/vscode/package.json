@@ -2,7 +2,7 @@
   "name": "opennovel",
   "displayName": "opennovel",
   "description": "opennovel for VS Code",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "publisher": "sst-dev",
   "repository": {
     "type": "git",
