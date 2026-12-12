@@ -46,8 +46,9 @@
 ### 归档后收尾修复
 
 - `c7d741c8b4` `chore(sdk): 补齐工具洞察接口的 openapi.json`——实施期只运行了 `packages/sdk/js/script/build.ts`，漏跑仓库根 `script/generate.ts`，导致 `packages/sdk/openapi.json` 未同步新增 toolInsight 路由（CI generate 漂移）；补齐再生成产物。
+- `b2ac446222` `fix(opennovel): 实时读取工具洞察全局配置目录`——`toolInsightHandlers` 原在 layer 构建时缓存 `Global.Service.config` 快照，同分片其他用例先初始化 `Global.Service` 后，`beforeAll` 修改 `Global.Path.config` 不生效导致读写路径错位；改为请求处理时实时读取 `Global.Path.config`（对齐 `handlers/global.ts`），本地 4/4 分片全量通过。
 
 ## Workflow follow-up
 
-- 收集并记录带 `OpenSpec-Change: tool-insight-trustworthy-loop` 的实现提交（2 个实现提交，另有 1 个归档后收尾修复提交 `c7d741c8b4`）。
+- 收集并记录带 `OpenSpec-Change: tool-insight-trustworthy-loop` 的实现提交（2 个实现提交，另有 2 个归档后收尾修复提交 `c7d741c8b4`、`b2ac446222`）。
 - 同步主 specs、归档 change、合并并推送 main，确认远端工作流全部通过后清理功能分支。
