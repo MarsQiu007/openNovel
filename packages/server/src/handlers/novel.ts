@@ -1,5 +1,5 @@
 import { Location } from "@opennovel-ai/core/location"
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import type { ExportFormat } from "@opennovel-ai/schema/novel"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildNovelExport } from "./novel-export"
@@ -257,7 +257,32 @@ function toVolume(row: VolumeRow) {
   }
 }
 
+function parseSplitCleaningPending(raw: string | null) {
+  if (raw === null) return undefined
+  const json = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(raw)
+  const decoded = Option.flatMap(json, (value) =>
+    Schema.decodeUnknownOption(
+      Schema.Struct({
+        reason: Schema.String,
+        raw_word_count: Schema.Number,
+        cleaned_word_count: Schema.optional(Schema.Number),
+        fallback_hash: Schema.String,
+        created_at: Schema.Number,
+      }),
+    )(value),
+  )
+  if (Option.isNone(decoded)) return undefined
+  return {
+    reason: decoded.value.reason,
+    rawWordCount: decoded.value.raw_word_count,
+    ...(decoded.value.cleaned_word_count === undefined ? {} : { cleanedWordCount: decoded.value.cleaned_word_count }),
+    fallbackHash: decoded.value.fallback_hash,
+    createdAt: decoded.value.created_at,
+  }
+}
+
 function toChapter(row: ChapterRow) {
+  const splitCleaningPending = row.split_cleaning_pending === null ? undefined : parseSplitCleaningPending(row.split_cleaning_pending)
   return {
     id: row.id,
     novelId: row.novel_id,
@@ -266,6 +291,7 @@ function toChapter(row: ChapterRow) {
     order: row.order,
     status: row.status,
     wordCount: row.word_count,
+    ...(splitCleaningPending === undefined ? {} : { splitCleaningPending }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

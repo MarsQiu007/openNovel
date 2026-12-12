@@ -289,6 +289,7 @@ export function applyImport(directory: string, input: NovelImportApplyInput) {
               id: crypto.randomUUID(),
               novel_id: novelId,
               content_hash: sha256Hex(source.bytes),
+              archive_text_hash: sha256Hex(Buffer.from(source.text, "utf8")),
               encoding: source.encoding,
               word_count: countWords(source.text),
               file_path: archiveRelativePath,

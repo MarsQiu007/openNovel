@@ -146,6 +146,24 @@ describe("novel handler - happy path", () => {
     expect(approved.status).toBe("final")
   })
 
+  test("章节待补清洗摘要映射为 camelCase，损坏 JSON 容错为缺省", async () => {
+    const pending = { reason: "word_deviation", raw_word_count: 2500, cleaned_word_count: 1800, fallback_hash: "abc123", created_at: 1700000000000 }
+    getDb(tempDir).update(ChapterTable).set({ split_cleaning_pending: JSON.stringify(pending) }).where(eq(ChapterTable.id, chapterId1)).run()
+    getDb(tempDir).update(ChapterTable).set({ split_cleaning_pending: "{broken" }).where(eq(ChapterTable.id, chapterId2)).run()
+
+    const chapters = await Effect.runPromise(listChapters(novelId, tempDir))
+    expect(chapters.find((c) => c.id === chapterId1)?.splitCleaningPending).toEqual({
+      reason: "word_deviation",
+      rawWordCount: 2500,
+      cleanedWordCount: 1800,
+      fallbackHash: "abc123",
+      createdAt: 1700000000000,
+    })
+    expect(chapters.find((c) => c.id === chapterId2)?.splitCleaningPending).toBeUndefined()
+    const detail = await Effect.runPromise(getChapter(novelId, chapterId1, tempDir))
+    expect(detail.splitCleaningPending?.fallbackHash).toBe("abc123")
+  })
+
   test("reject changes status to rejected", async () => {
     const rejected = await Effect.runPromise(submitApproval(novelId, chapterId2, { action: "reject" }, tempDir))
     expect(rejected.status).toBe("rejected")
