@@ -4610,6 +4610,680 @@
         ]
       }
     },
+    "/project/tool-insight/status": {
+      "get": {
+        "tags": ["toolInsight"],
+        "operationId": "toolInsight.status",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "root": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "agentModel": {
+                          "type": "object",
+                          "properties": {
+                            "providerID": {
+                              "type": "string"
+                            },
+                            "modelID": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["providerID", "modelID"],
+                          "additionalProperties": false
+                        },
+                        "defaultModel": {
+                          "type": "object",
+                          "properties": {
+                            "providerID": {
+                              "type": "string"
+                            },
+                            "modelID": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["providerID", "modelID"],
+                          "additionalProperties": false
+                        },
+                        "effectiveSource": {
+                          "type": "string",
+                          "enum": ["agent", "default", "unresolved"]
+                        }
+                      },
+                      "required": ["effectiveSource"],
+                      "additionalProperties": false
+                    },
+                    "counts": {
+                      "type": "object",
+                      "properties": {
+                        "pending": {
+                          "type": "integer"
+                        },
+                        "organized": {
+                          "type": "integer"
+                        },
+                        "failed": {
+                          "type": "integer"
+                        },
+                        "pendingEvidence": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["pending", "organized", "failed", "pendingEvidence"],
+                      "additionalProperties": false
+                    },
+                    "recentFailure": {
+                      "type": "object",
+                      "properties": {
+                        "fingerprint": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "failureKind": {
+                          "type": "string"
+                        },
+                        "organizeError": {
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["fingerprint", "title", "updatedAt"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["enabled", "counts"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "只读返回当前项目归因模型来源、待整理/失败数量与最近失败原因。",
+        "summary": "工具改进日志状态摘要",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpenNovelClient } from \"@opennovel-ai/sdk\"\n\nconst client = createOpenNovelClient()\nawait client.toolInsight.status({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/project/tool-insight/diagnostics": {
+      "get": {
+        "tags": ["toolInsight"],
+        "operationId": "toolInsight.diagnostics",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "novelID",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "sessionID",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "callID",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "evidenceID",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "fingerprint",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "includeContent",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true"]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "ts": {
+                            "type": "number"
+                          },
+                          "sessionID": {
+                            "type": "string"
+                          },
+                          "turnID": {
+                            "type": "string"
+                          },
+                          "callID": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": "string"
+                          },
+                          "novelID": {
+                            "type": "string"
+                          },
+                          "settlement": {
+                            "type": "string",
+                            "enum": ["pending", "running", "completed", "error", "unknown"]
+                          },
+                          "disposition": {
+                            "type": "string"
+                          },
+                          "errorCategory": {
+                            "type": "string"
+                          },
+                          "errorSignature": {
+                            "type": "string"
+                          },
+                          "occurrenceID": {
+                            "type": "string"
+                          },
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "issue": {
+                            "type": "object",
+                            "properties": {
+                              "fingerprint": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "organizeStatus": {
+                                "type": "string"
+                              },
+                              "classification": {
+                                "type": "string"
+                              },
+                              "failureKind": {
+                                "type": "string"
+                              },
+                              "organizeError": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["fingerprint", "title", "organizeStatus", "classification"],
+                            "additionalProperties": false
+                          },
+                          "feedback": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "signalID": {
+                                  "type": "string"
+                                },
+                                "targetScope": {
+                                  "type": "string"
+                                },
+                                "feedbackCategory": {
+                                  "type": "string"
+                                },
+                                "clarificationRequired": {
+                                  "type": "boolean"
+                                },
+                                "upgraded": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "signalID",
+                                "targetScope",
+                                "feedbackCategory",
+                                "clarificationRequired",
+                                "upgraded"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "sessionMissing": {
+                            "type": "boolean"
+                          },
+                          "content": {
+                            "type": "object",
+                            "properties": {
+                              "input": {},
+                              "output": {},
+                              "error": {}
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": ["id", "ts", "tool", "settlement"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["entries", "total"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "按项目、书籍、会话、工具、调用与时间关联会话历史、证据、反馈与问题文档；默认不返回完整参数与正文。",
+        "summary": "工具改进日志只读诊断",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpenNovelClient } from \"@opennovel-ai/sdk\"\n\nconst client = createOpenNovelClient()\nawait client.toolInsight.diagnostics({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/project/tool-insight/recovery/preview": {
+      "post": {
+        "tags": ["toolInsight"],
+        "operationId": "toolInsight.recoveryPreview",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": "string"
+                          },
+                          "failureKind": {
+                            "type": "string"
+                          },
+                          "organizeError": {
+                            "type": "string"
+                          },
+                          "pendingCount": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": ["fingerprint", "title", "tool", "failureKind", "organizeError", "pendingCount"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "totalFingerprints": {
+                      "type": "integer"
+                    },
+                    "maxModelRequests": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["targets", "totalFingerprints", "maxModelRequests"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "只读构造失败恢复目标快照与最大模型请求数，不修改任何状态。",
+        "summary": "预览失败归因恢复批次",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fingerprints": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpenNovelClient } from \"@opennovel-ai/sdk\"\n\nconst client = createOpenNovelClient()\nawait client.toolInsight.recoveryPreview({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/project/tool-insight/recovery/confirm": {
+      "post": {
+        "tags": ["toolInsight"],
+        "operationId": "toolInsight.recoveryConfirm",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "confirmed": {
+                      "type": "boolean"
+                    },
+                    "preview": {
+                      "type": "object",
+                      "properties": {
+                        "targets": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "fingerprint": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "tool": {
+                                "type": "string"
+                              },
+                              "failureKind": {
+                                "type": "string"
+                              },
+                              "organizeError": {
+                                "type": "string"
+                              },
+                              "pendingCount": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "fingerprint",
+                              "title",
+                              "tool",
+                              "failureKind",
+                              "organizeError",
+                              "pendingCount"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "totalFingerprints": {
+                          "type": "integer"
+                        },
+                        "maxModelRequests": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["targets", "totalFingerprints", "maxModelRequests"],
+                      "additionalProperties": false
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": ["organized", "failed", "skipped"]
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["fingerprint", "status"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["confirmed", "preview", "items"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "confirm=true 时按当次确认串行恢复固定快照；否则零写入返回预览。",
+        "summary": "确认并执行失败归因恢复",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fingerprints": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "confirm": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["confirm"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpenNovelClient } from \"@opennovel-ai/sdk\"\n\nconst client = createOpenNovelClient()\nawait client.toolInsight.recoveryConfirm({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/experimental/workspace/adapter": {
       "get": {
         "tags": ["workspace"],
@@ -50882,6 +51556,10 @@
     {
       "name": "provider",
       "description": "Experimental HttpApi provider routes."
+    },
+    {
+      "name": "toolInsight",
+      "description": "工具改进日志状态、诊断与失败恢复路由。"
     },
     {
       "name": "workspace",
