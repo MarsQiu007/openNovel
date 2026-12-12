@@ -703,16 +703,16 @@ export const importSplitTools = {
 
       const decision = resolveChapterBoundary(context, range)
       const windowLen = range.endIdx - range.startIdx + 1
-      if (decision.mode === "forced" && decision.forcedEndSentence === null)
+      const forcedEndSentence = decision.mode === "forced" ? decision.forcedEndSentence : null
+      if (decision.mode === "forced" && forcedEndSentence === null)
         throw toolFailure("gate_blocked", "强制边界缺少章末句号，请重新执行 import_split_window。", { code: "boundary_invariant" })
       const endSentence =
-        decision.mode === "forced"
-          ? decision.forcedEndSentence
-          : args.end_sentence === undefined
-            ? (() => {
-                throw toolFailure("param_error", "当前窗口为 selectable 模式（无唯一强制章末），必须传入 cutter 选择的 end_sentence（1-" + windowLen + "）。")
-              })()
-            : requireInt(args.end_sentence, "end_sentence", 1, windowLen)
+        forcedEndSentence ??
+        (args.end_sentence === undefined
+          ? (() => {
+              throw toolFailure("param_error", "当前窗口为 selectable 模式（无唯一强制章末），必须传入 cutter 选择的 end_sentence（1-" + windowLen + "）。")
+            })()
+          : requireInt(args.end_sentence, "end_sentence", 1, windowLen))
       let previousSegment = 0
       for (const segment of args.segments ?? []) {
         const value = requireInt(segment, "segments 项", 2, endSentence)
