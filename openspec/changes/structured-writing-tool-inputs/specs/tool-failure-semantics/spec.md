@@ -8,7 +8,7 @@
 
 #### Scenario: 合法整数字符串按原数值语义执行
 
-- **WHEN** 已登记的 limit、max_chars 或 chapter_order 参数收到范围内十进制整数字符串
+- **WHEN** 已登记的 limit 或 chapter_order 参数收到范围内十进制整数字符串
 - **THEN** 工具得到与对应整数数值相同的结果，不改变既有上限和业务规则
 
 #### Scenario: 非法形状继续拒绝

@@ -45,19 +45,19 @@
 
 新增 `save_chapter_techniques`，参数为 `chapter_id` 与技法数组；cleaner 的章节技法 evidence 只输出 `excerpt` 与 `annotation`。工具根据章节找到所属书籍和章节坐标，构造完整 `TechniqueEvidence`。
 
-AI 拆章书可利用已消费草稿关联核验存档原文；其他书籍只核验当前章节正文。文本比较仅统一换行，不做模糊匹配。回退后既不在当前正文也不在允许存档原文中的摘录按 `source_mismatch` 拒绝。
+技法表（`TechniqueTable`）是项目级 `.novel/novel.db` 表（无 `novel_id` 列，本 change 不改表结构）；「跨书不匹配」指会话已绑定书籍与 `chapter_id` 所属 `novel_id` 不一致时拒绝，书名（`NovelTable.title`）与章节位置（`第 N 章 章题`）始终取自该章节所属书籍与章节坐标。AI 拆章书通过 `ai-split-draft-protocol` 的 `novel_split_drafts`（按 `chapter_id` 查已消费草稿，取 `[window_cursor, end_offset)` 并排除标题块）核验存档原文；其他书籍只核验当前章节正文。文本比较仅统一换行，不做模糊匹配。回退后既不在当前正文也不在允许存档原文中的摘录按 `source_mismatch` 拒绝。
 
 通用 `save_technique` 保留原参数与对话学习用途，既有缺 sourceTitle 的规范化、质量过滤和存量迁移不变。director 在章节流程只使用新入口，其他流程不被迫伪造 chapter_id。
 
 ### D4：批量内容拒绝与存储结算分开
 
-批量入口先逐项做来源、结构和质量预检，得到可写项与 rejected 项。可写项在一个数据库事务中复用 `saveTechnique` 的创建/合并核心，任何意外存储错误都回滚本批可写项并以工具失败返回；内容 rejected 不参与该事务，也不阻断合法项。
+既有 `saveTechnique` 是 async 函数且内部经 `getDb(directory)` 读写，不能直接塞进同步 `withTransaction`。先把「过滤 → 规范化 → 同名查找 → 合并/写入」抽取为接收 `tx` 的同步事务内核心 `saveTechniqueTx`，原 `saveTechnique` 保持 async 签名委托该核心。批量入口先逐项做来源、结构和质量预检，得到可写项与 rejected 项；可写项在单个 `withTransaction` 中逐项调用 `saveTechniqueTx`，任何意外存储错误都回滚本批可写项并以工具失败返回；内容 rejected 不参与该事务，也不阻断合法项。`recordMetrics` 埋点在事务提交后按实际结算结果记录。
 
 返回每项输入索引、名称、created/merged/rejected 与原因。director 只能针对 rejected 项修改后重提，不得自动重提 created/merged 项。批量入口加入 director 权限表、工具目录测试和工具数量断言，cleaner 仍无写权限。
 
 ### D5：整数归一是字段级输入 Schema，不是全局预处理
 
-建立共享的 `IntegerInput` 解码原语，仅替换明确登记字段：搜索类 limit、source_import 的 max_chars/chapter_order 及测试中确认同语义的整数字段。解码只接受十进制整数形态，再调用原有范围检查；数组、对象、小数、科学计数法、NaN、Infinity 与混合文本不进入执行器。
+建立共享的 Effect Schema 解码原语 `IntegerInput`。工具参数在 `execute` 之前已由 Schema 解码（`tool-runtime.ts`），因此必须在 Schema 层完成归一，不能只在 execute 内强转。仅替换代码中真实存在且经测试确认的整数字段：`search_techniques.limit`（及同语义只读查询 limit）与 `arcs` 的 `chapter_order`（仓库中不存在 `source_import.max_chars`，不得写入虚构字段）。解码只接受十进制整数形态，再调用原有范围检查；数组、对象、小数、科学计数法、NaN、Infinity 与混合文本在解码期拒绝，不进入执行器。
 
 每个接入字段必须有数值与字符串等价测试，以及非法形状和越界反例。不得把它用于 `novel_id`、章节 ID、`draft_id` 或 AI 拆章旧游标。
 

@@ -12,7 +12,7 @@
 - 新增章节技法批量入库入口，以真实 `chapter_id` 确定性填充书名与章节来源，cleaner 只输出技法和原文证据；通用 `save_technique` 继续服务非章节来源的对话学习。
 - 章节技法批量入口逐项返回 created/merged/rejected，合法质量过滤与同名合并保持不变；单项内容拒绝不导致其他成功项被自动整体重试，异常存储失败仍明确返回失败。
 - 更新 architect、cleaner、director、导入整理与相关 UI 提示，使输出 Schema、工具 Schema 和调用说明一致，禁止继续生成空来源字段或字符串化计划。
-- 对白名单中的简单整数参数支持无损数字字符串归一，覆盖 limit、max_chars、chapter_order 等已观察场景；数组、对象、小数、非数字文本和越界值继续拒绝。
+- 对白名单中的简单整数参数支持无损数字字符串归一，覆盖 limit、chapter_order 等已观察场景；数组、对象、小数、非数字文本和越界值继续拒绝。
 
 ## Non-Goals
 

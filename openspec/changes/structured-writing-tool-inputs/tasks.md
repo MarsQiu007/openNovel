@@ -13,13 +13,13 @@
 
 ## 3. 建立章节技法批量入口
 
-- [ ] 3.1 实现 `save_chapter_techniques` 的章节归属、书名/位置填充和正文/允许存档摘录核验，覆盖不存在、跨书、回退不匹配与换行归一测试；验证完整证据契约。
-- [ ] 3.2 实现质量预检、逐项 created/merged/rejected 结果和可写项单事务结算，复用既有 saveTechnique 核心；验证单项拒绝不拖回合法项、存储异常回滚且不伪装部分成功。
-- [ ] 3.3 更新 cleaner 输出、director 调用、权限表和工具数量测试，使章节流程只使用新入口且 cleaner 仍无写权限；验证通用 save_technique 对话学习和既有规范化不回归。
+- [ ] 3.1 实现 `save_chapter_techniques` 的会话绑定书与章节所属书一致性校验、书名/章节位置自动填充，以及当前正文/已消费草稿存档切片摘录核验，覆盖不存在、跨书、回退不匹配与换行归一测试；验证完整证据契约且不修改 `TechniqueTable` 结构。
+- [ ] 3.2 抽取同步事务内核心 `saveTechniqueTx`（原 async `saveTechnique` 委托复用），实现质量预检、逐项 created/merged/rejected 结果和可写项单事务结算，事务提交后再记录埋点；验证单项拒绝不拖回合法项、存储异常回滚且不伪装部分成功。
+- [ ] 3.3 更新 cleaner 输出、director 调用与权限表，将 `packages/core/test/plugin/novel-writer.test.ts` 工具计数断言从 106 更新为 107，使章节流程只使用新入口且 cleaner 仍无写权限；验证通用 save_technique 对话学习和既有规范化不回归。
 
 ## 4. 收敛数值参数与所有生成方
 
-- [ ] 4.1 实现字段级 IntegerInput 白名单并接入已确认整数字段，逐字段验证数值/字符串等价、非法形状、越界和未登记字段不转换。
+- [ ] 4.1 实现 Effect Schema 解码期生效的字段级 `IntegerInput` 白名单，仅接入真实存在的 `search_techniques.limit`（及同语义只读 limit）与 `arcs.chapter_order`，逐字段验证数值/字符串等价、小数/科学计数法/数组拒绝、越界和未登记字段不转换。
 - [ ] 4.2 更新 architect、cleaner-contract、director、工具描述、app 编排提示和测试辅助函数，执行全仓旧参数 grep；验证所有本流程生成方不再输出字符串 JSON 或空来源字段。
 
 ## 5. 验收与回归
