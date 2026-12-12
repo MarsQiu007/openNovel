@@ -5505,6 +5505,14 @@ export type NovelVolume = {
   createdAt: number
 }
 
+export type NovelSplitCleaningPending = {
+  reason: string
+  rawWordCount: number
+  cleanedWordCount?: number
+  fallbackHash: string
+  createdAt: number
+}
+
 export type NovelChapter = {
   id: string
   novelId: string
@@ -5513,6 +5521,7 @@ export type NovelChapter = {
   order: number
   status: string
   wordCount: number
+  splitCleaningPending?: NovelSplitCleaningPending
   createdAt: number
   updatedAt: number
 }
@@ -5525,6 +5534,7 @@ export type NovelChapterDetail = {
   order: number
   status: string
   wordCount: number
+  splitCleaningPending?: NovelSplitCleaningPending
   createdAt: number
   updatedAt: number
   content: string

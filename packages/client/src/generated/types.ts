@@ -3699,6 +3699,13 @@ export type ServerNovelChaptersOutput = ReadonlyArray<{
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }>
@@ -3719,6 +3726,13 @@ export type ServerNovelChapterOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
   readonly content: string
@@ -3786,6 +3800,13 @@ export type ServerNovelRollbackOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -3807,6 +3828,13 @@ export type ServerNovelUpdateContentOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -3829,6 +3857,13 @@ export type ServerNovelApprovalOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -4042,6 +4077,13 @@ export type ServerNovelRestoreVersionOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -4064,6 +4106,13 @@ export type ServerNovelMoveChapterOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -4086,6 +4135,13 @@ export type ServerNovelUpdateChapterOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -4504,6 +4560,13 @@ export type ServerNovelCreateChapterOutput = {
   readonly order: number
   readonly status: string
   readonly wordCount: number
+  readonly splitCleaningPending?: {
+    readonly reason: string
+    readonly rawWordCount: number
+    readonly cleanedWordCount?: number
+    readonly fallbackHash: string
+    readonly createdAt: number
+  }
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -4995,6 +5058,13 @@ export type ServerNovelStructureOutput = {
     readonly order: number
     readonly status: string
     readonly wordCount: number
+    readonly splitCleaningPending?: {
+      readonly reason: string
+      readonly rawWordCount: number
+      readonly cleanedWordCount?: number
+      readonly fallbackHash: string
+      readonly createdAt: number
+    }
     readonly createdAt: number
     readonly updatedAt: number
   }>

@@ -43844,6 +43844,30 @@
         "required": ["id", "novelId", "title", "summary", "order", "createdAt"],
         "additionalProperties": false
       },
+      "NovelSplitCleaningPending": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "rawWordCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cleanedWordCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fallbackHash": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer"
+          }
+        },
+        "required": ["reason", "rawWordCount", "fallbackHash", "createdAt"],
+        "additionalProperties": false
+      },
       "NovelChapter": {
         "type": "object",
         "properties": {
@@ -43869,6 +43893,9 @@
           "wordCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "splitCleaningPending": {
+            "$ref": "#/components/schemas/NovelSplitCleaningPending"
           },
           "createdAt": {
             "type": "integer"
@@ -43905,6 +43932,9 @@
           "wordCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "splitCleaningPending": {
+            "$ref": "#/components/schemas/NovelSplitCleaningPending"
           },
           "createdAt": {
             "type": "integer"
