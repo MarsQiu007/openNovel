@@ -41,7 +41,7 @@ AI 拆章仍让模型在窗口、cutter、extract 与 commit 之间手工传递�
 ## Impact
 
 - `packages/plugin`: AI 拆章窗口、extract/commit、director/cutter/cleaner 契约、待补清洗查询与测试。
-- `packages/novel-store`: 新增草稿持久表与章节待补清洗字段/迁移；既有存档、章节、版本和书籍数据兼容保留。
+- `packages/novel-store`、`packages/server`: 新增草稿持久表、存档文本哈希列（`archive_text_hash`，兼容原始字节 `content_hash`）与章节待补清洗字段/迁移；既有存档、章节、版本和书籍数据兼容保留。
 - `packages/core`、`packages/schema`: WorkRun 同状态重试、迁移错误上下文和相关输出契约。
 - `packages/app`: 既有章节/导入进度界面展示待补清洗状态，沿用内联简体中文约束，不修改 i18n locale 文件。
 - `packages/opennovel`、`packages/server`、`packages/protocol`、`packages/client`: 仅在公开章节或进度契约新增待补清洗字段时同步更新并重新生成 SDK。
