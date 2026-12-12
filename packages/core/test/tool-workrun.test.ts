@@ -113,7 +113,7 @@ describe("WorkRunTool", () => {
 
       expect(
         yield* executeTool(registry, call({ action: "create", goal: "x", items: ["y"] })),
-      ).toEqual({ type: "error", value: "会话已有活动工作队列，须先完结后再创建" })
+      ).toMatchObject({ type: "error", value: "会话已有活动工作队列，须先完结后再创建（允许动作：claim, pause, finish）", metadata: { code: "run_exists" } })
     }),
   )
 
@@ -125,28 +125,50 @@ describe("WorkRunTool", () => {
 
       const claimed = yield* settleTool(registry, call({ action: "claim" }))
       expect(itemStatuses(runOf(claimed))).toEqual(["in_progress", "pending"])
+      expect(claimed.output?.structured).toMatchObject({ claim_outcome: "claimed" })
+      expect(claimed.result).toEqual({
+        type: "text",
+        value: JSON.stringify({ claim_outcome: "claimed", run: runOf(claimed) }, null, 2),
+      })
+
+      // 重复领取返回同一进行中单元与 existing，模型输出可见且不越过领取
+      const reclaim = yield* settleTool(registry, call({ action: "claim" }, "call-reclaim"))
+      expect(reclaim.output?.structured).toMatchObject({ claim_outcome: "existing" })
+      expect(itemStatuses(runOf(reclaim))).toEqual(["in_progress", "pending"])
 
       expect(yield* executeTool(registry, call({ action: "complete_item" }))).toEqual({
         type: "error",
         value: "complete_item 需要 seq",
+        metadata: { code: "missing_param" },
+      })
+
+      // 未领取的 seq=1 直接完成：错误结果携带结构化 metadata
+      const premature = yield* executeTool(registry, call({ action: "complete_item", seq: 1 }, "call-premature"))
+      expect(premature).toMatchObject({
+        type: "error",
+        metadata: {
+          code: "invalid_state",
+          current_state: "pending",
+          allowed_actions: ["claim"],
+          active_item: { seq: 0, title: "a", status: "in_progress" },
+        },
       })
 
       const done = yield* settleTool(registry, call({ action: "complete_item", seq: 0 }))
       expect(itemStatuses(runOf(done))).toEqual(["done", "pending"])
 
-      const again = yield* executeTool(registry, call({ action: "complete_item", seq: 0 }, "call-again"))
-      expect(again).toEqual({
-        type: "error",
-        value: "单元状态为 done，不能转为 done",
-      })
+      // 重复完成幂等成功，不再报错
+      const again = yield* settleTool(registry, call({ action: "complete_item", seq: 0 }, "call-again"))
+      expect(itemStatuses(runOf(again))).toEqual(["done", "pending"])
 
       const second = yield* settleTool(registry, call({ action: "claim" }, "call-claim-2"))
       expect(itemStatuses(runOf(second))).toEqual(["done", "in_progress"])
       yield* settleTool(registry, call({ action: "complete_item", seq: 1 }, "call-complete-2"))
 
-      expect(yield* executeTool(registry, call({ action: "claim" }, "call-claim-3"))).toEqual({
+      expect(yield* executeTool(registry, call({ action: "claim" }, "call-claim-3"))).toMatchObject({
         type: "error",
-        value: "队列没有待处理单元",
+        value: "队列没有待处理单元（允许动作：finish, pause）",
+        metadata: { code: "no_pending_item" },
       })
     }),
   )
@@ -161,6 +183,7 @@ describe("WorkRunTool", () => {
       expect(yield* executeTool(registry, call({ action: "block_item", seq: 0 }))).toEqual({
         type: "error",
         value: "block_item 需要 reason",
+        metadata: { code: "missing_param" },
       })
 
       const blocked = yield* settleTool(registry, call({ action: "block_item", seq: 0, reason: "前置缺失" }))
@@ -186,7 +209,7 @@ describe("WorkRunTool", () => {
       expect(runOf(tripped).status).toBe("paused")
       expect(runOf(tripped).progressNote).toContain("连续 5 个单元受阻")
 
-      expect(yield* executeTool(registry, call({ action: "claim" }))).toEqual({
+      expect(yield* executeTool(registry, call({ action: "claim" }))).toMatchObject({
         type: "error",
         value: "工作队列已暂停（连续受阻熔断或人工挂起）：请排查受阻原因、恢复队列后再操作",
       })
@@ -203,7 +226,7 @@ describe("WorkRunTool", () => {
       const paused = yield* settleTool(registry, call({ action: "pause" }))
       expect(runOf(paused).status).toBe("paused")
 
-      expect(yield* executeTool(registry, call({ action: "claim" }))).toEqual({
+      expect(yield* executeTool(registry, call({ action: "claim" }))).toMatchObject({
         type: "error",
         value: "工作队列已暂停（连续受阻熔断或人工挂起）：请排查受阻原因、恢复队列后再操作",
       })
@@ -224,9 +247,10 @@ describe("WorkRunTool", () => {
       const overwritten = yield* settleTool(registry, call({ action: "progress", note: "覆盖后的最新笔记" }))
       expect(runOf(overwritten).progressNote).toBe("覆盖后的最新笔记")
 
-      expect(yield* executeTool(registry, call({ action: "finish" }))).toEqual({
+      expect(yield* executeTool(registry, call({ action: "finish" }))).toMatchObject({
         type: "error",
-        value: "还有 1 个未终结单元，不能终结队列",
+        value: "还有 1 个未终结单元，不能终结队列（当前进行中单元：0. a；允许动作：claim, complete_item, skip_item, block_item）",
+        metadata: { code: "unfinished_items" },
       })
 
       yield* settleTool(registry, call({ action: "skip_item", seq: 0 }))

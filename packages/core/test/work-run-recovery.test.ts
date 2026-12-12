@@ -123,7 +123,7 @@ const admittedRows = Effect.gen(function* () {
 const seedInterruptedRun = Effect.gen(function* () {
   const workrun = yield* SessionWorkRun.Service
   const run = yield* workrun.create({ sessionID, goal: "逐章审查", items: ["第 1 章", "第 2 章"] })
-  const claimed = yield* workrun.claimNext(run.id)
+  const { run: claimed } = yield* workrun.claimNext(run.id)
   yield* workrun.recordProgress(run.id, "第 1 章审查中")
   yield* workrun.guardDecide(sessionID, { continuationLimit: 100, noProgressLimit: 3 })
   return { run, claimed }

@@ -35,11 +35,15 @@ export const Input = Schema.Struct({
   note: optional(Schema.String).annotate({ description: "progress: latest progress note" }),
 })
 
-export const Output = Schema.Struct({ run: Run })
+export const Output = Schema.Struct({
+  run: Run,
+  claim_outcome: optional(Schema.Literals(["claimed", "existing"])),
+})
 export type Output = typeof Output.Type
 
 // Tool.make 对嵌套 schema 的回调推断丢失 sessionID brand，这里只做序列化，参数放宽
-export const toModelOutput = (output: { readonly run: unknown }) => JSON.stringify(output.run, null, 2)
+export const toModelOutput = (output: { readonly run: unknown; readonly claim_outcome?: "claimed" | "existing" }) =>
+  JSON.stringify(output.claim_outcome === undefined ? output.run : { claim_outcome: output.claim_outcome, run: output.run }, null, 2)
 
 const activeRun = (
   workrun: SessionWorkRun.Interface,
@@ -60,34 +64,71 @@ const dispatch = (
   workrun: SessionWorkRun.Interface,
   input: typeof Input.Type,
   sessionID: SessionSchema.ID,
-): Effect.Effect<Run, SessionWorkRun.InvalidTransition | SessionWorkRun.NoActiveRun> =>
+): Effect.Effect<
+  { readonly run: Run; readonly claim_outcome?: "claimed" | "existing" },
+  SessionWorkRun.InvalidTransition | SessionWorkRun.NoActiveRun
+> =>
   Effect.gen(function* () {
-  if (input.action === "create") {
-    if (input.goal === undefined || input.items === undefined || input.items.length === 0)
-      return yield* new SessionWorkRun.InvalidTransition({ reason: "create 需要 goal 与至少一个单元标题" })
-    return yield* workrun.create({ sessionID, goal: input.goal, items: input.items })
-  }
-  const run = yield* activeRun(workrun, sessionID)
-  // 编排方自行挂起：疑似死锁需用户决策时的正规出口，避免用 skip 真实单元来"逃出"卡死状态
-  if (input.action === "pause") return yield* workrun.pause(sessionID)
-  if (input.action === "claim") return yield* workrun.claimNext(run.id)
-  if (input.action === "progress") {
-    if (input.note === undefined) return yield* new SessionWorkRun.InvalidTransition({ reason: "progress 需要 note" })
-    yield* workrun.recordProgress(run.id, input.note)
-    return yield* activeRun(workrun, sessionID)
-  }
-  if (input.action === "finish") return yield* workrun.complete(run.id)
-  if (input.seq === undefined)
-    return yield* new SessionWorkRun.InvalidTransition({ reason: `${input.action} 需要 seq` })
-  if (input.action === "complete_item") return yield* workrun.completeItem(run.id, input.seq)
-  if (input.action === "skip_item") return yield* workrun.skipItem(run.id, input.seq)
-  if (input.action === "block_item") {
-    if (input.reason === undefined)
-      return yield* new SessionWorkRun.InvalidTransition({ reason: "block_item 需要 reason" })
-    return yield* workrun.blockItem(run.id, input.seq, input.reason)
-  }
-  return yield* workrun.resetItem(run.id, input.seq)
-})
+    if (input.action === "create") {
+      if (input.goal === undefined || input.items === undefined || input.items.length === 0)
+        return yield* new SessionWorkRun.InvalidTransition({
+          reason: "create 需要 goal 与至少一个单元标题",
+          code: "missing_param",
+        })
+      const run = yield* workrun.create({ sessionID, goal: input.goal, items: input.items })
+      return { run }
+    }
+    const run = yield* activeRun(workrun, sessionID)
+    // 编排方自行挂起：疑似死锁需用户决策时的正规出口，避免用 skip 真实单元来"逃出"卡死状态
+    if (input.action === "pause") {
+      const paused = yield* workrun.pause(sessionID)
+      return { run: paused }
+    }
+    if (input.action === "claim") return yield* workrun.claimNext(run.id)
+    if (input.action === "progress") {
+      if (input.note === undefined)
+        return yield* new SessionWorkRun.InvalidTransition({ reason: "progress 需要 note", code: "missing_param" })
+      yield* workrun.recordProgress(run.id, input.note)
+      const current = yield* activeRun(workrun, sessionID)
+      return { run: current }
+    }
+    if (input.action === "finish") {
+      const finished = yield* workrun.complete(run.id)
+      return { run: finished }
+    }
+    if (input.seq === undefined)
+      return yield* new SessionWorkRun.InvalidTransition({
+        reason: `${input.action} 需要 seq`,
+        code: "missing_param",
+      })
+    if (input.action === "complete_item") {
+      const completed = yield* workrun.completeItem(run.id, input.seq)
+      return { run: completed }
+    }
+    if (input.action === "skip_item") {
+      const skipped = yield* workrun.skipItem(run.id, input.seq, input.reason)
+      return { run: skipped }
+    }
+    if (input.action === "block_item") {
+      if (input.reason === undefined)
+        return yield* new SessionWorkRun.InvalidTransition({ reason: "block_item 需要 reason", code: "missing_param" })
+      const blocked = yield* workrun.blockItem(run.id, input.seq, input.reason)
+      return { run: blocked }
+    }
+    const reset = yield* workrun.resetItem(run.id, input.seq)
+    return { run: reset }
+  })
+
+const formatInvalidTransition = (error: SessionWorkRun.InvalidTransition): string => {
+  const facts = [
+    ...(error.currentState === undefined ? [] : [`当前单元状态：${error.currentState}`]),
+    ...(error.activeItem === undefined ? [] : [`当前进行中单元：${error.activeItem.seq}. ${error.activeItem.title}`]),
+    ...(error.allowedActions === undefined || error.allowedActions.length === 0
+      ? []
+      : [`允许动作：${error.allowedActions.join(", ")}`]),
+  ]
+  return facts.length === 0 ? error.reason : `${error.reason}（${facts.join("；")}）`
+}
 
 const layer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -113,15 +154,30 @@ const layer = Layer.effectDiscard(
                 agent: context.agent,
                 source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               })
-              const run = yield* dispatch(workrun, input, context.sessionID)
-              return { run }
+              return yield* dispatch(workrun, input, context.sessionID)
             }).pipe(
               Effect.mapError(
                 (error) =>
                   error instanceof PermissionV2.CorrectedError
                     ? error
                     : error instanceof SessionWorkRun.InvalidTransition
-                      ? new ToolFailure({ message: error.reason })
+                      ? new ToolFailure({
+                          message: formatInvalidTransition(error),
+                          metadata: {
+                            ...(error.code === undefined ? {} : { code: error.code }),
+                            ...(error.currentState === undefined ? {} : { current_state: error.currentState }),
+                            ...(error.allowedActions === undefined ? {} : { allowed_actions: error.allowedActions }),
+                            ...(error.activeItem === undefined
+                              ? {}
+                              : {
+                                  active_item: {
+                                    seq: error.activeItem.seq,
+                                    title: error.activeItem.title,
+                                    status: error.activeItem.status,
+                                  },
+                                }),
+                          },
+                        })
                       : error instanceof SessionWorkRun.NoActiveRun
                         ? new ToolFailure({ message: "没有活动的工作队列" })
                         : new ToolFailure({ message: "Unable to update work queue" }),

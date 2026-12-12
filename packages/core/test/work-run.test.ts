@@ -87,20 +87,34 @@ describe("SessionWorkRun", () => {
       const workrun = yield* SessionWorkRun.Service
       const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b"] })
 
-      const claimed = yield* workrun.claimNext(run.id)
-      expect(statusesOf(claimed)).toEqual(["in_progress", "pending"])
+      const claimedResult = yield* workrun.claimNext(run.id)
+      expect(claimedResult.claim_outcome).toBe("claimed")
+      expect(statusesOf(claimedResult.run)).toEqual(["in_progress", "pending"])
 
-      // 进行中未完成不能再领取
-      const doubleClaim = yield* workrun.claimNext(run.id).pipe(Effect.flip)
-      expect(doubleClaim._tag).toBe("SessionWorkRun.InvalidTransition")
+      // 进行中重复领取幂等返回同一运行簿，不越过它领取下一单元
+      const doubleClaim = yield* workrun.claimNext(run.id)
+      expect(doubleClaim.claim_outcome).toBe("existing")
+      expect(doubleClaim.run.id).toBe(run.id)
+      expect(statusesOf(doubleClaim.run)).toEqual(["in_progress", "pending"])
 
-      const firstSeq = claimed.items[0].seq
+      const firstSeq = claimedResult.run.items[0].seq
       const done = yield* workrun.completeItem(run.id, firstSeq)
       expect(statusesOf(done)).toEqual(["done", "pending"])
 
-      // done 不能直接再转 done
-      const recomplete = yield* workrun.completeItem(run.id, firstSeq).pipe(Effect.flip)
-      expect(recomplete._tag).toBe("SessionWorkRun.InvalidTransition")
+      // 未领取的 pending 单元不能直接完成：结构化错误携带当前状态、进行中单元与允许动作
+      const premature = yield* workrun.completeItem(run.id, 1).pipe(Effect.flip)
+      if (!(premature instanceof SessionWorkRun.InvalidTransition)) throw new Error("expected InvalidTransition")
+      expect(premature.code).toBe("invalid_state")
+      expect(premature.currentState).toBe("pending")
+      expect(premature.allowedActions).toEqual(["claim"])
+
+      // 重复完成幂等返回，不更新 timeUpdated、不重置无进展计数
+      yield* workrun.guardDecide(sessionID, LIMITS)
+      const beforeRecomplete = yield* workrun.current(sessionID)
+      if (beforeRecomplete === undefined) throw new Error("expected active run")
+      const recomplete = yield* workrun.completeItem(run.id, firstSeq)
+      expect(recomplete.noProgressCount).toBe(beforeRecomplete.noProgressCount)
+      expect(recomplete.timeUpdated).toEqual(beforeRecomplete.timeUpdated)
     }),
   )
 
@@ -109,10 +123,20 @@ describe("SessionWorkRun", () => {
       yield* setup
       const workrun = yield* SessionWorkRun.Service
       const run = yield* workrun.create({ sessionID, goal: "g", items: ["a"] })
-      const claimed = yield* workrun.claimNext(run.id)
+      const { run: claimed } = yield* workrun.claimNext(run.id)
       const blocked = yield* workrun.blockItem(run.id, claimed.items[0].seq, "前置缺失")
       expect(statusesOf(blocked)).toEqual(["blocked"])
       expect(blocked.items[0].note).toBe("前置缺失")
+
+      // 同原因重复阻塞幂等；不同原因重复阻塞报 conflict 且保留首次原因
+      const reblocked = yield* workrun.blockItem(run.id, claimed.items[0].seq, "前置缺失")
+      expect(reblocked.timeUpdated).toEqual(blocked.timeUpdated)
+      const conflictBlock = yield* workrun.blockItem(run.id, claimed.items[0].seq, "另一个原因").pipe(Effect.flip)
+      if (!(conflictBlock instanceof SessionWorkRun.InvalidTransition)) throw new Error("expected InvalidTransition")
+      expect(conflictBlock.code).toBe("conflict")
+      expect(conflictBlock.currentState).toBe("blocked")
+      const afterConflict = yield* workrun.current(sessionID)
+      expect(afterConflict?.items[0].note).toBe("前置缺失")
 
       const decision = yield* workrun.guardDecide(sessionID, LIMITS)
       expect(decision).toEqual({ action: "stop", reason: "no_executable" })
@@ -133,7 +157,7 @@ describe("SessionWorkRun", () => {
       const premature = yield* workrun.complete(run.id).pipe(Effect.flip)
       expect(premature._tag).toBe("SessionWorkRun.InvalidTransition")
 
-      const claimed = yield* workrun.claimNext(run.id)
+      const { run: claimed } = yield* workrun.claimNext(run.id)
       yield* workrun.recordProgress(run.id, "第一版笔记")
       yield* workrun.recordProgress(run.id, "覆盖后的最新笔记")
       const skipped = yield* workrun.skipItem(run.id, claimed.items[0].seq)
@@ -154,11 +178,18 @@ describe("SessionWorkRun", () => {
       const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b", "c"] })
 
       // AI 拆章「全书已拆完」语义：剩余 pending 单元无需先 claim 即可跳过
-      const skipped = yield* workrun.skipItem(run.id, 1)
+      const skipped = yield* workrun.skipItem(run.id, 1, "全书已拆完")
       expect(statusesOf(skipped)).toEqual(["pending", "skipped", "pending"])
+      expect(skipped.items[1].note).toBe("全书已拆完")
+      // 同原因重复跳过幂等，不同原因冲突
+      const reskipped = yield* workrun.skipItem(run.id, 1, "全书已拆完")
+      expect(reskipped.timeUpdated).toEqual(skipped.timeUpdated)
+      const conflictSkip = yield* workrun.skipItem(run.id, 1, "其他原因").pipe(Effect.flip)
+      if (!(conflictSkip instanceof SessionWorkRun.InvalidTransition)) throw new Error("expected InvalidTransition")
+      expect(conflictSkip.code).toBe("conflict")
       yield* workrun.skipItem(run.id, 2)
-      yield* workrun.claimNext(run.id)
-      yield* workrun.completeItem(run.id, 0)
+      const { run: claimedRun } = yield* workrun.claimNext(run.id)
+      yield* workrun.completeItem(run.id, claimedRun.items[0].seq)
       const finished = yield* workrun.complete(run.id)
       expect(finished.status).toBe("complete")
     }),
@@ -179,8 +210,8 @@ describe("SessionWorkRun", () => {
 
       const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b", "c", "d", "e", "f", "g"] })
       // 完成单元重置连续口径：1 章完成 + 连续 4 章受阻未达阈值，队列保持 active
-      yield* workrun.claimNext(run.id)
-      yield* workrun.completeItem(run.id, 0)
+      const { run: claimedRun } = yield* workrun.claimNext(run.id)
+      yield* workrun.completeItem(run.id, claimedRun.items[0].seq)
       yield* Effect.forEach([1, 2, 3, 4], (seq) => workrun.blockItem(run.id, seq, `失败 ${seq}`), {
         discard: true,
       })
@@ -275,11 +306,11 @@ describe("SessionWorkRun", () => {
         .pipe(Effect.orDie)
       const workrun = yield* SessionWorkRun.Service
       const runA = yield* workrun.create({ sessionID, goal: "g", items: ["a"] })
-      const claimedA = yield* workrun.claimNext(runA.id)
+      const { run: claimedA } = yield* workrun.claimNext(runA.id)
       yield* workrun.skipItem(runA.id, claimedA.items[0].seq)
 
       const runB = yield* workrun.create({ sessionID: otherID, goal: "g", items: ["b"] })
-      const claimedB = yield* workrun.claimNext(runB.id)
+      const { run: claimedB } = yield* workrun.claimNext(runB.id)
       const doneB = yield* workrun.completeItem(runB.id, claimedB.items[0].seq)
       expect(statusesOf(doneB)).toEqual(["done"])
 

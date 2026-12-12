@@ -8,9 +8,10 @@ import {
   Event,
   Item,
   Run,
-  type ItemStatus,
+  ItemStatus,
   type Run as RunSchema,
 } from "@opennovel-ai/schema/session-work-run"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Database } from "../database/database"
 import { makeLocationNode } from "../effect/app-node"
 import { EventV2 } from "../event"
@@ -19,8 +20,26 @@ import { SessionSchema } from "./schema"
 import { WorkRunItemTable, WorkRunTable } from "./sql"
 
 export class NoActiveRun extends Schema.TaggedErrorClass<NoActiveRun>()("SessionWorkRun.NoActiveRun", {}) {}
+
+export const InvalidTransitionCode = Schema.Literals([
+  "run_exists",
+  "empty_items",
+  "missing_param",
+  "run_not_active",
+  "item_not_found",
+  "invalid_state",
+  "no_pending_item",
+  "unfinished_items",
+  "conflict",
+])
+export type InvalidTransitionCode = typeof InvalidTransitionCode.Type
+
 export class InvalidTransition extends Schema.TaggedErrorClass<InvalidTransition>()("SessionWorkRun.InvalidTransition", {
   reason: Schema.String,
+  code: optional(InvalidTransitionCode),
+  currentState: optional(ItemStatus),
+  allowedActions: optional(Schema.Array(Schema.String)),
+  activeItem: optional(Item),
 }) {}
 
 export type GuardDecision =
@@ -49,9 +68,15 @@ export interface Interface {
   }) => Effect.Effect<RunSchema, InvalidTransition>
   readonly current: (sessionID: SessionSchema.ID) => Effect.Effect<RunSchema | undefined>
   readonly history: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<RunSchema>>
-  readonly claimNext: (runID: string) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
+  readonly claimNext: (
+    runID: string,
+  ) => Effect.Effect<{ readonly run: RunSchema; readonly claim_outcome: "claimed" | "existing" }, NoActiveRun | InvalidTransition>
   readonly completeItem: (runID: string, itemSeq: number) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
-  readonly skipItem: (runID: string, itemSeq: number) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
+  readonly skipItem: (
+    runID: string,
+    itemSeq: number,
+    reason?: string,
+  ) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
   readonly blockItem: (
     runID: string,
     itemSeq: number,
@@ -95,6 +120,19 @@ const fromRows = (run: RunRow, items: ItemRow[]): RunSchema =>
     timeUpdated: DateTime.makeUnsafe(run.time_updated),
     items: items.map(toItem),
   })
+
+const activeItemOf = (items: ReadonlyArray<Item>): Item | undefined =>
+  items.find((item) => item.status === "in_progress")
+
+const activeRowOf = (rows: ReadonlyArray<ItemRow>): ItemRow | undefined =>
+  rows.find((row) => row.status === "in_progress")
+
+const allowedActionsFor = (status: ItemStatus): ReadonlyArray<string> => {
+  if (status === "pending") return ["claim"]
+  if (status === "in_progress") return ["complete_item", "skip_item", "block_item", "progress"]
+  if (status === "blocked") return ["reset_item"]
+  return ["claim"]
+}
 
 const selectRun = (db: DB, runID: string) =>
   db.select().from(WorkRunTable).where(eq(WorkRunTable.id, runID)).get().pipe(Effect.orDie)
@@ -149,32 +187,57 @@ const layer = Layer.effect(
       return row === undefined ? undefined : fromRows(row, yield* selectItems(db, row.id))
     })
 
+    const readRun = (runID: string) =>
+      Effect.gen(function* () {
+        const row = yield* selectRunOrDie(db, runID)
+        return fromRows(row, yield* selectItems(db, runID))
+      })
+
     const withActiveRun = Effect.fn("SessionWorkRun.withActiveRun")(function* (runID: string) {
       const run = yield* selectRunOrDie(db, runID)
       if (run === undefined || run.status !== "active") return yield* new NoActiveRun()
       return run
     })
 
-    // 单元状态迁移都会清零无进展计数：任何推进都证明队列在工作，熔断只针对连续空转
-    const transitionItem = Effect.fn("SessionWorkRun.transitionItem")(function* (
-      runID: string,
-      itemSeq: number,
-      from: ItemStatus,
-      to: ItemStatus,
-    ) {
-      const activeRun = yield* withActiveRun(runID)
+    const requireItem = Effect.fn("SessionWorkRun.requireItem")(function* (runID: string, itemSeq: number) {
       const item = yield* db
         .select()
         .from(WorkRunItemTable)
         .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
         .get()
         .pipe(Effect.orDie)
-      if (item === undefined) return yield* new InvalidTransition({ reason: "单元不存在" })
-      if (item.status !== from)
-        return yield* new InvalidTransition({ reason: `单元状态为 ${item.status}，不能转为 ${to}` })
+      if (item === undefined)
+        return yield* new InvalidTransition({
+          reason: "单元不存在",
+          code: "item_not_found",
+          allowedActions: ["claim"],
+        })
+      return item
+    })
+
+    // 单元状态迁移统一入口：任何推进都清零无进展计数；同状态精确重试只读返回，不写库、不重置计数、不重复发事件。
+    const transitionItem = Effect.fn("SessionWorkRun.transitionItem")(function* (
+      runID: string,
+      itemSeq: number,
+      from: ItemStatus,
+      to: ItemStatus,
+    ) {
+      yield* withActiveRun(runID)
+      const item = yield* requireItem(runID, itemSeq)
+      if (item.status === to && (to === "done" || to === "pending")) return yield* readRun(runID)
+      if (item.status !== from) {
+        const activeRow = activeRowOf(yield* selectItems(db, runID))
+        return yield* new InvalidTransition({
+          reason: `单元状态为 ${item.status}，不能转为 ${to}`,
+          code: "invalid_state",
+          currentState: item.status,
+          allowedActions: allowedActionsFor(item.status),
+          ...(activeRow === undefined ? {} : { activeItem: toItem(activeRow) }),
+        })
+      }
       yield* db
         .update(WorkRunItemTable)
-        .set({ status: to, ...(to === "blocked" ? {} : { note: null }) })
+        .set({ status: to, note: null })
         .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
         .run()
         .pipe(Effect.orDie)
@@ -198,9 +261,13 @@ const layer = Layer.effect(
               reason:
                 existing.status === "active"
                   ? "会话已有活动工作队列，须先完结后再创建"
-                  : "会话有挂起的工作队列，请先恢复或等其完结",
+                  : "会话有挂起的工作队列，请先恢复或完结后再创建",
+              code: "run_exists",
+              allowedActions: existing.status === "active" ? ["claim", "pause", "finish"] : ["resume"],
+              ...(activeItemOf(existing.items) === undefined ? {} : { activeItem: activeItemOf(existing.items) }),
             })
-          if (input.items.length === 0) return yield* new InvalidTransition({ reason: "工作队列至少需要一个单元" })
+          if (input.items.length === 0)
+            return yield* new InvalidTransition({ reason: "工作队列至少需要一个单元", code: "empty_items" })
           const runID = randomUUID()
           yield* db
             .insert(WorkRunTable)
@@ -239,34 +306,50 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const run = yield* withActiveRun(runID)
           const items = yield* selectItems(db, runID)
-          const inProgress = items.find((item) => item.status === "in_progress")
-          if (inProgress !== undefined)
-            return yield* new InvalidTransition({
-              reason: `单元「${inProgress.title}」仍在进行中，先完成再领取下一单元`,
-            })
+          if (activeRowOf(items) !== undefined)
+            return { run: fromRows(run, items), claim_outcome: "existing" as const }
           const next = items.find((item) => item.status === "pending")
-          if (next === undefined) return yield* new InvalidTransition({ reason: "队列没有待处理单元" })
-          return yield* transitionItem(runID, next.seq, "pending", "in_progress")
+          if (next === undefined)
+            return yield* new InvalidTransition({
+              reason: "队列没有待处理单元",
+              code: "no_pending_item",
+              allowedActions: ["finish", "pause"],
+            })
+          const claimed = yield* transitionItem(runID, next.seq, "pending", "in_progress")
+          return { run: claimed, claim_outcome: "claimed" as const }
         }),
 
       completeItem: (runID, itemSeq) => transitionItem(runID, itemSeq, "in_progress", "done"),
 
-      // 跳过与 blockItem 对齐允许 pending：AI 拆章「全书已拆完」需跳过未领取的剩余单元
-      skipItem: (runID, itemSeq) =>
+      // 跳过与 blockItem 对齐允许 pending：AI 拆章「全书已拆完」需跳过未领取的剩余单元；
+      // 跳过原因持久化到 note，同原因重复跳过幂等，不同原因报冲突。
+      skipItem: (runID, itemSeq, reason) =>
         Effect.gen(function* () {
           yield* withActiveRun(runID)
-          const item = yield* db
-            .select()
-            .from(WorkRunItemTable)
-            .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
-            .get()
-            .pipe(Effect.orDie)
-          if (item === undefined) return yield* new InvalidTransition({ reason: "单元不存在" })
-          if (item.status !== "in_progress" && item.status !== "pending")
-            return yield* new InvalidTransition({ reason: `单元状态为 ${item.status}，不能转为 skipped` })
+          const item = yield* requireItem(runID, itemSeq)
+          const note = reason === undefined || reason.trim().length === 0 ? null : reason.trim()
+          if (item.status === "skipped") {
+            if ((item.note ?? null) === note) return yield* readRun(runID)
+            return yield* new InvalidTransition({
+              reason: "单元已跳过且原因不同，不能覆盖首次跳过原因",
+              code: "conflict",
+              currentState: "skipped",
+              allowedActions: ["claim"],
+            })
+          }
+          if (item.status !== "in_progress" && item.status !== "pending") {
+            const activeRow = activeRowOf(yield* selectItems(db, runID))
+            return yield* new InvalidTransition({
+              reason: `单元状态为 ${item.status}，不能转为 skipped`,
+              code: "invalid_state",
+              currentState: item.status,
+              allowedActions: allowedActionsFor(item.status),
+              ...(activeRow === undefined ? {} : { activeItem: toItem(activeRow) }),
+            })
+          }
           yield* db
             .update(WorkRunItemTable)
-            .set({ status: "skipped" })
+            .set({ status: "skipped", note })
             .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
             .run()
             .pipe(Effect.orDie)
@@ -284,24 +367,36 @@ const layer = Layer.effect(
       blockItem: (runID, itemSeq, reason) =>
         Effect.gen(function* () {
           const active = yield* withActiveRun(runID)
-          const item = yield* db
-            .select()
-            .from(WorkRunItemTable)
-            .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
-            .get()
-            .pipe(Effect.orDie)
-          if (item === undefined) return yield* new InvalidTransition({ reason: "单元不存在" })
-          if (item.status !== "in_progress" && item.status !== "pending")
-            return yield* new InvalidTransition({ reason: `单元状态为 ${item.status}，不能转为 blocked` })
+          const item = yield* requireItem(runID, itemSeq)
+          const note = reason.trim()
+          if (item.status === "blocked") {
+            if (item.note === note) return yield* readRun(runID)
+            return yield* new InvalidTransition({
+              reason: "单元已受阻且原因不同，不能覆盖首次受阻原因",
+              code: "conflict",
+              currentState: "blocked",
+              allowedActions: ["reset_item"],
+            })
+          }
+          if (item.status !== "in_progress" && item.status !== "pending") {
+            const activeRow = activeRowOf(yield* selectItems(db, runID))
+            return yield* new InvalidTransition({
+              reason: `单元状态为 ${item.status}，不能转为 blocked`,
+              code: "invalid_state",
+              currentState: item.status,
+              allowedActions: allowedActionsFor(item.status),
+              ...(activeRow === undefined ? {} : { activeItem: toItem(activeRow) }),
+            })
+          }
           yield* db
             .update(WorkRunItemTable)
-            .set({ status: "blocked", note: reason })
+            .set({ status: "blocked", note })
             .where(and(eq(WorkRunItemTable.seq, itemSeq), eq(WorkRunItemTable.run_id, runID)))
             .run()
             .pipe(Effect.orDie)
           const items = yield* selectItems(db, runID)
-          // 机械熔断：连续受阻达到阈值即自动挂起队列，不再依赖编排模型自觉执行 prompt 熔断指令。
-          // 连续口径取最后一个 done/skipped 之后的 blocked 计数——中间有完成单元即视为恢复推进
+          // 机械熔断：连续受阻达到阈值即自动挂起队列，防止 director 忽略执行 prompt 熔断指令。
+          // 连续口径取最后一个 done/skipped 之后的 blocked 数；正在进行的已完成单元视为恢复推进。
           const lastResolved = items.findLastIndex(
             (entry) => entry.status === "done" || entry.status === "skipped",
           )
@@ -316,7 +411,7 @@ const layer = Layer.effect(
               ...(tripped
                 ? {
                     status: "paused" as const,
-                    progress_note: `连续 ${consecutiveBlocked} 个单元受阻，队列已自动熔断暂停：请按各单元受阻原因排查修复，恢复后先对受阻单元执行 reset_item 再从断点续跑`,
+                    progress_note: `连续 ${consecutiveBlocked} 个单元受阻，工作队列已自动熔断暂停：请按受阻单元逐条排查修复，恢复后先对受阻单元执行 reset_item 再从断点续跑`,
                   }
                 : {}),
             })
@@ -348,8 +443,15 @@ const layer = Layer.effect(
           yield* withActiveRun(runID)
           const items = yield* selectItems(db, runID)
           const unfinished = items.filter((item) => item.status === "pending" || item.status === "in_progress")
-          if (unfinished.length > 0)
-            return yield* new InvalidTransition({ reason: `还有 ${unfinished.length} 个未终结单元，不能终结队列` })
+          if (unfinished.length > 0) {
+            const activeRow = activeRowOf(unfinished)
+            return yield* new InvalidTransition({
+              reason: `还有 ${unfinished.length} 个未终结单元，不能终结队列`,
+              code: "unfinished_items",
+              allowedActions: ["claim", "complete_item", "skip_item", "block_item"],
+              ...(activeRow === undefined ? {} : { activeItem: toItem(activeRow) }),
+            })
+          }
           yield* db
             .update(WorkRunTable)
             .set({ status: "complete" })
