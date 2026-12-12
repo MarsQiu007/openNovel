@@ -4,7 +4,7 @@
  * cleaner（LLM）单读全章输出一个 JSON 对象；本函数做确定性契约解析与护栏校验
  * （修复对照逐字存在、字数偏差硬上限、结构清洗模式不改正文），非法输出一律抛错——
  * 「字数偏差超 10% 降级结构清洗重跑」与「解析失败重试」由编排层基于抛错实现。
- * 设定产出口径对齐 save_novel_settings（type/data），技法产出口径对齐 save_technique。
+ * 设定产出口径对齐 save_novel_settings（type/data），技法产出口径对齐 save_chapter_techniques（来源由系统按章节补齐）。
  */
 import { countWords } from "@opennovel-ai/schema/schema"
 
@@ -32,8 +32,6 @@ export interface CleanerSetting {
 }
 
 export interface CleanerTechniqueEvidence {
-  readonly sourceTitle: string
-  readonly sourceLocation: string
   readonly excerpt: string
   readonly annotation: string
 }
@@ -148,8 +146,6 @@ export function parseCleanerOutput(raw: string, input: CleanerParseInput): Clean
       if (!input.chapterText.includes(excerpt))
         throw new Error("techniques.evidence.excerpt 不存在于章全文：" + excerpt.slice(0, 30))
       return {
-        sourceTitle: entry.source_title === undefined ? "" : requireString(entry.source_title, "evidence.source_title", true),
-        sourceLocation: entry.source_location === undefined ? "" : requireString(entry.source_location, "evidence.source_location", true),
         excerpt,
         annotation: requireString(entry.annotation, "techniques.evidence.annotation"),
       }

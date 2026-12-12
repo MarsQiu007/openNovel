@@ -112,9 +112,9 @@ describe("setting write tools", () => {
       .execute(
         {
           novel_id: "novel-text",
-          settings_json: JSON.stringify([
+          settings: [
             { type: "world_entry", data: { category: "力量体系", title: "炼气期", content: "## 炼气期\n\n**吸纳灵气。**" } },
-          ]),
+          ],
         },
         toolCtx(),
       )
@@ -149,9 +149,9 @@ describe("setting write tools", () => {
     const result = await tools.save_novel_settings.execute(
       {
         novel_id: "novel-text",
-        settings_json: JSON.stringify([
+        settings: [
           { type: "world_entry", data: { category: "力量体系", title: "连贯段落", content } },
-        ]),
+        ],
       },
       toolCtx(),
     )
@@ -166,9 +166,9 @@ describe("setting write tools", () => {
     const result = await tools.save_novel_settings.execute(
       {
         novel_id: "novel-text",
-        settings_json: JSON.stringify([
+        settings: [
           { type: "world_entry", data: { category: "力量体系", title: "多段长文", content } },
-        ]),
+        ],
       },
       toolCtx(),
     )
@@ -184,9 +184,9 @@ describe("setting write tools", () => {
       .execute(
         {
           novel_id: "novel-text",
-          settings_json: JSON.stringify([
+          settings: [
             { type: "world_entry", data: { category: "力量体系", title: "单段长文", content } },
-          ]),
+          ],
         },
         toolCtx(),
       )

@@ -31,15 +31,90 @@ import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { SETTING_ENTITY_TYPES, resolveCharRef, resolveNovelId, searchSnippet } from "./shared.js"
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+/** 写入前整批结构预检：只拦截字段类型/结构错误并给出精确路径，业务规则仍由原执行流程处理。 */
+function validateSettingStructures(settings: ReadonlyArray<{ type: string; data: Record<string, unknown> }>): string[] {
+  const errors: string[] = []
+  const checkString = (index: number, type: string, data: Record<string, unknown>, field: string, required: boolean) => {
+    const value = data[field]
+    if (value === undefined && !required) return
+    if (typeof value !== "string" || (required && value.trim().length === 0))
+      errors.push(`settings[${index}]（${type}）.${field} 必须是${required ? "非空" : ""}字符串`)
+  }
+  for (const [index, setting] of settings.entries()) {
+    const { type, data } = setting
+    if (!isPlainRecord(data)) {
+      errors.push(`settings[${index}]（${type}）.data 必须是对象`)
+      continue
+    }
+    switch (type) {
+      case "character":
+        checkString(index, type, data, "name", true)
+        checkString(index, type, data, "ref", false)
+        checkString(index, type, data, "role", false)
+        checkString(index, type, data, "description", false)
+        if (data.profile !== undefined && !isPlainRecord(data.profile))
+          errors.push(`settings[${index}]（character）.profile 必须是对象`)
+        break
+      case "world_entry":
+        checkString(index, type, data, "category", true)
+        checkString(index, type, data, "title", true)
+        checkString(index, type, data, "content", true)
+        break
+      case "plot_thread":
+        checkString(index, type, data, "title", true)
+        checkString(index, type, data, "description", false)
+        checkString(index, type, data, "status", false)
+        checkString(index, type, data, "priority", false)
+        break
+      case "foreshadowing":
+        checkString(index, type, data, "content", true)
+        checkString(index, type, data, "state", false)
+        if (data.planted_chapter_id !== undefined && data.planted_chapter_id !== null && typeof data.planted_chapter_id !== "string")
+          errors.push(`settings[${index}]（foreshadowing）.planted_chapter_id 必须是字符串或 null`)
+        break
+      case "style_guide":
+        for (const field of ["tone", "pov", "tense", "基调", "视角", "时态"]) checkString(index, type, data, field, false)
+        for (const field of ["rules", "规则"]) {
+          const value = data[field]
+          if (value !== undefined && typeof value !== "string" && !Array.isArray(value) && !isPlainRecord(value))
+            errors.push(`settings[${index}]（style_guide）.${field} 必须是字符串、数组或对象`)
+        }
+        break
+      case "volume":
+        checkString(index, type, data, "title", true)
+        checkString(index, type, data, "summary", false)
+        if (data.order !== undefined && (typeof data.order !== "number" && typeof data.order !== "string" || !Number.isFinite(Number(data.order))))
+          errors.push(`settings[${index}]（volume）.order 必须是有限数值`)
+        break
+      case "relationship":
+        checkString(index, type, data, "type", true)
+        checkString(index, type, data, "description", false)
+        for (const field of ["char_a_ref", "char_a_id", "char_b_ref", "char_b_id"]) checkString(index, type, data, field, false)
+        if (!data.char_a_ref && !data.char_a_id) errors.push(`settings[${index}]（relationship）.char_a_ref 或 char_a_id 至少提供一个`)
+        if (!data.char_b_ref && !data.char_b_id) errors.push(`settings[${index}]（relationship）.char_b_ref 或 char_b_id 至少提供一个`)
+        break
+    }
+  }
+  return errors
+}
+
 export const settingsTools = {
   save_novel_settings: defineTool({
     description:
-      '批量保存小说设定到数据库。architect agent 专用：将世界观/伏笔/剧情线索/风格指南/角色/卷/关系等设定持久化。settings_json 为 JSON 数组，每项形如 {"type":"world_entry","data":{"title":"...","content":"..."}}。支持类型：character/world_entry/plot_thread/foreshadowing/style_guide/volume/relationship。style_guide 为单条覆盖写入（已存在则更新，否则插入）。character 先于 relationship 处理：character 可带 ref 字段（本地引用键），relationship 通过 char_a_ref/char_b_ref 引用已插入角色；也兼容 char_a_id/char_b_id 传 UUID 或姓名（同名歧义时需用 ref）。各类型 data 字段：style_guide={tone 基调,pov 视角,tense 时态,rules 写作规则（扁平字符串映射：值需为标量，嵌套对象按 父.子 展平、数组按索引展平）}；character={name,role,description,profile 可选档案对象（{appearance 身体特征,speech 说话习惯,tone 语气,personality 个性,mannerism 习惯动作,extensions 自定义KV}，值限字符串，整包替换语义）}；world_entry={category,title,content}；content 必须用 \\n\\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段；plot_thread={title,description,status,priority}；foreshadowing={content,state,planted_chapter_id}；volume={title,summary,order}；relationship={char_a_ref/char_a_id,char_b_ref/char_b_id,type,description}。\n\n' + SETTING_TEXT_FORMAT_RULE,
+      '批量保存小说设定到数据库。architect agent 专用：将世界观/伏笔/剧情线索/风格指南/角色/卷/关系等设定持久化。settings 为结构化数组，每项形如 {"type":"world_entry","data":{"title":"...","content":"..."}}。支持类型：character/world_entry/plot_thread/foreshadowing/style_guide/volume/relationship。style_guide 为单条覆盖写入（已存在则更新，否则插入）。character 先于 relationship 处理：character 可带 ref 字段（本地引用键），relationship 通过 char_a_ref/char_b_ref 引用已插入角色；也兼容 char_a_id/char_b_id 传 UUID 或姓名（同名歧义时需用 ref）。各类型 data 字段：style_guide={tone 基调,pov 视角,tense 时态,rules 写作规则（扁平字符串映射：值需为标量，嵌套对象按 父.子 展平、数组按索引展平）}；character={name,role,description,profile 可选档案对象（{appearance 身体特征,speech 说话习惯,tone 语气,personality 个性,mannerism 习惯动作,extensions 自定义KV}，值限字符串，整包替换语义）}；world_entry={category,title,content}；content 必须用 \\n\\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段；plot_thread={title,description,status,priority}；foreshadowing={content,state,planted_chapter_id}；volume={title,summary,order}；relationship={char_a_ref/char_a_id,char_b_ref/char_b_id,type,description}。\n\n' + SETTING_TEXT_FORMAT_RULE,
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
-      settings_json: Schema.String.annotate({
+      settings: Schema.Array(
+        Schema.Struct({
+          type: Schema.Literals(["character", "world_entry", "plot_thread", "foreshadowing", "style_guide", "volume", "relationship"]),
+          data: Schema.Record(Schema.String, Schema.Unknown),
+        }),
+      ).annotate({
         description:
-          '设定 JSON 数组，如 [{"type":"character","data":{"ref":"protagonist","name":"陆沉","role":"主角"}},{"type":"relationship","data":{"char_a_ref":"protagonist","char_b_ref":"antagonist","type":"宿敌","description":"..."}}]',
+          '结构化设定数组，如 [{"type":"character","data":{"ref":"protagonist","name":"陆沉","role":"主角"}},{"type":"relationship","data":{"char_a_ref":"protagonist","char_b_ref":"antagonist","type":"宿敌","description":"..."}}]',
       }),
       allow_new_category: Schema.optional(
         Schema.Boolean.annotate({
@@ -50,19 +125,22 @@ export const settingsTools = {
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
       const novelId = await resolveNovelId(db, args.novel_id)
-      let settings: Array<{ type: string; data: Record<string, unknown> }>
-      try {
-        settings = JSON.parse(args.settings_json)
-      } catch {
-        throw toolFailure("param_error", "settings_json 不是合法 JSON。请修正 JSON 语法后重试。")
-      }
-      for (const setting of settings) {
-        for (const field of SETTING_TEXT_FIELDS[setting.type] ?? []) {
-          if (typeof setting.data?.[field] === "string") {
-            setting.data[field] = normalizeSettingText(setting.data[field] as string)
-          }
-        }
-      }
+      if (Object.prototype.hasOwnProperty.call(args, "settings_json"))
+        throw toolFailure("param_error", "旧参数 settings_json 已废弃，请直接传入结构化 settings 数组。")
+      const structureErrors = validateSettingStructures(args.settings)
+      if (structureErrors.length > 0)
+        throw toolFailure("param_error", `设定结构校验失败，未修改数据：\n${structureErrors.join("\n")}`)
+      const settings = args.settings.map((setting) => ({
+        ...setting,
+        data: Object.fromEntries(
+          Object.entries(setting.data).map(([field, value]) => [
+            field,
+            typeof value === "string" && (SETTING_TEXT_FIELDS[setting.type] ?? []).includes(field)
+              ? normalizeSettingText(value)
+              : value,
+          ]),
+        ),
+      }))
       const textErrors = settings.flatMap((setting, index) =>
         (SETTING_TEXT_FIELDS[setting.type] ?? []).flatMap((field) => {
           const error = settingTextFormatError(setting.data?.[field], setting.type, field)

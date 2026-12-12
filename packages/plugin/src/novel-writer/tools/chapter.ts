@@ -6,6 +6,7 @@ import { Option, Schema } from "effect"
 import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import {
   advanceWritingBatch,
@@ -744,7 +745,7 @@ export const chapterTools = {
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       query: Schema.String.annotate({ description: "搜索关键词（不少于 2 个字符）" }),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 10" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 10" })),
     }),
     execute: async (args, ctx) => {
       const db = getDb(ctx.directory)

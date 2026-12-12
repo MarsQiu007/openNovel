@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import { eq } from "drizzle-orm"
 import type { SessionDomain } from "../../v2/effect/session.js"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { checkContinuity, CONTINUITY_DIMENSIONS } from "../continuity-check.js"
 import {
@@ -130,7 +131,7 @@ export function createReviewTools(deps: { session: SessionDomain }) {
         "读取章节的审计/评审记录（确定性检查、auditor 审计、人工审批），返回最近若干轮的总体结论、各维度结果和摘要。修订前用它了解该章历史上被指出过的问题。",
       args: Schema.Struct({
         chapter_id: Schema.String.annotate({ description: "章节 ID" }),
-        limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 5" })),
+        limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 5" })),
       }),
       async execute(args, ctx) {
         const reviews = await listChapterReviews(args.chapter_id, ctx.directory)

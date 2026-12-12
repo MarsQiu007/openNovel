@@ -49,9 +49,9 @@ export const architectAgent = {
 
 你必须调用 save_novel_settings 工具，将以下 7 类设定写入数据库。工具参数：
 - novel_id：小说 ID（从上下文获取）
-- settings_json：设定 JSON 数组
+- settings：结构化设定数组
 
-settings_json 中每项形如 {"type":"<类型>","data":{<字段>}}，支持的类型和字段如下：
+settings 中每项形如 {"type":"<类型>","data":{<字段>}}，支持的类型和字段如下：
 
 所有 content / description / summary 长文本必须是纯文本：禁止 Markdown 标题、加粗、斜体、列表、链接、引用和代码块（如 ##、**、-、1.、[文本](链接)、>、三个反引号）；用 \n\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段。
 

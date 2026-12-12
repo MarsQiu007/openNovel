@@ -41,7 +41,7 @@ async function seedNovel() {
 
 function save(settings: Array<{ type: string; data: Record<string, unknown> }>) {
   return createWritingTools().save_novel_settings.execute(
-    { novel_id: "novel-profile", settings_json: JSON.stringify(settings) },
+    { novel_id: "novel-profile", settings: settings },
     toolCtx(),
   )
 }

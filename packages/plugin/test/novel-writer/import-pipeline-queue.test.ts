@@ -52,7 +52,7 @@ describe("导入整理工作队列", () => {
   })
 
   test("director 技法阶段 unverified 入库且合并不降级", () => {
-    expect(section).toContain("save_technique")
+    expect(section).toContain("save_chapter_techniques")
     expect(section).toContain("unverified 初始状态")
     expect(section).toContain("同名合并保留既有 status 与 confidence 不降级")
   })

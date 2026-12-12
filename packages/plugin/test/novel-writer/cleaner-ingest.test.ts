@@ -48,7 +48,7 @@ function toolCtx() {
 
 function saveSettings(entries: unknown[]) {
   return settingsTools.save_novel_settings.execute(
-    { novel_id: NOVEL_ID, settings_json: JSON.stringify(entries) },
+    { novel_id: NOVEL_ID, settings: entries },
     toolCtx(),
   )
 }

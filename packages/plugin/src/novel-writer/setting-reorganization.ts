@@ -464,21 +464,26 @@ function normalizeFields(value: unknown, index: number, errors: string[], allowe
 }
 
 export function parseOrganizePlan(raw: string): OrganizeParseResult {
-  const errors: string[] = []
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (error) {
     return { errors: [`plan_json 不是合法 JSON：${error instanceof Error ? error.message : String(error)}`] }
   }
-  if (!isRecord(parsed)) return { errors: ["plan_json 必须是对象"] }
-  if (parsed.version !== 1 && parsed.version !== 2) errors.push(`plan_json.version 必须是 1 或 2，收到：${String(parsed.version)}`)
+  return decodeOrganizePlan(parsed, "plan_json")
+}
+
+/** 结构化计划对象解码：与持久 JSON 文档解析共用同一份版本与操作形状校验。 */
+export function decodeOrganizePlan(parsed: unknown, sourceLabel = "plan"): OrganizeParseResult {
+  const errors: string[] = []
+  if (!isRecord(parsed)) return { errors: [`${sourceLabel} 必须是对象`] }
+  if (parsed.version !== 1 && parsed.version !== 2) errors.push(`${sourceLabel}.version 必须是 1 或 2，收到：${String(parsed.version)}`)
   const version = parsed.version === 2 ? 2 : 1
   if (version === 1 && "entity_type" in parsed && parsed.entity_type !== "world_entry") {
     errors.push(`版本 1 仅支持 world_entry，收到：${String(parsed.entity_type)}`)
   }
   if (!Array.isArray(parsed.operations)) {
-    errors.push("plan_json.operations 必须是数组")
+    errors.push(`${sourceLabel}.operations 必须是数组`)
     return { errors }
   }
 

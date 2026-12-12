@@ -75,7 +75,7 @@ describe("check_novel_settings 读取归一化", () => {
 
 function saveStyleGuide(data: Record<string, unknown>) {
   return createWritingTools().save_novel_settings.execute(
-    { novel_id: "novel-check", settings_json: JSON.stringify([{ type: "style_guide", data }]) },
+    { novel_id: "novel-check", settings: [{ type: "style_guide", data }] },
     toolCtx(),
   )
 }

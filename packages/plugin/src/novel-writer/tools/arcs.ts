@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm"
 import { Schema } from "effect"
 import type { SessionDomain } from "../../v2/effect/session.js"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { backfillStoryArcs, resolveArcsToDelete } from "../arc-backfill.js"
 import {
@@ -184,7 +185,7 @@ export function createArcsTools(deps: { session: SessionDomain }) {
         arc_id: Schema.String.annotate({ description: "所属结构线 ID" }),
         beat_id: Schema.optional(Schema.String.annotate({ description: "更新/删除时必填" })),
         chapter_id: Schema.optional(Schema.String.annotate({ description: "锚定的章节 ID" })),
-        chapter_order: Schema.optional(Schema.Number.annotate({ description: "规划章节序号" })),
+        chapter_order: Schema.optional(IntegerInput.annotate({ description: "规划章节序号" })),
         label: Schema.String.annotate({ description: "节点标题" }),
         kind: Schema.optional(
           Schema.Literals(["setup", "rising", "turn", "midpoint", "crisis", "climax", "resolution", "note"]),
@@ -267,7 +268,7 @@ export function createArcsTools(deps: { session: SessionDomain }) {
                     }),
                     summary: Schema.optional(Schema.String.annotate({ description: "节点描述" })),
                     chapter_order: Schema.optional(
-                      Schema.Number.check(Schema.isMultipleOf(1)).annotate({
+                      IntegerInput.annotate({
                         description: "章节序号：已发生节点填实际序号，未来节点填预计序号",
                       }),
                     ),

@@ -1,12 +1,12 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "fs"
 import { join } from "path"
 import { filterTechniques } from "./technique-extract.js"
-import { normalizeTechniqueEvidence } from "./session-store.js"
+import { getDb, normalizeTechniqueEvidence, withTransaction, type Tx } from "./session-store.js"
 import { normalizeTechnique } from "./technique-normalize.js"
 import {
-  upsertTechnique,
-  findTechniquesByName,
-  mergeTechniqueEvidence,
+  upsertTechniqueTx,
+  findTechniquesByNameTx,
+  mergeTechniqueEvidenceTx,
   listTechniques,
   incrementTechniqueUsage,
   retireTechniqueAsPromoted,
@@ -36,44 +36,59 @@ export type SaveTechniqueResult =
  * save_technique 工具的核心逻辑：过滤 → 规范化 → 同名/显式合并 → 写入当前书籍库。
  * scope 只保留内容性质语义，不决定存储位置。
  */
+export function preflightTechnique(
+  input: SaveTechniqueInput,
+): { readonly ok: true; readonly ready: TechniqueEntry } | { readonly ok: false; readonly reason: string } {
+  // 性质判断是入库前的唯一人工/agent 判断点：工具层必填的刚性化兜底（防 JS 调用方绕过 schema）
+  if (input.scope !== "general" && input.scope !== "adult") {
+    return { ok: false, reason: "缺少必填的性质(scope)判断" }
+  }
+  // 复用提取管线的过滤规则：模糊指令黑名单、指令长度、必须有证据
+  const filtered = filterTechniques([{ ...input }])
+  if (filtered.length === 0) {
+    return { ok: false, reason: "模糊指令或无证据" }
+  }
+  const entry = normalizeTechnique(filtered[0])
+  // 入库前证据规范化：缺 sourceTitle 按 sourceLocation 回填、其余补空串；不可修复的候选拒绝入库
+  const normalized = normalizeTechniqueEvidence(entry.evidence)
+  if (!normalized.ok) return { ok: false, reason: normalized.reason }
+  return { ok: true, ready: { ...entry, evidence: normalized.evidence } }
+}
+
+/** 同步事务内技法写入核心：同名查找、证据合并与新建共用调用方事务。 */
+export function saveTechniqueTx(
+  tx: Tx,
+  input: SaveTechniqueInput,
+  mergeTargetId?: string,
+): SaveTechniqueResult {
+  const preflight = preflightTechnique(input)
+  if (!preflight.ok) return { action: "rejected", reason: preflight.reason }
+  const ready = preflight.ready
+
+  if (mergeTargetId) {
+    const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence)
+    if (!ok) return { action: "rejected", reason: "合并目标不存在" }
+    return { action: "merged", technique_id: mergeTargetId }
+  }
+
+  const sameName = findTechniquesByNameTx(tx, ready.name)
+  if (sameName.length > 0) {
+    const target = sameName[0]
+    mergeTechniqueEvidenceTx(tx, target.id, ready.evidence)
+    return { action: "merged", technique_id: target.id }
+  }
+
+  upsertTechniqueTx(tx, ready)
+  return { action: "created", technique_id: ready.id }
+}
+
 export async function saveTechnique(
   input: SaveTechniqueInput,
   mergeTargetId: string | undefined,
   directory: string | null,
 ): Promise<SaveTechniqueResult> {
-  // 性质判断是入库前的唯一人工/agent 判断点：工具层必填的刚性化兜底（防 JS 调用方绕过 schema）
-  if (input.scope !== "general" && input.scope !== "adult") {
-    return { action: "rejected", reason: "缺少必填的性质(scope)判断" }
-  }
-
-  const candidate: Partial<TechniqueEntry> = { ...input }
-
-  // 复用提取管线的过滤规则：模糊指令黑名单、指令长度、必须有证据
-  const filtered = filterTechniques([candidate])
-  if (filtered.length === 0) {
-    return { action: "rejected", reason: "模糊指令或无证据" }
-  }
-  const entry = normalizeTechnique(filtered[0])
-  // 入库前证据规范化：缺 sourceTitle 按 sourceLocation 回填、其余补空串；不可修复的候选拒绝入库
-  const normalized = normalizeTechniqueEvidence(entry.evidence)
-  if (!normalized.ok) return { action: "rejected", reason: normalized.reason }
-  const ready: TechniqueEntry = { ...entry, evidence: normalized.evidence }
-
-  if (mergeTargetId) {
-    const ok = await mergeTechniqueEvidence(mergeTargetId, ready.evidence, directory)
-    if (!ok) return { action: "rejected", reason: "合并目标不存在" }
-    return { action: "merged", technique_id: mergeTargetId }
-  }
-
-  const sameName = await findTechniquesByName(entry.name, directory)
-  if (sameName.length > 0) {
-    const target = sameName[0]
-    await mergeTechniqueEvidence(target.id, ready.evidence, directory)
-    return { action: "merged", technique_id: target.id }
-  }
-
-  await upsertTechnique(ready, directory)
-  return { action: "created", technique_id: entry.id }
+  const db = getDb(directory)
+  return withTransaction(db, (tx) => saveTechniqueTx(tx, input, mergeTargetId))
 }
 
 export interface SearchTechniquesFilter {

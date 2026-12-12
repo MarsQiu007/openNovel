@@ -1,11 +1,18 @@
 /**
  * technique 域写作工具（V2 版）。从 novel-writer.ts 机械转换，窗口期 V1 入口保留同名 zod 版；execute 函数体与 V1 逐字一致。
  */
-import { Schema } from "effect"
+import { createHash } from "crypto"
+import { existsSync, readFileSync } from "fs"
+import { join } from "path"
+import { Option, Schema } from "effect"
+import { eq } from "drizzle-orm"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { LEVEL_CRITERIA } from "../technique.js"
-import { recordMetrics } from "../evaluate/metrics.js"
+import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
+import { ChapterTable, getDb, getNovelArchive, getNovelForSession, NovelSplitDraftTable, NovelTable, withTransaction } from "../session-store.js"
+import { resolveNovelId } from "./shared.js"
 
 export const techniqueTools = {
   record_technique_feedback: defineTool({
@@ -112,6 +119,168 @@ export const techniqueTools = {
     },
   }),
 
+
+  save_chapter_techniques: defineTool({
+    description:
+      "章节流程技法批量入库（AI 拆章/逐章学习专用）：以真实 chapter_id 自动确定书名与「第 N 章 章题」，调用方只需提供技法与 excerpt/annotation 证据，禁止手工填写 source_title/source_location。每条摘录须可追溯至该章当前正文或 AI 拆章已消费草稿的无标题存档原文。逐项返回 created/merged/rejected，单项内容拒绝不影响其他合法项；可写项单事务结算，存储异常整体回滚。",
+    args: Schema.Struct({
+      novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID（可选）；不传时按会话绑定书籍或单书项目解析，且必须与章节所属书籍一致" })),
+      chapter_id: Schema.String.annotate({ description: "真实章节 ID（来自 list_chapters / import_split_commit 返回）" }),
+      techniques: Schema.Array(
+        Schema.Struct({
+          name: Schema.String.annotate({ description: "技法名称" }),
+          principle: Schema.String.annotate({ description: "抽象原则：技法本质概括" }),
+          instruction: Schema.String.annotate({ description: "操作指令：可直接给写作模型的具体指令" }),
+          scene_types: Schema.mutable(Schema.Array(Schema.String)).annotate({
+            description: "适用场景类型列表（action/dialogue/description/suspense/emotion_shift/transition/general，可多选）",
+          }),
+          level: Schema.Literals(["paragraph", "sentence", "dialogue", "description", "transition"]).annotate({
+            description: `技法作用层级，判定必须按以下判据：${LEVEL_CRITERIA}`,
+          }),
+          evidence: Schema.Array(
+            Schema.Struct({
+              excerpt: Schema.String.annotate({ description: "原文逐字摘录（须存在于落章正文或允许的存档原文）" }),
+              annotation: Schema.String.annotate({ description: "技法标注说明" }),
+            }),
+          ).annotate({ description: "证据列表（至少一条；来源书名与章节位置由系统填充）" }),
+          common_misuse: Schema.String.annotate({ description: "常见误用方式" }),
+          scope: Schema.Literals(["general", "adult"]).annotate({ description: "内容性质：general=通用写法；adult=成人内容，拿不准一律 adult" }),
+        }),
+      ).annotate({ description: "待入库技法数组" }),
+    }),
+    async execute(args, ctx) {
+      const { preflightTechnique, saveTechniqueTx } = await import("../technique-learn.js")
+      const db = getDb(ctx.directory)
+      const chapter = db.select().from(ChapterTable).where(eq(ChapterTable.id, args.chapter_id)).get()
+      if (chapter === undefined)
+        throw toolFailure("not_found", `章节不存在：${args.chapter_id}。请先用 list_chapters 或 import_split_commit 获取真实章节 ID。`, { code: "chapter_not_found" })
+
+      const trimmedNovel = args.novel_id?.trim() ?? ""
+      const bound = trimmedNovel.length === 0 ? await getNovelForSession(ctx.sessionID, ctx.directory) : undefined
+      const novelId = await resolveNovelId(db, trimmedNovel.length > 0 ? trimmedNovel : (bound ?? chapter.novel_id))
+      if (novelId !== chapter.novel_id)
+        throw toolFailure("param_error", `章节 ${chapter.id} 属于书籍 ${chapter.novel_id}，与目标书籍 ${novelId} 不一致，禁止跨书入库。`, { code: "cross_novel_chapter" })
+      const novel = db.select({ title: NovelTable.title }).from(NovelTable).where(eq(NovelTable.id, chapter.novel_id)).get()
+      if (novel === undefined)
+        throw toolFailure("not_found", `章节所属书籍不存在：${chapter.novel_id}`, { code: "novel_not_found" })
+
+      // 可追溯文本集合：当前落章正文 + AI 拆章已消费草稿对应的无标题存档切片（哈希一致时）
+      const normalizeNewlines = (value: string) => value.replace(/\r\n?/g, "\n")
+      const allowedTexts = [normalizeNewlines(chapter.content)]
+      const consumedDraft = db
+        .select()
+        .from(NovelSplitDraftTable)
+        .where(eq(NovelSplitDraftTable.chapter_id, chapter.id))
+        .all()
+        .find((row) => row.status === "consumed")
+      if (consumedDraft !== undefined) {
+        const archive = await getNovelArchive(chapter.novel_id, ctx.directory)
+        const archivePath = archive === undefined ? undefined : join(ctx.directory, archive.file_path)
+        if (archive !== undefined && archivePath !== undefined && existsSync(archivePath)) {
+          const bytes = readFileSync(archivePath)
+          if (createHash("sha256").update(bytes).digest("hex") === consumedDraft.archive_text_hash) {
+            const text = bytes.toString("utf8")
+            const block = Option.flatMap(
+              Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(consumedDraft.title_block_json),
+              (value) =>
+                Schema.decodeUnknownOption(
+                  Schema.Struct({ heading_ranges: Schema.Array(Schema.Struct({ start: Schema.Number, end: Schema.Number })) }),
+                )(value),
+            )
+            if (block._tag === "Some") {
+              const excluded = block.value.heading_ranges
+              const slice = text.slice(consumedDraft.window_cursor, consumedDraft.end_offset)
+              const paragraphs: string[] = []
+              let cursor = 0
+              while (cursor < slice.length) {
+                const lineEnd = slice.indexOf("\n", cursor)
+                const stop = lineEnd === -1 ? slice.length : lineEnd
+                const absolute = consumedDraft.window_cursor + cursor
+                if (!excluded.some((range) => absolute >= range.start && absolute < range.end)) {
+                  const line = slice.slice(cursor, stop).trim()
+                  if (line.length > 0) paragraphs.push(line)
+                }
+                if (lineEnd === -1) break
+                cursor = lineEnd + 1
+              }
+              allowedTexts.push(normalizeNewlines(paragraphs.join("\n\n")))
+            }
+          }
+        }
+      }
+
+      const sourceTitle = novel.title
+      const sourceLocation = `第 ${chapter.order} 章 ${chapter.title}`
+      type Prepared = { index: number; name: string; input: Parameters<typeof saveTechniqueTx>[1] }
+      const results: Array<{ index: number; name: string; action: "created" | "merged" | "rejected"; technique_id?: string; reason?: string }> = []
+      const writable: Prepared[] = []
+
+      for (const [index, item] of args.techniques.entries()) {
+        if (item.evidence.length === 0) {
+          results.push({ index, name: item.name, action: "rejected", reason: "缺少原文证据" })
+          continue
+        }
+        const untraceable = item.evidence.find(
+          (e) => e.excerpt.trim().length === 0 || !allowedTexts.some((text) => text.includes(normalizeNewlines(e.excerpt))),
+        )
+        if (untraceable !== undefined) {
+          results.push({ index, name: item.name, action: "rejected", reason: `source_mismatch：摘录无法在落章正文或允许的存档原文中追溯（${untraceable.excerpt.slice(0, 30)}）` })
+          continue
+        }
+        const input: Prepared["input"] = {
+          name: item.name,
+          principle: item.principle,
+          instruction: item.instruction,
+          sceneTypes: item.scene_types,
+          level: item.level,
+          evidence: item.evidence.map((e) => ({ sourceTitle, sourceLocation, excerpt: e.excerpt, annotation: e.annotation })),
+          commonMisuse: item.common_misuse,
+          scope: item.scope,
+        }
+        const preflight = preflightTechnique(input)
+        if (!preflight.ok) {
+          results.push({ index, name: item.name, action: "rejected", reason: preflight.reason })
+          continue
+        }
+        writable.push({ index, name: item.name, input })
+      }
+
+      // 可写项单事务结算：任何意外存储异常整体回滚并以工具失败抛出，不伪装部分成功
+      if (writable.length > 0) {
+        const settled = withTransaction(db, (tx) =>
+          writable.map((entry) => {
+            const saved = saveTechniqueTx(tx, entry.input)
+            if (saved.action === "rejected")
+              throw toolFailure("internal", `技法「${entry.name}」预检后写入异常：${saved.reason}`)
+            return { index: entry.index, name: entry.name, action: saved.action, technique_id: saved.technique_id }
+          }),
+        )
+        results.push(...settled)
+      }
+      results.sort((a, b) => a.index - b.index)
+      const created = results.filter((r) => r.action === "created").length
+      const merged = results.filter((r) => r.action === "merged").length
+      const rejected = results.filter((r) => r.action === "rejected").length
+      if (ctx.directory) {
+        recordMetricsBatch(ctx.directory, [
+          { domain: "c6-technique", key: "technique.learn.created", delta: created },
+          { domain: "c6-technique", key: "technique.learn.merged", delta: merged },
+          { domain: "c6-technique", key: "technique.learn.rejected", delta: rejected },
+        ])
+      }
+      const lines = results.map((r) =>
+        r.action === "rejected"
+          ? `- [${r.index}] ${r.name}：rejected（${r.reason}）`
+          : `- [${r.index}] ${r.name}：${r.action}（${r.technique_id?.slice(0, 8)}）`,
+      )
+      return {
+        title: "save_chapter_techniques",
+        output: [`第 ${chapter.order} 章技法批量结算：新增 ${created}、合并 ${merged}、拒绝 ${rejected}（仅可针对 rejected 项修正后重提）`, ...lines].join("\n"),
+        metadata: { novel_id: chapter.novel_id, chapter_id: chapter.id, created, merged, rejected, results },
+      }
+    },
+  }),
+
   search_techniques: defineTool({
     description:
       "查询技法库现有技法（对话学习与召回评估共用）。可按名称关键词、场景类型、层级、状态过滤；返回每条技法的 id、名称、原则与指令摘要，供合并判断或多轮召回参考。状态过滤语义：缺省为全部；`verified` 需经反馈积累产生，新库条目常全部为 `unverified`。",
@@ -130,7 +299,7 @@ export const techniqueTools = {
       status: Schema.optional(
         Schema.Literals(["unverified", "verified", "shadow", "archived"]).annotate({ description: "状态过滤" }),
       ),
-      limit: Schema.optional(Schema.Number.annotate({ description: "返回条数上限，默认 10" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "返回条数上限，默认 10" })),
     }),
     async execute(args, ctx) {
       const { searchTechniques } = await import("../technique-learn.js")

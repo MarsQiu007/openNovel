@@ -39,7 +39,7 @@ async function seed() {
 
 function saveStyle(settings: Array<{ type: string; data: Record<string, unknown> }>) {
   return createWritingTools().save_novel_settings.execute(
-    { novel_id: "novel-save", settings_json: JSON.stringify(settings) },
+    { novel_id: "novel-save", settings: settings },
     toolCtx(),
   )
 }

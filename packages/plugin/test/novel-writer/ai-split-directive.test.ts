@@ -25,7 +25,7 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("@cleaner")
     expect(prompt).toContain("import_split_commit")
     expect(prompt).toContain("save_novel_settings")
-    expect(prompt).toContain("save_technique")
+    expect(prompt).toContain("save_chapter_techniques")
   })
 
   test("章题强边界与结构清洗降级语义", () => {
@@ -56,7 +56,8 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("AI 拆章入口不可用")
   })
 
-  test("设定自动入库不走审阅收件箱，技法沿用 save_technique 口径", () => {
+  test("设定自动入库不走审阅收件箱，技法沿用 save_chapter_techniques 口径", () => {
+    expect(prompt).toContain("save_novel_settings")
     expect(prompt).toContain("不走审阅收件箱")
     expect(prompt).toContain("unverified 初始状态")
   })

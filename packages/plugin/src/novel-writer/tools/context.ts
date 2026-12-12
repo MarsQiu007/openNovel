@@ -9,6 +9,7 @@ import { assembleWriterSnapshot, recallByQuery } from "../recall.js"
 import { performVolumeRollup } from "../rollup.js"
 import { buildMaintenanceReport, getDb, PLANNED_STALL_CHAPTER_THRESHOLD, VolumeTable } from "../session-store.js"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { resolveNovelId } from "./shared.js"
 
@@ -63,7 +64,7 @@ export const contextTools = {
           description: "返回模式：summary（默认）返回摘要，snippet 返回正文片段",
         }),
       ),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 5" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 5" })),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
@@ -154,7 +155,7 @@ export const contextTools = {
       entity_hint: Schema.optional(Schema.String.annotate({ description: "关联实体提示过滤" })),
       chapter_from: Schema.optional(Schema.Number.annotate({ description: "章节序号下限（含）" })),
       chapter_to: Schema.optional(Schema.Number.annotate({ description: "章节序号上限（含）" })),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 3" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 3" })),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
@@ -189,7 +190,7 @@ export const contextTools = {
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       entity_id: Schema.String.annotate({ description: "实体 ID（角色/世界观条目 ID 或 entity_hint 提示串）" }),
-      limit: Schema.optional(Schema.Number.annotate({ description: "事实与出现章节各自最多返回条数，默认 10" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "事实与出现章节各自最多返回条数，默认 10" })),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)

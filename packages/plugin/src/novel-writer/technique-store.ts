@@ -1,5 +1,6 @@
 import { eq, ne, gte, desc, and } from "drizzle-orm"
-import { getDb, TechniqueTable, TechniqueFeedbackTable, TechniqueShadowLogTable } from "./session-store.js"
+import { getDb, TechniqueTable, TechniqueFeedbackTable, TechniqueShadowLogTable, type Tx } from "./session-store.js"
+import type { Db } from "@opennovel-ai/novel-store"
 import type {
   TechniqueEntry,
   TechniqueEvidence,
@@ -11,9 +12,8 @@ import type {
 } from "./technique.js"
 import { canonicalSceneIntersection } from "./technique.js"
 
-export async function upsertTechnique(entry: TechniqueEntry, directory?: string | null): Promise<void> {
-  const db = getDb(directory)
-  await db
+export function upsertTechniqueTx(db: Db | Tx, entry: TechniqueEntry): void {
+  db
     .insert(TechniqueTable)
     .values({
       id: entry.id,
@@ -50,6 +50,11 @@ export async function upsertTechnique(entry: TechniqueEntry, directory?: string 
         updated_at: Date.now(),
       },
     })
+    .run()
+}
+
+export async function upsertTechnique(entry: TechniqueEntry, directory?: string | null): Promise<void> {
+  upsertTechniqueTx(getDb(directory), entry)
 }
 
 /** 未验证新品曝光位:置信度前列之外额外纳入的最近入库 unverified 条数 */
@@ -138,33 +143,40 @@ function normalizeName(name: string): string {
   return name.trim().replace(/\s+/g, " ").toLowerCase()
 }
 
+export function findTechniquesByNameTx(db: Db | Tx, name: string): TechniqueEntry[] {
+  const target = normalizeName(name)
+  const rows = db.select().from(TechniqueTable).all()
+  return rows.map(rowToEntry).filter((entry) => normalizeName(entry.name) === target)
+}
+
 export async function findTechniquesByName(
   name: string,
   directory?: string | null,
 ): Promise<TechniqueEntry[]> {
-  const db = getDb(directory)
-  const target = normalizeName(name)
-  const rows = await db.select().from(TechniqueTable).all()
-  return rows.map(rowToEntry).filter((entry) => normalizeName(entry.name) === target)
+  return findTechniquesByNameTx(getDb(directory), name)
 }
 
 /** 按 excerpt 去重追加证据,不改 status/confidence/usage_count(合并不动状态机) */
+export function mergeTechniqueEvidenceTx(db: Db | Tx, id: string, evidence: TechniqueEvidence[]): boolean {
+  const [row] = db.select().from(TechniqueTable).where(eq(TechniqueTable.id, id)).all()
+  if (!row) return false
+  const existing: TechniqueEvidence[] = JSON.parse(row.evidence)
+  const known = new Set(existing.map((e) => e.excerpt))
+  const merged = [...existing, ...evidence.filter((e) => !known.has(e.excerpt))]
+  db
+    .update(TechniqueTable)
+    .set({ evidence: JSON.stringify(merged), updated_at: Date.now() })
+    .where(eq(TechniqueTable.id, id))
+    .run()
+  return true
+}
+
 export async function mergeTechniqueEvidence(
   id: string,
   evidence: TechniqueEvidence[],
   directory?: string | null,
 ): Promise<boolean> {
-  const db = getDb(directory)
-  const [row] = await db.select().from(TechniqueTable).where(eq(TechniqueTable.id, id)).all()
-  if (!row) return false
-  const existing: TechniqueEvidence[] = JSON.parse(row.evidence)
-  const known = new Set(existing.map((e) => e.excerpt))
-  const merged = [...existing, ...evidence.filter((e) => !known.has(e.excerpt))]
-  await db
-    .update(TechniqueTable)
-    .set({ evidence: JSON.stringify(merged), updated_at: Date.now() })
-    .where(eq(TechniqueTable.id, id))
-  return true
+  return mergeTechniqueEvidenceTx(getDb(directory), id, evidence)
 }
 
 /** 重分类用：仅更新 level 并触碰 updated_at，状态/置信度/证据不动 */

@@ -5,6 +5,7 @@
 import { Schema } from "effect"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { ChapterTable, ChapterVersionTable, getDb } from "../session-store.js"
 import { computeParagraphDiff } from "./paragraph-diff.js"
@@ -17,7 +18,7 @@ export const versionsTools = {
       "列出某章节的所有历史版本（按版本号降序）。返回每版的 version 号、字数、创建时间、创建者，以及前 80 字摘要预览。**不返回完整正文**（用 read_chapter_version 读取指定版本）。常用于：发现误改后查看历史、或修订前对比上下文。",
     args: Schema.Struct({
       chapter_id: Schema.String.annotate({ description: "章节 ID" }),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 20" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 20" })),
       offset: Schema.optional(Schema.Number.annotate({ description: "跳过前 N 条，默认 0（用于分页翻看更早版本）" })),
     }),
     async execute(args, ctx) {

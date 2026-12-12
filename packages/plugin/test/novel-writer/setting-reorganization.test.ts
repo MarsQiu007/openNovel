@@ -234,11 +234,11 @@ describe("organize_settings tool", () => {
   test("dry_run 校验合法计划但不修改数据库", async () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-target", title: "旧标题", content: "旧内容。" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [{ action: "update", id: "world-target", fields: { title: "新标题", content: "新内容。" }, reason: "整理标题" }],
-    })
-    const result = await tool.organize_settings!.execute({ action: "dry_run", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "dry_run", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("校验通过")
     const [row] = await db.select().from(WorldEntryTable).where(eq(WorldEntryTable.id, "world-target")).all()
     expect(row.title).toBe("旧标题")
@@ -248,13 +248,13 @@ describe("organize_settings tool", () => {
   test("apply 更新内容、写入历史并支持单换行规范化", async () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-update", category: "重要设定", title: "旧标题", content: "## 旧内容" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [
         { action: "update", id: "world-update", fields: { category: "社会制度", title: "新标题", content: "第一段。\n第二段。" }, reason: "修复格式" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("执行完成")
     const [row] = await db.select().from(WorldEntryTable).where(eq(WorldEntryTable.id, "world-update")).all()
     expect(row.category).toBe("社会制度")
@@ -266,12 +266,12 @@ describe("organize_settings tool", () => {
   test("用户拒绝运行时确认时不修改数据", async () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-denied", title: "旧标题" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [{ action: "update", id: "world-denied", fields: { title: "新标题" }, reason: "改名" }],
-    })
+    }
     const result = await tool.organize_settings!.execute(
-      { action: "apply", novel_id: "novel-reorg", plan_json: plan },
+      { action: "apply", novel_id: "novel-reorg", plan: plan },
       toolCtx(async () => {
         throw new Error("rejected")
       }),
@@ -285,13 +285,13 @@ describe("organize_settings tool", () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "merge-target", title: "爵位体系", content: "目标内容。" })
     await insertEntry({ id: "merge-source", title: "爵位体系", content: "源内容。" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [
         { action: "merge", target_id: "merge-target", source_ids: ["merge-source"], fields: { content: "目标内容。\n\n源内容。" }, reason: "合并重复" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("执行完成")
     expect(await db.select().from(WorldEntryTable).where(eq(WorldEntryTable.id, "merge-target")).all()).toHaveLength(1)
     expect(await db.select().from(WorldEntryTable).where(eq(WorldEntryTable.id, "merge-source")).all()).toHaveLength(0)
@@ -310,9 +310,9 @@ describe("organize_settings tool", () => {
       ref_field: "content",
       ref_text: "引用片段",
     })
-    const plan = JSON.stringify({ version: 1, operations: [{ action: "delete", id: "referenced", reason: "清理空条目" }] })
+    const plan = { version: 1, operations: [{ action: "delete", id: "referenced", reason: "清理空条目" }] }
     const err = await tool
-      .organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+      .organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
       .then(() => null, (e: Error) => e)
     expect(err?.name).toBe("param_error")
     expect(err?.message).toContain("仍被活跃引用")
@@ -338,11 +338,11 @@ describe("organize_settings tool", () => {
   test("stage 产出暂存草案且不修改正式数据", async () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-stage", title: "旧标题", content: "旧内容。" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [{ action: "update", id: "world-stage", fields: { title: "新标题", content: "新内容。" }, reason: "整理标题" }],
-    })
-    const result = await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("待审暂存草案")
     const staged = await db.select().from(StagedChangeTable).where(eq(StagedChangeTable.status, "pending")).all()
     expect(staged).toHaveLength(1)
@@ -355,12 +355,12 @@ describe("organize_settings tool", () => {
 
   test("stage 校验失败时不产出暂存", async () => {
     const { db, tool } = await tools()
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [{ action: "update", id: "world-missing", fields: { title: "新标题" }, reason: "目标不存在" }],
-    })
+    }
     const err = await tool
-      .organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+      .organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan: plan }, toolCtx())
       .then(() => null, (e: Error) => e)
     expect(err?.name).toBe("param_error")
     expect(err?.message).toContain("校验失败")
@@ -370,12 +370,12 @@ describe("organize_settings tool", () => {
   test("重复 stage 替代同目标旧草案", async () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-restage", title: "旧标题", content: "旧内容。" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [{ action: "update", id: "world-restage", fields: { title: "新标题" }, reason: "第一次" }],
-    })
-    await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
-    const result = await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan: plan }, toolCtx())
+    const result = await tool.organize_settings!.execute({ action: "stage", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("替代 1 条同目标旧草案")
     const rows = await db.select().from(StagedChangeTable).all()
     expect(rows.filter((row) => row.status === "pending")).toHaveLength(1)
@@ -386,14 +386,14 @@ describe("organize_settings tool", () => {
     const { db, tool } = await tools()
     await insertEntry({ id: "world-batch-format", title: "格式条目", content: "第一段。\n\n第二段。" })
     await insertEntry({ id: "world-batch-semantic", title: "旧标题", content: "第一段。\n\n第二段。" })
-    const plan = JSON.stringify({
+    const plan = {
       version: 1,
       operations: [
         { action: "update", id: "world-batch-format", fields: { content: "第一段。\n\n第二段。\n" }, reason: "仅调整分段" },
         { action: "update", id: "world-batch-semantic", fields: { title: "语义新标题" }, reason: "标题整理" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "batch", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "batch", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("新增待审 1 条")
     const metadata = result.metadata as Record<string, unknown>
     expect(metadata.auto_executed).toBe(1)
@@ -455,17 +455,17 @@ describe("cross-entity organization", () => {
 
   test("版本 2 角色描述更新会写入历史并重建引用", async () => {
     const { db, tool } = await seedEntities()
-    const plan = JSON.stringify({
+    const plan = {
       version: 2,
       operations: [
         { entity_type: "character", action: "update", id: "char-a", fields: { description: "新的第一段。\n新的第二段。" }, reason: "修复格式" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "dry_run", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "dry_run", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("校验通过")
     const before = await db.select().from(CharacterTable).where(eq(CharacterTable.id, "char-a")).all()
     expect(before[0].description).toContain("第一段。")
-    const applied = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    const applied = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(applied.output).toContain("执行完成")
     const [row] = await db.select().from(CharacterTable).where(eq(CharacterTable.id, "char-a")).all()
     expect(row.description).toBe("新的第一段。\n\n新的第二段。")
@@ -475,14 +475,14 @@ describe("cross-entity organization", () => {
 
   test("版本 2 plot_thread / foreshadowing 更新只修改白名单字段", async () => {
     const { db, tool } = await seedEntities()
-    const plan = JSON.stringify({
+    const plan = {
       version: 2,
       operations: [
         { entity_type: "plot_thread", action: "update", id: "thread-empty", fields: { title: "寻剑", description: "线索描述。" }, reason: "补齐" },
         { entity_type: "foreshadowing", action: "update", id: "foreshadow-empty", fields: { content: "剑鸣伏笔。" }, reason: "补齐" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("执行完成")
     const [thread] = await db.select().from(PlotThreadTable).where(eq(PlotThreadTable.id, "thread-empty")).all()
     const [foreshadow] = await db.select().from(ForeshadowingTable).where(eq(ForeshadowingTable.id, "foreshadow-empty")).all()
@@ -493,13 +493,13 @@ describe("cross-entity organization", () => {
 
   test("版本 2 角色合并会合并描述、重定向关系并删除源", async () => {
     const { db, tool } = await seedEntities()
-    const plan = JSON.stringify({
+    const plan = {
       version: 2,
       operations: [
         { entity_type: "character", action: "merge", target_id: "char-a", source_ids: ["char-b"], fields: {}, reason: "合并同名角色" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("执行完成")
     const rows = await db.select().from(CharacterTable).where(eq(CharacterTable.name, "林川")).all()
     expect(rows).toHaveLength(1)
@@ -511,13 +511,13 @@ describe("cross-entity organization", () => {
 
   test("版本 2 关系合并要求身份一致并删除源", async () => {
     const { db, tool } = await seedEntities()
-    const plan = JSON.stringify({
+    const plan = {
       version: 2,
       operations: [
         { entity_type: "relationship", action: "merge", target_id: "rel-a", source_ids: ["rel-b"], fields: {}, reason: "合并重复关系" },
       ],
-    })
-    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: plan }, toolCtx())
+    }
+    const result = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: plan }, toolCtx())
     expect(result.output).toContain("执行完成")
     const rows = await db.select().from(RelationshipTable).all()
     expect(rows).toHaveLength(1)
@@ -530,19 +530,19 @@ describe("cross-entity organization", () => {
     await db.insert(CharacterTable).values({
       id: "protagonist", novel_id: "novel-reorg", name: "主角", role: "protagonist", description: "主角描述。", status: "active",
     }).run()
-    const deletePlan = JSON.stringify({
+    const deletePlan = {
       version: 2,
       operations: [{ entity_type: "plot_thread", action: "delete", id: "thread-empty", reason: "清理空线索" }],
-    })
-    const deleteResult = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: deletePlan }, toolCtx())
+    }
+    const deleteResult = await tool.organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: deletePlan }, toolCtx())
     expect(deleteResult.output).toContain("执行完成")
     expect(await db.select().from(PlotThreadTable).where(eq(PlotThreadTable.id, "thread-empty")).all()).toHaveLength(0)
-    const protectedPlan = JSON.stringify({
+    const protectedPlan = {
       version: 2,
       operations: [{ entity_type: "character", action: "delete", id: "protagonist", reason: "不应执行" }],
-    })
+    }
     const protectedErr = await tool
-      .organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan_json: protectedPlan }, toolCtx())
+      .organize_settings!.execute({ action: "apply", novel_id: "novel-reorg", plan: protectedPlan }, toolCtx())
       .then(() => null, (e: Error) => e)
     expect(protectedErr?.name).toBe("param_error")
     expect(protectedErr?.message).toContain("主角不能删除")

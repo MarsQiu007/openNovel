@@ -4,6 +4,7 @@
  */
 import { Schema } from "effect"
 import { defineTool } from "../../v2/effect/tool.js"
+import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import {
   acceptPendingSetting,
@@ -34,7 +35,7 @@ export const pendingTools = {
         }),
       ),
       source_chapter_id: Schema.optional(Schema.String.annotate({ description: "只列来自某章节的候选（可选）" })),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 20" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 20" })),
       offset: Schema.optional(Schema.Number.annotate({ description: "跳过前 N 条，默认 0" })),
     }),
     async execute(args, ctx) {
@@ -198,7 +199,7 @@ export const pendingTools = {
           description: "状态过滤（默认 unresolved，只看未解决冲突）",
         }),
       ),
-      limit: Schema.optional(Schema.Number.annotate({ description: "最多返回条数，默认 20" })),
+      limit: Schema.optional(IntegerInput.annotate({ description: "最多返回条数，默认 20" })),
       offset: Schema.optional(Schema.Number.annotate({ description: "跳过前 N 条，默认 0" })),
     }),
     async execute(args, ctx) {

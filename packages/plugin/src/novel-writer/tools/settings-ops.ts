@@ -26,7 +26,7 @@ import {
 } from "../session-store.js"
 import { archiveDescription, cascadeCheck, scanReferences } from "../state-commit.js"
 import { applyImpact, buildImpactReport, planImpact, type ImpactReport } from "../setting-impact.js"
-import { analyzeEntities, executeOrganizePlan, loadOrganizeContext, parseOrganizePlan, validateOrganizePlan } from "../setting-reorganization.js"
+import { analyzeEntities, decodeOrganizePlan, executeOrganizePlan, loadOrganizeContext, validateOrganizePlan } from "../setting-reorganization.js"
 import { runSettingReviewBatch } from "../setting-review-batch.js"
 import { SETTING_TEXT_FIELDS } from "../setting-review-candidates.js"
 import { createStagedChangesFromPlan } from "../setting-review-staged.js"
@@ -314,7 +314,7 @@ export const settingsOpsTools = {
   }),
   organize_settings: defineTool({
     description:
-      "整理小说设定。action=analyze 跨实体扫描并支持 scope 过滤；action=dry_run 校验版本 1 或版本 2 plan_json 并输出影响预览；action=stage 对通过校验的计划产出待审暂存草案（不执行，进入设定收件箱等用户审阅，重复 stage 会替代同目标旧草案）；action=batch 提交批处理整理：纯格式修复与分类归一（白名单内）自动执行，其余操作写入设定收件箱待审，返回新增待审数量；action=apply 执行受控 update/merge/delete，执行前重新校验并请求用户确认。stage 与 apply 的分工：apply 走运行时确认直接生效，stage 只产出待审草案。会话内整理必须按 analyze → dry_run → 向用户说明并等待确认 → apply → analyze 复查执行；只使用 analyze 返回的真实条目 ID，不自动删除重复或相似条目，会话内 apply 不跳过确认，不写入 Markdown 或单个段落超过 600 字的长文本。",
+      "整理小说设定。action=analyze 跨实体扫描并支持 scope 过滤；action=dry_run 校验版本 1 或版本 2 结构化 plan 并输出影响预览；action=stage 对通过校验的计划产出待审暂存草案（不执行，进入设定收件箱等用户审阅，重复 stage 会替代同目标旧草案）；action=batch 提交批处理整理：纯格式修复与分类归一（白名单内）自动执行，其余操作写入设定收件箱待审，返回新增待审数量；action=apply 执行受控 update/merge/delete，执行前重新校验并请求用户确认。stage 与 apply 的分工：apply 走运行时确认直接生效，stage 只产出待审草案。会话内整理必须按 analyze → dry_run → 向用户说明并等待确认 → apply → analyze 复查执行；只使用 analyze 返回的真实条目 ID，不自动删除重复或相似条目，会话内 apply 不跳过确认，不写入 Markdown 或单个段落超过 600 字的长文本。",
     args: Schema.Struct({
       action: Schema.Literals(["analyze", "dry_run", "stage", "batch", "apply"]).annotate({
         description: "整理动作：analyze / dry_run / stage（产出待审草案）/ batch（批处理拆分执行）/ apply",
@@ -325,7 +325,12 @@ export const settingsOpsTools = {
           description: "analyze 扫描范围，默认 all",
         }),
       ),
-      plan_json: Schema.optional(Schema.String.annotate({ description: "版本 1 或版本 2 的整理计划 JSON，dry_run 和 apply 必填" })),
+      plan: Schema.optional(
+        Schema.Struct({
+          version: Schema.Literals([1, 2]),
+          operations: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+        }).annotate({ description: "版本 1 或版本 2 的结构化整理计划对象，dry_run、stage、batch 和 apply 必填" }),
+      ),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
@@ -347,10 +352,12 @@ export const settingsOpsTools = {
         }
       }
 
-      if (!args.plan_json) {
-        throw toolFailure("param_error", `action=${args.action} 时必须提供 plan_json。请先用 action=analyze 获取真实条目 ID 再构造整理计划。`)
+      if (Object.prototype.hasOwnProperty.call(args, "plan_json"))
+        throw toolFailure("param_error", "旧参数 plan_json 已废弃，请直接传入结构化 plan 对象（持久计划文档仍由文档读取路径解析）。")
+      if (!args.plan) {
+        throw toolFailure("param_error", `action=${args.action} 时必须提供结构化 plan 对象。请先用 action=analyze 获取真实条目 ID 再构造整理计划。`)
       }
-      const parsed = parseOrganizePlan(args.plan_json)
+      const parsed = decodeOrganizePlan(args.plan)
       if (parsed.errors.length > 0 || !parsed.plan) {
         throw toolFailure(
           "param_error",
