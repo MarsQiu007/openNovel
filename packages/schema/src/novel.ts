@@ -60,6 +60,16 @@ export const VolumeSummary = Schema.Struct({
 }).annotate({ identifier: "Novel.VolumeSummary" })
 export interface VolumeSummary extends Schema.Schema.Type<typeof VolumeSummary> {}
 
+/** AI 拆章清洗偏差超限回退后的待补清洗摘要（ai-split-draft-protocol D5） */
+export const SplitCleaningPending = Schema.Struct({
+  reason: Schema.String,
+  rawWordCount: NonNegativeInt,
+  cleanedWordCount: optional(NonNegativeInt),
+  fallbackHash: Schema.String,
+  createdAt: Schema.Int,
+}).annotate({ identifier: "Novel.SplitCleaningPending" })
+export interface SplitCleaningPending extends Schema.Schema.Type<typeof SplitCleaningPending> {}
+
 export const Chapter = Schema.Struct({
   id: Schema.String,
   novelId: Schema.String,
@@ -68,6 +78,7 @@ export const Chapter = Schema.Struct({
   order: NonNegativeInt,
   status: Schema.String,
   wordCount: NonNegativeInt,
+  splitCleaningPending: optional(SplitCleaningPending),
   createdAt: Schema.Int,
   updatedAt: Schema.Int,
 }).annotate({ identifier: "Novel.Chapter" })
@@ -81,6 +92,7 @@ export const ChapterDetail = Schema.Struct({
   order: NonNegativeInt,
   status: Schema.String,
   wordCount: NonNegativeInt,
+  splitCleaningPending: optional(SplitCleaningPending),
   createdAt: Schema.Int,
   updatedAt: Schema.Int,
   content: Schema.String,
