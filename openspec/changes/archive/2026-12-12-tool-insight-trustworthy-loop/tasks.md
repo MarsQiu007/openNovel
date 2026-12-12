@@ -43,7 +43,11 @@
 - `b2a94a7888` `feat(plugin): 完善工具归因预检、失败恢复与只读诊断闭环`——发车前模型/凭证/权限预检、结构化失败元数据与有限退避、一次确认失败恢复批次、事件处置与确定性签名、负反馈低噪声分类、只读诊断读取器与实例 HttpApi/SDK。
 - `b36cfd4651` `feat(app): 扩展工具改进日志状态、失败恢复与只读诊断设置区`——归因模型来源与快捷配置、状态摘要、失败恢复确认对话框与脱敏分页诊断面板。
 
+### 归档后收尾修复
+
+- `c7d741c8b4` `chore(sdk): 补齐工具洞察接口的 openapi.json`——实施期只运行了 `packages/sdk/js/script/build.ts`，漏跑仓库根 `script/generate.ts`，导致 `packages/sdk/openapi.json` 未同步新增 toolInsight 路由（CI generate 漂移）；补齐再生成产物。
+
 ## Workflow follow-up
 
-- 收集并记录带 `OpenSpec-Change: tool-insight-trustworthy-loop` 的实现提交。
+- 收集并记录带 `OpenSpec-Change: tool-insight-trustworthy-loop` 的实现提交（2 个实现提交，另有 1 个归档后收尾修复提交 `c7d741c8b4`）。
 - 同步主 specs、归档 change、合并并推送 main，确认远端工作流全部通过后清理功能分支。
