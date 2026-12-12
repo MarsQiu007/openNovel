@@ -48,7 +48,11 @@
 - `981f4bdf47` `feat(plugin): 实现拆章确定性边界、持久草稿原子落章与补清洗闭环`
 - `fa28f9cff9` `feat(app): 展示章节待补清洗徽标与提示`
 
+### 归档后收尾修复
+
+- `f151dfc59a` `fix(plugin): 收窄拆章强制章末句号的可空类型`——pre-push 全仓 typecheck 发现 `BoundaryDecision` 非判别联合导致三元分支未收窄 `forcedEndSentence`，提取常量并以 `??` 收敛类型，消除 `as number` 断言。
+
 ## Workflow follow-up
 
-- 收集并记录带 `OpenSpec-Change: ai-split-draft-protocol` 的实现提交（7 个实现提交）。
+- 收集并记录带 `OpenSpec-Change: ai-split-draft-protocol` 的实现提交（7 个实现提交，另有 1 个归档后收尾修复提交 `f151dfc59a`）。
 - 同步主 specs、归档 change、合并并推送 main，确认远端工作流全部通过后清理功能分支。
