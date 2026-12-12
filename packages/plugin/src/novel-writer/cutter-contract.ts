@@ -7,8 +7,8 @@
  */
 
 export interface CutterOutput {
-  /** 章末句号（相对句流窗口，1 起） */
-  readonly endSentence: number
+  /** 章末句号（相对句流窗口，1 起）；forced 模式未提供时为 null，由执行器强制边界接管 */
+  readonly endSentence: number | null
   readonly title: string
   /** 章内新段落起始句号列表（升序，不含 1） */
   readonly segments: readonly number[]
@@ -18,8 +18,12 @@ export interface CutterOutput {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** 解析 cutter 组章结论：非 JSON、字段缺失、句号越界、分段乱序全部拒绝。 */
-export function parseCutterOutput(raw: string, sentenceCount: number): CutterOutput {
+/** 解析 cutter 组章结论：非 JSON、字段缺失、句号越界、分段乱序全部拒绝。forced 模式不要求 endSentence。 */
+export function parseCutterOutput(
+  raw: string,
+  sentenceCount: number,
+  boundaryMode: "forced" | "selectable" = "selectable",
+): CutterOutput {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -28,17 +32,21 @@ export function parseCutterOutput(raw: string, sentenceCount: number): CutterOut
   }
   if (!isRecord(parsed)) throw new Error("cutter 输出必须是 JSON 对象")
   const record = parsed
-  const endSentence = record.endSentence
-  if (typeof endSentence !== "number" || !Number.isInteger(endSentence) || endSentence < 1 || endSentence > sentenceCount)
-    throw new Error("endSentence 非法：" + String(endSentence) + "（须为 1-" + sentenceCount + " 的整数）")
+  const rawEnd = record.endSentence
+  if (boundaryMode === "selectable" && (typeof rawEnd !== "number" || !Number.isInteger(rawEnd) || rawEnd < 1 || rawEnd > sentenceCount))
+    throw new Error("endSentence 非法：" + String(rawEnd) + "（须为 1-" + sentenceCount + " 的整数）")
+  if (rawEnd !== undefined && (typeof rawEnd !== "number" || !Number.isInteger(rawEnd) || rawEnd < 1 || rawEnd > sentenceCount))
+    throw new Error("endSentence 非法：" + String(rawEnd) + "（须为 1-" + sentenceCount + " 的整数）")
+  const endSentence = rawEnd === undefined ? null : (rawEnd as number)
+  const segmentLimit = endSentence ?? sentenceCount
   const title = record.title
   if (typeof title !== "string" || title.trim().length === 0) throw new Error("title 缺失或为空")
   const segmentsRaw = record.segments ?? []
   if (!Array.isArray(segmentsRaw)) throw new Error("segments 必须是数组")
   let previous = 0
   const segments = segmentsRaw.map((item) => {
-    if (typeof item !== "number" || !Number.isInteger(item) || item < 2 || item > endSentence)
-      throw new Error("segments 项非法：" + String(item) + "（须为 2-" + endSentence + " 的整数）")
+    if (typeof item !== "number" || !Number.isInteger(item) || item < 2 || item > segmentLimit)
+      throw new Error("segments 项非法：" + String(item) + "（须为 2-" + segmentLimit + " 的整数）")
     if (item <= previous) throw new Error("segments 须严格递增：" + String(item))
     previous = item
     return item

@@ -11,6 +11,9 @@ import { countWords } from "@opennovel-ai/schema/schema"
 /** 修复后章字数与原章偏差硬上限（design D4）：超限拒绝本次修复，降级结构清洗。 */
 export const CLEAN_WORD_DEVIATION = 0.1
 
+/** 清洗/落章单段字数硬上限：超过则要求细分段落（分段不改正文） */
+export const CLEAN_MAX_PARAGRAPH_WORDS = 1000
+
 const SETTING_TYPES = ["character", "world_entry", "relationship", "plot_thread", "foreshadowing"] as const
 const TECHNIQUE_LEVELS = ["paragraph", "sentence", "dialogue", "description", "transition"] as const
 const TECHNIQUE_SCOPES = ["general", "adult"] as const

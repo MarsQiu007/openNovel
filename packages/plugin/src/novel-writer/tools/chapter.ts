@@ -1,8 +1,9 @@
 /**
  * chapter 域写作工具（V2 版）。从 novel-writer.ts 机械转换，窗口期 V1 入口保留同名 zod 版；execute 函数体与 V1 逐字一致。
  */
-import { Schema } from "effect"
-import { and, asc, eq, sql } from "drizzle-orm"
+import { createHash } from "crypto"
+import { Option, Schema } from "effect"
+import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
@@ -23,6 +24,7 @@ import {
   rebuildNextChapterSnapshot,
   repairChapterSequence,
   updateChapter,
+  withTransaction,
   WorldEntryTable,
   writingBatchCompleted,
 } from "../session-store.js"
@@ -39,6 +41,8 @@ import {
   getTargetWordCount,
 } from "./chapter-guards.js"
 import { nextVersion, projectDirFromCtx, resolveNovelId } from "./shared.js"
+import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
+import { stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
 
 export const chapterTools = {
@@ -461,7 +465,7 @@ export const chapterTools = {
   }),
   update_chapter: defineTool({
     description:
-      "更新章节标题或状态。可通过 chapter_id（UUID）或 chapter_number（章节序号，从 1 开始）定位章节，二选一。\n" +
+      "更新章节标题或状态，或显式解决 AI 拆章待补清洗章节（resolve_split_cleaning=true + content）。可通过 chapter_id（UUID）或 chapter_number（章节序号，从 1 开始）定位章节，二选一。\n" +
       "**章节标识来源**：章节标识必须来自 list_chapters、read_chapter_outline 或章纲生成等工具的真实返回，禁止自行构造。\n" +
       "**审批门禁**：项目 writing_mode=review 时，禁止直接设 status=final（必须走阅读页审批流 — 调 submitApproval 工具）；auto 模式下允许。其他状态（draft/pending_review/rejected/audited/revised/published）按需可设。\n" +
       "正文内容请用 write_chapter/revise_chapter，不要用本工具写正文。",
@@ -483,6 +487,17 @@ export const chapterTools = {
         Schema.String.annotate({
           description:
             "新的章节状态：planned/outline/draft/drafting/audited/revised/pending_review/final/rejected/published/failed（不传则不改）",
+        }),
+      ),
+      resolve_split_cleaning: Schema.optional(
+        Schema.Boolean.annotate({
+          description:
+            "AI 拆章待补清洗章节的显式解决入口：传 true 时必须同时传整章清洗正文 content，通过正文变化、字数偏差≤10%、无标题残留、单段≤1000字闸门后归档旧版本并清除待补清洗",
+        }),
+      ),
+      content: Schema.optional(
+        Schema.String.annotate({
+          description: "仅 resolve_split_cleaning=true 时使用的整章清洗正文；普通标题/状态更新请勿传",
         }),
       ),
     }),
@@ -513,6 +528,95 @@ export const chapterTools = {
           { code: "chapter_not_found" },
         )
       }
+      if (args.resolve_split_cleaning === true) {
+        if (chapter.split_cleaning_pending === null)
+          throw toolFailure("state_conflict", `第${chapter.order}章「${chapter.title}」没有待补清洗状态，无需重复解决。`, { code: "no_split_cleaning_pending" })
+        if (args.content === undefined || args.content.trim().length === 0)
+          throw toolFailure("param_error", "resolve_split_cleaning=true 时必须传入整章清洗正文 content。")
+        const pendingJson = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)(chapter.split_cleaning_pending)
+        const pending = Option.flatMap(pendingJson, (value) =>
+          Schema.decodeUnknownOption(
+            Schema.Struct({ reason: Schema.String, raw_word_count: Schema.Number, fallback_hash: Schema.String, created_at: Schema.Number }),
+          )(value),
+        )
+        if (Option.isNone(pending))
+          throw toolFailure("state_conflict", "该章待补清洗元数据损坏，无法校验补清洗闸门。", { code: "split_cleaning_metadata_corrupt" })
+        const rawWordCount = pending.value.raw_word_count
+        const cleanedParagraphs = args.content
+          .trim()
+          .split(/\n+/)
+          .map((paragraph) => paragraph.trim())
+          .filter((paragraph) => paragraph.length > 0)
+        const cleanedContent = stripCleanerTitleArtifacts(cleanedParagraphs, chapter.content.split(/\n+/)).join("\n\n")
+        const cleanedHash = createHash("sha256").update(cleanedContent, "utf8").digest("hex")
+        if (cleanedHash === pending.value.fallback_hash || cleanedContent === chapter.content.trim())
+          throw toolFailure("content_rejected", "补清洗正文与当前回退正文未变化：请完成实际清洗修复后再提交，不能原样清除待补清洗。")
+        const cleanedWordCount = countWords(cleanedContent)
+        if (cleanedWordCount === 0)
+          throw toolFailure("content_rejected", "补清洗正文为空。")
+        const deviation = Math.abs(cleanedWordCount - rawWordCount) / rawWordCount
+        if (deviation > CLEAN_WORD_DEVIATION)
+          throw toolFailure(
+            "content_rejected",
+            `补清洗字数偏差 ${(deviation * 100).toFixed(1)}% 仍超过 ${CLEAN_WORD_DEVIATION * 100}% 上限（原章约 ${rawWordCount} 字，清洗后约 ${cleanedWordCount} 字）：请基于完整原章重新清洗。`,
+          )
+        const longestParagraph = Math.max(...cleanedContent.split("\n\n").map((paragraph) => countWords(paragraph)))
+        if (longestParagraph > CLEAN_MAX_PARAGRAPH_WORDS)
+          throw toolFailure(
+            "content_rejected",
+            `补清洗最长段约 ${longestParagraph} 字超过 ${CLEAN_MAX_PARAGRAPH_WORDS}：请按对话轮次与场景转换细分段落（分段不改正文）。`,
+          )
+        const now = Date.now()
+        const resolved = withTransaction(db, (tx) => {
+          const current = tx
+            .select({ split_cleaning_pending: ChapterTable.split_cleaning_pending })
+            .from(ChapterTable)
+            .where(eq(ChapterTable.id, chapter.id))
+            .get()
+          if (current?.split_cleaning_pending === null || current === undefined)
+            throw toolFailure("state_conflict", "该章待补清洗状态已被并发清除。", { code: "no_split_cleaning_pending" })
+          const version =
+            (tx
+              .select({ version: ChapterVersionTable.version })
+              .from(ChapterVersionTable)
+              .where(eq(ChapterVersionTable.chapter_id, chapter.id))
+              .orderBy(desc(ChapterVersionTable.version))
+              .limit(1)
+              .all()[0]?.version ?? 0) + 1
+          tx.insert(ChapterVersionTable)
+            .values({
+              id: crypto.randomUUID(),
+              chapter_id: chapter.id,
+              version,
+              content: chapter.content,
+              word_count: chapter.word_count,
+              created_at: now,
+              created_by: "split-cleaning-resolve",
+            })
+            .run()
+          tx.update(ChapterTable)
+            .set({ content: cleanedContent, word_count: cleanedWordCount, split_cleaning_pending: null, updated_at: now })
+            .where(eq(ChapterTable.id, chapter.id))
+            .run()
+          return version
+        })
+        await scanReferences(db, chapter.novel_id, "chapter", chapter.id, "content", cleanedContent)
+        return {
+          title: "update_chapter",
+          output: `已完成第${chapter.order}章「${chapter.title}」补清洗：${cleanedWordCount} 字（原章约 ${rawWordCount} 字），旧版本已归档为 v${resolved}，待补清洗状态已清除。`,
+          metadata: {
+            chapter_id: chapter.id,
+            title: chapter.title,
+            status: chapter.status,
+            word_count: cleanedWordCount,
+            split_cleaning_resolved: true,
+            archived_version: resolved,
+          },
+        }
+      }
+      if (args.content !== undefined)
+        throw toolFailure("param_error", "update_chapter 不直接修改正文；解决 AI 拆章待补清洗请显式传 resolve_split_cleaning=true 与整章 content。")
+
       const fields: { title?: string; status?: string } = {}
       if (args.title !== undefined) fields.title = args.title
       if (args.status !== undefined) fields.status = args.status

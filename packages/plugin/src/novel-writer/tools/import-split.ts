@@ -9,18 +9,19 @@
  * draft、初始正文直接计字数），不经 write_chapter 的裸写门禁与审批闸门；游标推进
  * 与建章同一事务，重试不重复组章、失败暂停保留游标。
  */
+import { createHash } from "crypto"
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { Schema } from "effect"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, lt } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
 import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
-import { CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
+import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { ChapterTable, ChapterVersionTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
+import { ChapterTable, ChapterVersionTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
 import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
@@ -35,8 +36,6 @@ const SOFT_MAX_WORDS = 3000
 /** 章字数硬闸门：软区间 ±500 容差；低于下限仅在后文充足时拒绝（临近结尾允许小章）。 */
 const HARD_MIN_WORDS = 1500
 const HARD_MAX_WORDS = 3500
-/** 落章单段字数上限：超过则要求 cleaner 细分（分段不改正文）。 */
-const MAX_PARAGRAPH_WORDS = 1000
 
 /** 句流单元：[start, end) 字符偏移；heading 单元为章题行（强边界信号）。 */
 interface SplitUnit {
@@ -50,11 +49,18 @@ interface SplitUnit {
 
 interface SplitContext {
   readonly novelId: string
-  readonly archive: { readonly word_count: number }
+  readonly archive: { readonly word_count: number; readonly archive_text_hash: string | null }
+  /** 存档文件 UTF-8 文本的实际 SHA-256（存量书首次读取时懒回填至 archive_text_hash） */
+  readonly archiveTextHash: string
   readonly cursor: number
   readonly text: string
   readonly prefix: number[]
   readonly units: SplitUnit[]
+}
+
+/** 测试专用事务故障注入点：生产恒为 null，用于验证原子落章任一步失败整体回滚。 */
+export const importSplitCommitFault: { current: ((step: "before_volume" | "after_chapter" | "before_draft_settle") => void) | null } = {
+  current: null,
 }
 
 interface WindowRange {
@@ -147,7 +153,7 @@ function locateWindow(prefix: number[], units: SplitUnit[], startIdx: number): W
 }
 
 /** 存档加载：novel 解析 → 存档行 → 文本 → 句流单元与字数前缀表。 */
-async function loadSplitContext(novelIdArg: string, directory: string | null | undefined, sessionID?: string): Promise<SplitContext> {
+async function resolveTargetNovelId(novelIdArg: string, directory: string | null | undefined, sessionID?: string): Promise<string> {
   // 目标书解析顺序：显式 novel_id → 会话绑定书籍 → 单书项目兜底。多书项目未传 id 时
   // resolveNovelId 会原样返回空串，旧实现直接拿空串查存档，误报"未找到原文存档"
   // （真实原因是无法确定目标书），必须把不可解析与存档缺失分开报错。
@@ -156,16 +162,46 @@ async function loadSplitContext(novelIdArg: string, directory: string | null | u
   const novelId = await resolveNovelId(getDb(directory), trimmed.length > 0 ? trimmed : (bound ?? ""))
   if (novelId.trim().length === 0)
     throw toolFailure("param_error", "未指定 novel_id 且无法自动解析（项目含多本书或会话未绑定书籍）：请显式传入 novel_id（见 import_split_window 输出文本与元数据）。", { code: "novel_unresolved" })
+  return novelId
+}
+
+async function loadSplitContext(novelIdArg: string, directory: string | null | undefined, sessionID?: string): Promise<SplitContext> {
+  const novelId = await resolveTargetNovelId(novelIdArg, directory, sessionID)
   const archive = await getNovelArchive(novelId, directory)
   if (!archive)
     throw toolFailure("not_found", "未找到原文存档（novel_id=" + novelId + "）：AI 拆章仅支持以「AI 拆章」方式导入的书（建书时落档原文）。", { code: "archive_not_found" })
   const absolute = join(projectDirFromCtx(directory), archive.file_path)
   if (!existsSync(absolute))
     throw toolFailure("not_found", "原文存档文件缺失（" + archive.file_path + "）：存档被移动或删除时无法续拆，请重新以 AI 拆章方式导入。", { code: "archive_file_missing" })
-  const text = readFileSync(absolute, "utf8")
+  const bytes = readFileSync(absolute)
+  const actualHash = createHash("sha256").update(bytes).digest("hex")
+  if (archive.archive_text_hash === null) {
+    // 存量书 content_hash 记录的是原始导入字节（可能为 GBK/BOM），与落盘 UTF-8 文本不恒等；
+    // 首次读取以当前存档文件建立文本哈希基准，不阻断续拆。
+    getDb(directory)
+      .update(NovelArchiveTable)
+      .set({ archive_text_hash: actualHash })
+      .where(eq(NovelArchiveTable.novel_id, novelId))
+      .run()
+  } else if (archive.archive_text_hash !== actualHash) {
+    throw toolFailure(
+      "state_conflict",
+      "原文存档文件已被外部修改（archive_modified：实际文本哈希与存档元数据不符），禁止继续组章；请恢复原存档文件或重新以 AI 拆章方式导入。",
+      { code: "archive_modified" },
+    )
+  }
+  const text = bytes.toString("utf8")
   if (archive.split_cursor > text.length)
     throw toolFailure("gate_blocked", "拆章游标超出存档文本长度，存档文件与元数据不一致，无法继续组章。", { code: "archive_cursor_corrupt" })
-  return { novelId, archive, cursor: archive.split_cursor, text, prefix: buildWordPrefix(text), units: buildSentenceUnits(text) }
+  return {
+    novelId,
+    archive: { word_count: archive.word_count, archive_text_hash: archive.archive_text_hash ?? actualHash },
+    archiveTextHash: actualHash,
+    cursor: archive.split_cursor,
+    text,
+    prefix: buildWordPrefix(text),
+    units: buildSentenceUnits(text),
+  }
 }
 
 /** 游标对齐校验：返回窗口起始单元下标；游标必须精确落在句流单元边界。 */
@@ -260,6 +296,141 @@ function chapterTitleBlock(context: SplitContext, cursor: number, startIdx: numb
     }
   }
   return { bookStart, headingUnits, chapterHeadingUnit }
+}
+
+interface BoundaryDecision {
+  readonly mode: "forced" | "selectable"
+  readonly titleBlock: ReturnType<typeof chapterTitleBlock>
+  /** 窗口起点是否为本章标题块（false 表示上一超长章的章中延续段） */
+  readonly startsAtHeading: boolean
+  /** 强制章末单元下标与相对窗口句号（selectable 时为 null） */
+  readonly forcedEndIdx: number | null
+  readonly forcedEndSentence: number | null
+  /** 窗口内下一个标题行（属于下一章起点）的相对句号与累计字数 */
+  readonly nextHeadingSentence: number | null
+  readonly nextHeadingWords: number | null
+  readonly hints: ReadonlyArray<string>
+}
+
+const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
+
+const windowIdOf = (novelId: string, archiveTextHash: string, cursor: number, windowStart: number, windowEnd: number): string =>
+  sha256Hex(JSON.stringify([novelId, archiveTextHash, cursor, windowStart, windowEnd]))
+
+/**
+ * 共享边界求解器（design D1）：窗口提示与 extract 校验唯一事实源。
+ * 章首窗口在下一章题满足字数硬上限时为 forced（短章豁免仅属原书完整章节）；
+ * 章中延续段不占用下一章章题，收束于下一章题前时按上一章同名续章编排。
+ */
+function resolveChapterBoundary(context: SplitContext, range: WindowRange): BoundaryDecision {
+  const titleBlock = chapterTitleBlock(context, context.cursor, range.startIdx)
+  const startsAtHeading = context.units[range.startIdx].heading || titleBlock.bookStart !== null
+  let scanStart = range.startIdx + 1
+  while (scanStart <= range.endIdx && context.units[scanStart].heading) scanStart++
+  if (titleBlock.bookStart !== null) scanStart = titleBlock.bookStart.scanStart
+
+  const nextHeadingIdx = context.units.findIndex((unit, index) => index >= scanStart && index <= range.endIdx && unit.heading)
+  const chapterStart = context.units[range.startIdx].start
+  const nextHeadingWords =
+    nextHeadingIdx === -1
+      ? null
+      : context.prefix[context.units[nextHeadingIdx - 1].end] - context.prefix[chapterStart]
+  const nextHeadingSentence = nextHeadingIdx === -1 ? null : nextHeadingIdx - range.startIdx + 1
+  const withinHardCap = nextHeadingIdx !== -1 && nextHeadingWords !== null && nextHeadingWords <= HARD_MAX_WORDS
+
+  if (startsAtHeading) {
+    if (withinHardCap && nextHeadingWords !== null) {
+      const shortHint =
+        nextHeadingWords < HARD_MIN_WORDS
+          ? `下一章题行前约 ${nextHeadingWords} 字，属原书完整短章，不受硬下限 ${HARD_MIN_WORDS} 限制。`
+          : `约 ${nextHeadingWords} 字。`
+      return {
+        mode: "forced",
+        titleBlock,
+        startsAtHeading,
+        forcedEndIdx: nextHeadingIdx - 1,
+        forcedEndSentence: nextHeadingIdx - range.startIdx,
+        nextHeadingSentence,
+        nextHeadingWords,
+        hints: [
+          `本章起于原书标题块，章末由系统强制确定为下一章题行前一句（句号 ${nextHeadingIdx - range.startIdx}，${shortHint}cutter 只需输出章题与章内分段，无需输出 endSentence。`,
+        ],
+      }
+    }
+    const yieldHint =
+      nextHeadingSentence !== null && nextHeadingWords !== null
+        ? [`提示：下一章题行（句号 ${nextHeadingSentence}）距窗口起点约 ${nextHeadingWords} 字，超出单章硬上限 ${HARD_MAX_WORDS}——强边界让位于字数闸门：本区域需分多次收章，章末句按字数区间自选，章题行仍归下一章起点。`]
+        : []
+    return {
+      mode: "selectable",
+      titleBlock,
+      startsAtHeading,
+      forcedEndIdx: null,
+      forcedEndSentence: null,
+      nextHeadingSentence,
+      nextHeadingWords,
+      hints: yieldHint,
+    }
+  }
+
+  // 窗口内无下一章标题行：章首起点（含无章题书新章）由 cutter 依叙事拟名；
+  // 超长章跨多窗口时起点仍在上一章内部，保持 startsAtHeading=false 并提示沿用上一章同名续章
+  if (nextHeadingIdx === -1) {
+    return {
+      mode: "selectable",
+      titleBlock,
+      startsAtHeading,
+      forcedEndIdx: null,
+      forcedEndSentence: null,
+      nextHeadingSentence,
+      nextHeadingWords,
+      hints: startsAtHeading ? [] : ["当前为上一章延续段（非原书新章起点），章题请沿用上一章名字；请在字数硬区间内选择章末句。"],
+    }
+  }
+
+  // 章中延续段：上一章因超长在章中收章后的剩余部分，且窗口内出现下一章标题行
+  if (withinHardCap) {
+    return {
+      mode: "forced",
+      titleBlock,
+      startsAtHeading,
+      forcedEndIdx: nextHeadingIdx - 1,
+      forcedEndSentence: nextHeadingIdx - range.startIdx,
+      nextHeadingSentence,
+      nextHeadingWords,
+      hints: [
+        `当前为上一章延续段（非原书新章起点），章末由系统强制确定为下一章题行前一句（句号 ${nextHeadingIdx - range.startIdx}）；本章沿用上一章章题（同名续章），窗口内下一章题行留给下一章，cutter 无需输出 endSentence。`,
+      ],
+    }
+  }
+  return {
+    mode: "selectable",
+    titleBlock,
+    startsAtHeading,
+    forcedEndIdx: null,
+    forcedEndSentence: null,
+    nextHeadingSentence,
+    nextHeadingWords,
+    hints: ["当前为上一章延续段（非原书新章起点），章题请沿用上一章名字；请在字数硬区间内选择章末句。"],
+  }
+}
+
+/** 章起点之前（含起点）最近的卷题行即所属卷；全书开头元信息并入第一章时取开头标题块卷题。 */
+function findGoverningVolumeTitle(context: SplitContext, cursor: number): string | null {
+  let governing: string | null = null
+  for (const unit of context.units) {
+    if (unit.start > cursor) break
+    if (unit.volumeHeading) governing = unit.headingTitle
+  }
+  const bookStart = bookStartTitleBlock(context.units, cursor)
+  if (governing === null && bookStart !== null && context.units[bookStart.titleIdx].volumeHeading)
+    governing = context.units[bookStart.titleIdx].headingTitle
+  return governing
+}
+
+/** 窗口起点是否为本章标题块起点（与 resolveChapterBoundary 的 startsAtHeading 同一判定）。 */
+function decisionStartsAtHeading(context: SplitContext, startIdx: number): boolean {
+  return context.units[startIdx]?.heading === true || bookStartTitleBlock(context.units, context.cursor) !== null
 }
 
 /** 校验名字部分并统一合成「第N章 名字」：N 为全书连续数字章序；与上一章同名（同一叙事单元连续章）时统一编号（1）（2）…，上一章未编号时回溯归一其章题。 */
@@ -409,7 +580,7 @@ function titleRepairResult(novelId: string, dryRun: boolean, plan: ReturnType<ty
 export const importSplitTools = {
   import_split_window: defineTool({
     description:
-      "AI 拆章第一步：从原文存档的拆章游标处组一个句流窗口（前文衔接 + 编号句流 + 后文缓冲），供 cutter 选章末句。仅支持以 AI 拆章方式导入的书。",
+      "AI 拆章第一步：从原文存档的拆章游标处组一个句流窗口（前文衔接 + 编号句流 + 后文缓冲），返回绑定存档版本与游标的 window_id，并由系统判定 forced（强制章末）或 selectable（cutter 选章末）。仅支持以 AI 拆章方式导入的书。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
     }),
@@ -426,6 +597,14 @@ export const importSplitTools = {
       if (context.units[startIdx].start !== context.cursor)
         throw toolFailure("gate_blocked", "拆章游标与句流单元不对齐（存档文本可能被外部修改），无法继续组章；请重新以 AI 拆章方式导入。", { code: "cursor_misaligned" })
       const range = locateWindow(context.prefix, context.units, startIdx)
+      const decision = resolveChapterBoundary(context, range)
+      const windowId = windowIdOf(
+        context.novelId,
+        context.archiveTextHash,
+        context.cursor,
+        context.units[range.startIdx].start,
+        context.units[range.endIdx].end,
+      )
       const windowWordCount = context.prefix[context.units[range.endIdx].end] - context.prefix[context.units[range.startIdx].start]
       const remaining = context.prefix[context.text.length] - context.prefix[context.units[range.endIdx].end]
       const nextUnit = range.endIdx + 1 < context.units.length ? context.units[range.endIdx + 1] : undefined
@@ -438,22 +617,10 @@ export const importSplitTools = {
         .reduce<{ order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
       const lines: string[] = ["【前文衔接】", recentText(context.text, context.units, startIdx)]
       lines.push("上一章章题：" + (previousChapter === null ? "无（全书第一章）" : previousChapter.title + "（同一叙事单元的连续章请沿用此名字）"))
-      const bookStartHint = bookStartTitleBlock(context.units, context.cursor)
+      const bookStartHint = decision.titleBlock.bookStart
       if (bookStartHint !== null)
-        lines.push("全书开头元信息块（句号 1-" + bookStartHint.titleIdx + "）并入第一章：本章章题取「" + context.units[bookStartHint.titleIdx].headingTitle + "」，该标题行不构成本章强边界，按字数与叙事收束正常选章末句。")
-      // 强边界可满足性提示（与 extract 同一判定）：让 cutter 预知边界让位或短章豁免
-      let hintScanStart = startIdx + 1
-      while (hintScanStart <= range.endIdx && context.units[hintScanStart].heading) hintScanStart++
-      if (bookStartHint !== null) hintScanStart = bookStartHint.scanStart
-      const firstHeadingIdx = context.units.findIndex((unit, index) => index >= hintScanStart && index <= range.endIdx && unit.heading)
-      if (firstHeadingIdx !== -1) {
-        const boundarySentence = firstHeadingIdx - startIdx + 1
-        const forcedWords = context.prefix[context.units[firstHeadingIdx - 1].end] - context.prefix[context.units[startIdx].start]
-        if (forcedWords > HARD_MAX_WORDS)
-          lines.push("提示：下一章题行（句号 " + boundarySentence + "）距窗口起点约 " + forcedWords + " 字，超出单章硬上限 " + HARD_MAX_WORDS + "——强边界让位于字数闸门：本区域需分多次收章，章末句按字数区间自选，章题行仍归下一章起点。")
-        else if (forcedWords < HARD_MIN_WORDS)
-          lines.push("提示：下一章题行（句号 " + boundarySentence + "）距窗口起点仅约 " + forcedWords + " 字，低于硬下限 " + HARD_MIN_WORDS + "——该区域是原书完整短章，章末句取章题行前一句不受下限限制。")
-      }
+        lines.push("全书开头元信息块（句号 1-" + bookStartHint.titleIdx + "）并入第一章：本章章题取「" + context.units[bookStartHint.titleIdx].headingTitle + "」，该标题行不构成本章强边界。")
+      lines.push(...decision.hints)
       lines.push("", "【句流窗口】（句号 1-" + (range.endIdx - range.startIdx + 1) + "，约 " + windowWordCount + " 字）")
       for (let index = range.startIdx; index <= range.endIdx; index++) {
         const unit = context.units[index]
@@ -491,12 +658,14 @@ export const importSplitTools = {
         lines.push("⚠ 存档警示：窗口内存在超长句流单元（约 " + (oversizeSentence.end - oversizeSentence.start) + " 字，单句正常不超过 " + QUOTE_MAX_OPEN_CHARS + " 字），可能是句末标点缺失；落章后建议人工复核该段。")
       const quoteDiagnosis = diagnoseQuotes(context.text)
       if (quoteDiagnosis !== null) lines.push("", "⚠ " + quoteDiagnosis)
-      lines.push("", "拆章游标 window_cursor=" + context.cursor + "（import_split_extract 与 import_split_commit 的 window_cursor 参数都使用此值，不要估算）。")
+      lines.push("", "窗口句柄 window_id=" + windowId + "（边界模式 " + decision.mode + "；import_split_extract 传此 window_id，无需抄写游标）。")
       return {
         title: "import_split_window",
         output: lines.join("\n"),
         metadata: {
           novel_id: context.novelId,
+          window_id: windowId,
+          boundary_mode: decision.mode,
           window_cursor: context.cursor,
           sentence_count: range.endIdx - range.startIdx + 1,
           window_word_count: windowWordCount,
@@ -510,21 +679,40 @@ export const importSplitTools = {
 
   import_split_extract: defineTool({
     description:
-      "AI 拆章第二步：对 cutter 的组章结论做硬校验（章题强边界、句末、引号闭合、游标一致），切出章文本（原段落 + cutter 分段点重排）并返回落章所需偏移与字数。",
+      "AI 拆章第二步：凭 import_split_window 返回的 window_id，对 cutter 的组章结论做硬校验并生成持久草稿 draft_id。forced 模式由系统唯一确定章末（无需也不采用 end_sentence）；selectable 模式须传 end_sentence。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
-      window_cursor: Schema.Number.annotate({ description: "import_split_window 元数据中的拆章游标" }),
-      end_sentence: Schema.Number.annotate({ description: "章末句号（相对句流窗口，1 起）" }),
+      window_id: Schema.String.annotate({ description: "import_split_window 返回的窗口句柄" }),
+      end_sentence: Schema.optional(Schema.Number.annotate({ description: "selectable 模式必填：章末句号（相对句流窗口，1 起）；forced 模式由系统接管，无需传入" })),
       segments: Schema.optional(Schema.Array(Schema.Number).annotate({ description: "章内新段落起始句号列表（升序，不含 1）" })),
     }),
     execute: async (args, ctx) => {
       const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
-      const cursor = requireInt(args.window_cursor, "window_cursor", 0, context.text.length)
-      if (context.cursor !== cursor)
-        throw toolFailure("gate_blocked", "拆章游标已推进（当前 " + context.cursor + " 不等于窗口 " + cursor + "），窗口过期：请重新执行 import_split_window，不得基于过期窗口切章。", { code: "cursor_advanced" })
-      const range = locateWindow(context.prefix, context.units, alignedStartIdx(context, cursor))
+      const cursor = context.cursor
+      const startIdx = alignedStartIdx(context, cursor)
+      const range = locateWindow(context.prefix, context.units, startIdx)
+      const expectedWindowId = windowIdOf(
+        context.novelId,
+        context.archiveTextHash,
+        cursor,
+        context.units[range.startIdx].start,
+        context.units[range.endIdx].end,
+      )
+      if (args.window_id !== expectedWindowId)
+        throw toolFailure("gate_blocked", "窗口已过期或不属于当前存档游标（游标已推进或存档已变化）：请重新执行 import_split_window 获取最新窗口。", { code: "window_stale" })
+
+      const decision = resolveChapterBoundary(context, range)
       const windowLen = range.endIdx - range.startIdx + 1
-      const endSentence = requireInt(args.end_sentence, "end_sentence", 1, windowLen)
+      if (decision.mode === "forced" && decision.forcedEndSentence === null)
+        throw toolFailure("gate_blocked", "强制边界缺少章末句号，请重新执行 import_split_window。", { code: "boundary_invariant" })
+      const endSentence =
+        decision.mode === "forced"
+          ? decision.forcedEndSentence
+          : args.end_sentence === undefined
+            ? (() => {
+                throw toolFailure("param_error", "当前窗口为 selectable 模式（无唯一强制章末），必须传入 cutter 选择的 end_sentence（1-" + windowLen + "）。")
+              })()
+            : requireInt(args.end_sentence, "end_sentence", 1, windowLen)
       let previousSegment = 0
       for (const segment of args.segments ?? []) {
         const value = requireInt(segment, "segments 项", 2, endSentence)
@@ -532,37 +720,11 @@ export const importSplitTools = {
           throw toolFailure("param_error", "segments 须严格递增：" + value + " 不大于前值 " + previousSegment)
         previousSegment = value
       }
-      // 章题强边界（design D3）：窗口内第一个章题单元（句号至少为 2）处必须收章；
-      // 起点卷题行与其后首个章题行同属本章标题块，强边界扫描从其后再开始；
-      // 全书开头元信息块并入第一章时，强边界扫描从开头标题块之后再开始
-      const bookStart = bookStartTitleBlock(context.units, context.cursor)
-      // 窗口起点的连续标题块（卷题行、无正文的空章题行如孤立「前言」）并入本章标题块：
-      // 强边界扫描从块后第一个章题行开始，空章题行随本章收纳（清洗时可移除）
-      let scanStart = range.startIdx + 1
-      while (scanStart <= range.endIdx && context.units[scanStart].heading) scanStart++
-      if (bookStart !== null) scanStart = bookStart.scanStart
-      let headingSentence: number | null = null
-      for (let index = scanStart; index <= range.endIdx; index++) {
-        if (context.units[index].heading) {
-          headingSentence = index - range.startIdx + 1
-          break
-        }
-      }
-      // 强边界可满足性（design D3 补充）：强制收章点（章题行前一句）字数在硬上限内时强边界生效；
-      // 区域超硬上限意味着一章物理上收纳不下——强边界让位于字数硬闸门，允许区域内收章，
-      // 下一窗口继续该区域（章题行仍归属下一章起点，不会被吞并）
-      const chapterStart = context.units[range.startIdx].start
-      const forcedEndUnit = headingSentence !== null ? context.units[range.startIdx + headingSentence - 2] : undefined
-      const forcedWords = forcedEndUnit !== undefined ? context.prefix[forcedEndUnit.end] - context.prefix[chapterStart] : 0
-      const boundaryEnforced = headingSentence !== null && forcedWords <= HARD_MAX_WORDS
-      if (headingSentence !== null && boundaryEnforced && endSentence !== headingSentence - 1)
-        throw toolFailure(
-          "content_rejected",
-          "章题强边界：句号 " + headingSentence + " 是章题行，原书自带连续章题时章末句必须为其前一句 " + (headingSentence - 1) + "，收到 " + endSentence + "。",
-        )
+
       const endUnit = context.units[range.startIdx + endSentence - 1]
       if (endUnit.heading)
         throw toolFailure("content_rejected", "章末句不能是章题行：章题行属于下一章。")
+      const chapterStart = context.units[range.startIdx].start
       const chapterEnd = endUnit.end
       // 行尾完整行豁免：整行无句末标点的内容（采集广告/联系方式/未完待续等）同样是完整行而非句中，
       // 可作为收章点——行内噪声由 cleaner 清洗移除，不在结构闸门卡死
@@ -575,42 +737,69 @@ export const importSplitTools = {
       const quoteWarning = quoteOpenWarning(context.text, chapterStart, chapterEnd)
       const rawSlice = context.text.slice(chapterStart, chapterEnd)
       const cutOffsets = (args.segments ?? []).map((segment) => context.units[range.startIdx + segment - 1].start - chapterStart)
-      const titleBlock = chapterTitleBlock(context, cursor, range.startIdx)
+      const titleBlock = decision.titleBlock
       const excludedRanges = titleBlock.headingUnits.map((unit) => ({ start: unit.start - chapterStart, end: unit.end - chapterStart }))
       const paragraphs = buildParagraphs(rawSlice, cutOffsets, excludedRanges)
       const chapterText = paragraphs.join("\n\n")
       const rawWordCount = countWords(chapterText)
       if (rawWordCount === 0)
         throw toolFailure("content_rejected", "切出的章文本为空，无法组章。")
-      // 字数硬闸门（用户要求按单章字数区间限定）：超上限一律重切；低于下限仅在后文充足时拒绝，
-      // 临近结尾（后文不足下限）允许小章收尾。拒绝原因反馈给 cutter 重选边界。
       const afterChapter = context.prefix[context.text.length] - context.prefix[chapterEnd]
       if (rawWordCount > HARD_MAX_WORDS)
         throw toolFailure(
           "content_rejected",
           "章字数约 " + rawWordCount + " 超出硬上限 " + HARD_MAX_WORDS + "：请重选更早的章末句（更小的 end_sentence），把超出部分留给下一章。",
         )
-      // 原书完整短章豁免：收章点恰为强边界（章题行前一句）时，该区域是原书自带的一章，
-      // 短于硬下限也如实收纳（与原书章节完整性一致），不强制并章
-      const onForcedBoundary = headingSentence !== null && boundaryEnforced && endSentence === headingSentence - 1
-      if (rawWordCount < HARD_MIN_WORDS && afterChapter >= HARD_MIN_WORDS && !onForcedBoundary)
+      // 强制边界（原书完整短章或超长章延续段收束于下一章题前）豁免短章下限；selectable 临近结尾允许小章
+      if (rawWordCount < HARD_MIN_WORDS && afterChapter >= HARD_MIN_WORDS && decision.mode !== "forced")
         throw toolFailure(
           "content_rejected",
           "章字数约 " + rawWordCount + " 低于硬下限 " + HARD_MIN_WORDS + " 且后文仍有约 " + afterChapter + " 字：请重选更晚的章末句（更大的 end_sentence）。",
         )
       const softHint =
         rawWordCount < SOFT_MIN_WORDS
-          ? "章字数约 " + rawWordCount + "，低于软约束下限 " + SOFT_MIN_WORDS + "：若非临近结尾，请重选边界。"
+          ? "章字数约 " + rawWordCount + "，低于软约束下限 " + SOFT_MIN_WORDS + "。"
           : rawWordCount > SOFT_MAX_WORDS
-            ? "章字数约 " + rawWordCount + "，超出软约束上限 " + SOFT_MAX_WORDS + "：叙事完整性优先，但优先考虑再拆。"
+            ? "章字数约 " + rawWordCount + "，超出软约束上限 " + SOFT_MAX_WORDS + "：叙事完整性优先。"
             : "章字数约 " + rawWordCount + "，在软约束区间内。"
       const startUnit = context.units[range.startIdx]
       const chapterHeadingUnit = titleBlock.chapterHeadingUnit
-      const titleHint = chapterHeadingUnit?.headingTitle ?? null
+      // 章中延续段不采用窗口内下一章的章题，由 cutter 沿用上一章名字编排同名续章
+      const titleHint = decision.startsAtHeading ? (chapterHeadingUnit?.headingTitle ?? null) : null
+      const governingVolumeTitle = findGoverningVolumeTitle(context, cursor)
+      const segments = args.segments ?? []
+      const sourceHash = sha256Hex(chapterText)
+      const draftId = sha256Hex(
+        JSON.stringify([context.novelId, context.archiveTextHash, cursor, chapterEnd, segments, sourceHash]),
+      )
+      const titleBlockJson = JSON.stringify({
+        heading_ranges: titleBlock.headingUnits.map((unit) => ({ start: unit.start, end: unit.end })),
+        chapter_heading: titleHint,
+        volume_title: governingVolumeTitle,
+      })
+      const db = getDb(ctx.directory)
+      db.insert(NovelSplitDraftTable)
+        .values({
+          id: draftId,
+          novel_id: context.novelId,
+          archive_text_hash: context.archiveTextHash,
+          window_id: expectedWindowId,
+          window_cursor: cursor,
+          end_offset: chapterEnd,
+          raw_word_count: rawWordCount,
+          source_hash: sourceHash,
+          segments_json: JSON.stringify(segments),
+          title_block_json: titleBlockJson,
+          status: "active",
+          created_at: Date.now(),
+        })
+        .onConflictDoNothing()
+        .run()
+
       return {
         title: "import_split_extract",
         output: [
-          "已切出章文本：约 " + rawWordCount + " 字、" + paragraphs.length + " 段。",
+          "已生成组章草稿 draft_id=" + draftId + "（目标书籍 novel_id=" + context.novelId + "）：约 " + rawWordCount + " 字、" + paragraphs.length + " 段（边界模式 " + decision.mode + "）。",
           softHint,
           ...(quoteWarning !== null ? [quoteWarning] : []),
           ...(startUnit.volumeHeading ? ["本窗口以卷题「" + startUnit.headingTitle + "」开篇：卷由执行器自动创建并归属本章，卷题行不进入章正文。"] : []),
@@ -618,12 +807,16 @@ export const importSplitTools = {
             ? isPureOrdinalHeading(titleHint)
               ? "存档章题（title_hint）：" + titleHint + "（纯序号章题：title 拟 4-12 字名字部分，执行器将按全书连续章序合成「第N章 名字」）。"
               : "存档章题（title_hint）：" + titleHint
-            : "本窗口无存档章题，章题由 cutter 拟定（只传 4-12 字名字部分，「第N章」序号与同名编号由执行器统一编排）。",
-          "落章参数（import_split_commit 直接使用，逐字照抄不要估算）：novel_id=" + context.novelId + "，window_cursor=" + cursor + "，end_offset=" + chapterEnd + "，raw_word_count=" + rawWordCount + "。",
-          "下一步：将章节全文交给 cleaner 单读修复（错字/噪声/段落，保留段落结构），修复后以上述落章参数调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%。",
+            : decision.startsAtHeading
+              ? "本窗口无存档章题，章题由 cutter 拟定（只传 4-12 字名字部分，「第N章」序号与同名编号由执行器统一编排）。"
+              : "本窗口为上一章延续段：commit 的 title 请沿用上一章名字（执行器自动编排同名续章序号）。",
+          "下一步：将章节全文交给 cleaner 单读修复（错字/噪声/段落，保留段落结构），修复后仅以 draft_id、title、content 调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%，超限自动按存档无标题正文回退并记录待补清洗。",
         ].join("\n"),
         metadata: {
           novel_id: context.novelId,
+          draft_id: draftId,
+          window_id: expectedWindowId,
+          boundary_mode: decision.mode,
           window_cursor: cursor,
           end_offset: chapterEnd,
           raw_word_count: rawWordCount,
@@ -638,80 +831,131 @@ export const importSplitTools = {
 
   import_split_commit: defineTool({
     description:
-      "AI 拆章第三步：以 cleaner 修复后的章文本落章（导入语义：draft、初始正文直接计字数，卷题行自动建卷归属），校验字数偏差不超过 10% 与游标一致性，同事务推进拆章游标。",
+      "AI 拆章第三步：凭 extract 返回的 draft_id 与 cleaner 修复后的章文本落章（导入语义：draft、卷题行自动建卷归属），同事务消费草稿并推进游标；相同草稿与内容精确重试返回原章节。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
-      title: Schema.String.annotate({ description: "章题：存档章题书以存档章题为准；拟题书只传 4-12 字名字部分，「第N章」序号与同名（k）编号由执行器统一编排" }),
+      draft_id: Schema.String.annotate({ description: "import_split_extract 返回的草稿句柄" }),
+      title: Schema.String.annotate({ description: "章题：存档章题书以存档章题为准；拟题书或超长章延续段只传 4-12 字名字部分，序号与同名（k）编号由执行器统一编排" }),
       content: Schema.String.annotate({ description: "cleaner 修复后的章正文（保留 extract 返回的段落结构）" }),
-      window_cursor: Schema.Number.annotate({ description: "import_split_extract 元数据中的窗口游标" }),
-      end_offset: Schema.Number.annotate({ description: "import_split_extract 元数据中的章末偏移" }),
-      raw_word_count: Schema.Number.annotate({ description: "import_split_extract 元数据中的原章字数" }),
     }),
     execute: async (args, ctx) => {
-      const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
-      const cursor = requireInt(args.window_cursor, "window_cursor", 0, context.text.length)
-      const endOffset = requireInt(args.end_offset, "end_offset", 1, context.text.length)
-      if (endOffset <= cursor)
-        throw toolFailure("param_error", "end_offset 必须大于 window_cursor：" + endOffset + " 不大于 " + cursor + "，游标不得倒退。")
-      if (context.cursor !== cursor)
-        throw toolFailure("gate_blocked", "拆章游标已推进（当前 " + context.cursor + " 不等于窗口 " + cursor + "）：该章可能已落库或窗口过期，请重新执行 import_split_window，不得重复落章。", { code: "cursor_advanced" })
-      const slice = context.text.slice(cursor, endOffset)
-      const startIdx = context.units.findIndex((unit) => unit.start === cursor)
-      const titleBlock = chapterTitleBlock(context, cursor, startIdx)
-      const sourceParagraphs = buildParagraphs(
-        slice,
-        [],
-        titleBlock.headingUnits.map((unit) => ({ start: unit.start - cursor, end: unit.end - cursor })),
+      if (
+        Object.prototype.hasOwnProperty.call(args, "window_cursor") ||
+        Object.prototype.hasOwnProperty.call(args, "end_offset") ||
+        Object.prototype.hasOwnProperty.call(args, "raw_word_count")
       )
-      const trimmedSlice = slice.trimEnd()
-      const lastChar = trimmedSlice.at(-1)
-      const trimmedEnd = cursor + trimmedSlice.length
-      const lineFinal = trimmedEnd >= context.text.length || context.text[trimmedEnd] === "\n" || context.text[trimmedEnd] === "\r"
-      if (lastChar === undefined || (!SENTENCE_CUT_CHARS.has(lastChar) && !lineFinal))
-        throw toolFailure("content_rejected", "落章硬校验失败：章末偏移不在句末标点之后且非行尾完整行。")
-      const quoteWarning = quoteOpenWarning(context.text, cursor, endOffset)
-      const sliceWordCount = countWords(sourceParagraphs.join("\n\n"))
-      const rawWordCount = requireInt(args.raw_word_count, "raw_word_count", 1, Number.MAX_SAFE_INTEGER)
-      if (rawWordCount !== sliceWordCount)
-        throw toolFailure("param_error", "raw_word_count 与存档切片字数不符：应为 " + sliceWordCount + "，收到 " + rawWordCount + "。请使用 import_split_extract 返回的元数据。")
+        throw toolFailure("param_error", "旧版落章参数已废弃（window_cursor/end_offset/raw_word_count）：请重新取窗并用 draft_id、title、content 调用。")
+      const targetNovelId = await resolveTargetNovelId(args.novel_id ?? "", ctx.directory, ctx.sessionID)
+      const db = getDb(ctx.directory)
+      const draft = db.select().from(NovelSplitDraftTable).where(eq(NovelSplitDraftTable.id, args.draft_id)).get()
+      if (draft === undefined)
+        throw toolFailure("not_found", "未找到组章草稿（draft_id=" + args.draft_id + "）：请重新执行 import_split_window 与 import_split_extract。", { code: "draft_not_found" })
+      if (draft.novel_id !== targetNovelId)
+        throw toolFailure("param_error", "草稿 " + draft.id + " 不属于当前目标书籍（" + targetNovelId + "），禁止跨书落章。", { code: "cross_novel_draft" })
+      const context = await loadSplitContext(targetNovelId, ctx.directory, ctx.sessionID)
+
       const title = args.title.trim()
       if (title.length === 0) throw toolFailure("param_error", "章题不能为空。")
       const rawContent = args.content.trim()
       if (rawContent.length === 0) throw toolFailure("param_error", "章正文不能为空。")
-      // 段落归一：换行即段落边界（与存档归一约定一致），统一为空行分段，段间空行必须保留
+
+      const slice = context.text.slice(draft.window_cursor, draft.end_offset)
+      const startIdx = context.units.findIndex((unit) => unit.start === draft.window_cursor)
+      const titleBlock = chapterTitleBlock(context, draft.window_cursor, startIdx)
+      const sourceParagraphs = buildParagraphs(
+        slice,
+        [],
+        titleBlock.headingUnits.map((unit) => ({ start: unit.start - draft.window_cursor, end: unit.end - draft.window_cursor })),
+      )
       const cleanedParagraphs = stripCleanerTitleArtifacts(
         rawContent.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0),
         sourceParagraphs,
       )
+      const commitRequestHash = sha256Hex(JSON.stringify([title, cleanedParagraphs]))
+
+      // 精确重试优先于游标检查：已消费草稿相同请求直接返回首次章节，不新增任何写入
+      if (draft.status === "consumed") {
+        if (draft.commit_request_hash !== commitRequestHash || draft.chapter_id === null)
+          throw toolFailure("state_conflict", "草稿已消费，且本次章题或正文与首次提交不一致，禁止覆盖首次落章结果。", { code: "draft_conflict" })
+        const saved = db.select().from(ChapterTable).where(eq(ChapterTable.id, draft.chapter_id)).get()
+        if (saved === undefined)
+          throw toolFailure("state_conflict", "草稿已消费但对应章节不存在（可能已被删除），请从当前游标重新取窗。", { code: "draft_chapter_missing" })
+        const remaining = context.prefix[context.text.length] - context.prefix[draft.end_offset]
+        return {
+          title: "import_split_commit",
+          output: "第 " + saved.order + " 章已创建（draft）：" + saved.title + "，约 " + saved.word_count + " 字。拆章游标推进至 " + draft.end_offset + "，剩余约 " + remaining + " 字（精确重试返回原章节）。",
+          metadata: {
+            novel_id: context.novelId,
+            chapter_id: saved.id,
+            volume_id: saved.volume_id,
+            order: saved.order,
+            word_count: saved.word_count,
+            split_cursor: context.cursor,
+            remaining_word_count: remaining,
+            clean_fallback: saved.split_cleaning_pending !== null,
+            retried: true,
+          },
+        }
+      }
+      if (draft.status === "stale")
+        throw toolFailure("gate_blocked", "拆章游标已推进，草稿已过期（stale）：请重新执行 import_split_window 从当前游标取窗。", { code: "draft_stale" })
+      if (context.archiveTextHash !== draft.archive_text_hash)
+        throw toolFailure("state_conflict", "原文存档已变化（archive_modified），草稿失效，请重新取窗。", { code: "archive_modified" })
+      if (context.cursor !== draft.window_cursor)
+        throw toolFailure("gate_blocked", "拆章游标已推进（当前 " + context.cursor + " 不等于草稿游标 " + draft.window_cursor + "），窗口过期，请重新执行 import_split_window。", { code: "cursor_advanced" })
+
+      const trimmedSlice = slice.trimEnd()
+      const lastChar = trimmedSlice.at(-1)
+      const trimmedEnd = draft.window_cursor + trimmedSlice.length
+      const lineFinal = trimmedEnd >= context.text.length || context.text[trimmedEnd] === "\n" || context.text[trimmedEnd] === "\r"
+      if (lastChar === undefined || (!SENTENCE_CUT_CHARS.has(lastChar) && !lineFinal))
+        throw toolFailure("content_rejected", "落章硬校验失败：章末偏移不在句末标点之后且非行尾完整行。")
+      const quoteWarning = quoteOpenWarning(context.text, draft.window_cursor, draft.end_offset)
+      const rawWordCount = draft.raw_word_count
       const cleanedWordCount = countWords(cleanedParagraphs.join("\n\n"))
       const deviation = Math.abs(cleanedWordCount - rawWordCount) / rawWordCount
-      // 偏差超限保底：多为模型转写长文被提供方截断（隐晦内容过滤），同一转写通道重试必然复现——
-      // 按存档原文落章（拆分优先、清洗可后续补做），不再拒绝卡死
       const fallback = deviation > CLEAN_WORD_DEVIATION
       const paragraphs = fallback ? sourceParagraphs : cleanedParagraphs
       const content = paragraphs.join("\n\n")
       const longestParagraph = Math.max(...paragraphs.map((paragraph) => countWords(paragraph)))
-      if (!fallback && longestParagraph > MAX_PARAGRAPH_WORDS)
+      if (!fallback && longestParagraph > CLEAN_MAX_PARAGRAPH_WORDS)
         throw toolFailure(
           "content_rejected",
-          "落章段落校验失败：最长段约 " + longestParagraph + " 字超过 " + MAX_PARAGRAPH_WORDS + "。请让 cleaner 按对话轮次与场景转换细分段落（分段不改正文文字）后重新提交。",
+          "落章段落校验失败：最长段约 " + longestParagraph + " 字超过 " + CLEAN_MAX_PARAGRAPH_WORDS + "。请让 cleaner 按对话轮次与场景转换细分段落（分段不改正文文字）后重新提交。",
         )
       const wordCount = countWords(content)
-      const fallbackWarning = fallback
-        ? "⚠ 清洗文本偏差 " + (deviation * 100).toFixed(1) + "% 超限（原章约 " + rawWordCount + " 字，转写后约 " + cleanedWordCount + " 字，疑似模型转写长文被截断）：已按存档原文落章保底，本章清洗未完成——请记入进度笔记，后续用整理流程补清洗。"
+      const now = Date.now()
+      const splitCleaningPending = fallback
+        ? JSON.stringify({
+            reason: "word_deviation",
+            raw_word_count: rawWordCount,
+            cleaned_word_count: cleanedWordCount,
+            fallback_hash: sha256Hex(content),
+            created_at: now,
+          })
         : null
-      const bookStart = titleBlock.bookStart
-      const chapterHeadingUnit = titleBlock.chapterHeadingUnit
-      // 治理卷：章起点之前（含起点）最近的卷题行；章不得跨卷题（强边界），故起点前最近卷题即所属卷
-      let governingVolumeTitle: string | null = null
-      for (const unit of context.units) {
-        if (unit.start > cursor) break
-        if (unit.volumeHeading) governingVolumeTitle = unit.headingTitle
-      }
-      // 全书开头元信息并入第一章：标题块含卷题时归属该卷（与快速拆章 preamble 并入首章一致）
-      if (governingVolumeTitle === null && bookStart !== null && context.units[bookStart.titleIdx].volumeHeading)
-        governingVolumeTitle = context.units[bookStart.titleIdx].headingTitle
-      const chapter = withTransaction(getDb(ctx.directory), (tx) => {
+      const chapterHeadingUnit = decisionStartsAtHeading(context, startIdx) ? titleBlock.chapterHeadingUnit : undefined
+      const governingVolumeTitle = findGoverningVolumeTitle(context, draft.window_cursor)
+
+      const chapter = withTransaction(db, (tx) => {
+        const lockedDraft = tx.select().from(NovelSplitDraftTable).where(eq(NovelSplitDraftTable.id, draft.id)).get()
+        const lockedArchive = tx.select().from(NovelArchiveTable).where(eq(NovelArchiveTable.novel_id, context.novelId)).get()
+        if (lockedDraft === undefined || lockedDraft.status !== "active")
+          throw toolFailure("state_conflict", "草稿已被并发消费或失效，请重新读取章节状态。", { code: "draft_conflict" })
+        if (lockedArchive === undefined || lockedArchive.split_cursor !== draft.window_cursor)
+          throw toolFailure("gate_blocked", "拆章游标已推进，草稿过期，请重新执行 import_split_window。", { code: "cursor_advanced" })
+        // 带当前游标条件的乐观更新：并发下只有一个提交能推进游标
+        const advanced: unknown = tx
+          .update(NovelArchiveTable)
+          .set({ split_cursor: draft.end_offset, updated_at: now })
+          .where(and(eq(NovelArchiveTable.novel_id, context.novelId), eq(NovelArchiveTable.split_cursor, draft.window_cursor)))
+          .run()
+        // bun/node 双驱动的 run() 返回类型不同；事务内已校验 lockedArchive.split_cursor 且写事务串行化，
+        // 驱动暴露 changes 时再做一次乐观锁行数断言。
+        if (typeof advanced === "object" && advanced !== null && "changes" in advanced && Number(advanced.changes) !== 1)
+          throw toolFailure("gate_blocked", "拆章游标并发冲突，请重新执行 import_split_window。", { code: "cursor_advanced" })
+
+        importSplitCommitFault.current?.("before_volume")
         const existing = tx
           .select({ id: ChapterTable.id, order: ChapterTable.order, title: ChapterTable.title })
           .from(ChapterTable)
@@ -719,14 +963,11 @@ export const importSplitTools = {
           .all()
         const previous = existing.reduce<{ id: string; order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
         const nextOrder = (previous?.order ?? 0) + 1
-        // 数字章序取既有章题最大编号 +1：序章/番外等特殊章题不占号，全书章序连贯
         const nextNumber = existing.reduce((max, row) => Math.max(max, chapterTitleNumber(row.title) ?? 0), 0) + 1
-        // 章题统一编排：存档章题取名字按全书章序重排（特殊章题原样）；拟题书由执行器编排序号与同名编号
         const composed =
           chapterHeadingUnit !== undefined
             ? composeFromArchiveHeading(chapterHeadingUnit.headingTitle, title, nextNumber, previous)
             : composeImportTitle(title, nextNumber, previous)
-        // 分卷归属：卷题行懒创建（同书同名卷复用），卷前章保持无卷归属
         const volumeId =
           governingVolumeTitle === null
             ? null
@@ -737,29 +978,46 @@ export const importSplitTools = {
                 .all()[0]?.id ?? createVolumeTx(tx, context.novelId, governingVolumeTitle))
         if (composed.previousTitle !== null && previous !== null)
           tx.update(ChapterTable)
-            .set({ title: composed.previousTitle, updated_at: Date.now() })
+            .set({ title: composed.previousTitle, updated_at: now })
             .where(eq(ChapterTable.id, previous.id))
             .run()
-        const id = createChapterTx(tx, context.novelId, composed.title, nextOrder, volumeId, content)
-        tx.update(NovelArchiveTable)
-          .set({ split_cursor: endOffset, updated_at: Date.now() })
-          .where(eq(NovelArchiveTable.novel_id, context.novelId))
+        const id = createChapterTx(tx, context.novelId, composed.title, nextOrder, volumeId, content, splitCleaningPending)
+        importSplitCommitFault.current?.("after_chapter")
+        importSplitCommitFault.current?.("before_draft_settle")
+        tx.update(NovelSplitDraftTable)
+          .set({ status: "consumed", chapter_id: id, commit_request_hash: commitRequestHash, settled_at: now })
+          .where(and(eq(NovelSplitDraftTable.id, draft.id), eq(NovelSplitDraftTable.status, "active")))
+          .run()
+        // 游标推进后，同书早于新游标的未消费活动草稿全部标记过期（保留窄元数据供审计）
+        tx.update(NovelSplitDraftTable)
+          .set({ status: "stale", settled_at: now })
+          .where(
+            and(
+              eq(NovelSplitDraftTable.novel_id, context.novelId),
+              eq(NovelSplitDraftTable.status, "active"),
+              lt(NovelSplitDraftTable.window_cursor, draft.end_offset),
+            ),
+          )
           .run()
         return { id, title: composed.title, renumbered: composed.previousTitle !== null, volumeId, volumeTitle: governingVolumeTitle }
       })
-      const [row] = getDb(ctx.directory)
+      await scanReferences(db, context.novelId, "chapter", chapter.id, "content", content)
+      const [row] = db
         .select({ order: ChapterTable.order, word_count: ChapterTable.word_count })
         .from(ChapterTable)
         .where(eq(ChapterTable.id, chapter.id))
         .all()
-      const remaining = context.prefix[context.text.length] - context.prefix[endOffset]
+      const remaining = context.prefix[context.text.length] - context.prefix[draft.end_offset]
+      const fallbackWarning = fallback
+        ? "⚠ 清洗文本偏差 " + (deviation * 100).toFixed(1) + "% 超限（原章约 " + rawWordCount + " 字，转写后约 " + cleanedWordCount + " 字，疑似模型转写长文被截断）：已按存档原文落章保底，本章已持久标记待补清洗（split_cleaning_pending），后续用 update_chapter(resolve_split_cleaning=true) 补清洗，MUST NOT 反复重试转写。"
+        : null
       return {
         title: "import_split_commit",
         output: [
           "第 " + (row?.order ?? "?") + " 章已创建（draft）：" + chapter.title + "，约 " + wordCount + " 字" +
             (chapter.volumeTitle !== null ? "，归属卷「" + chapter.volumeTitle + "」" : "") + "。" +
             (chapter.renumbered ? "上一章与本章同名，已统一编号为（1）（2）。" : ""),
-          "拆章游标推进至 " + endOffset + "，剩余约 " + remaining + " 字" + (remaining === 0 ? "，全书组章完成。" : "。"),
+          "拆章游标推进至 " + draft.end_offset + "，剩余约 " + remaining + " 字" + (remaining === 0 ? "，全书组章完成。" : "。"),
           ...(quoteWarning !== null ? [quoteWarning] : []),
           ...(fallbackWarning !== null ? [fallbackWarning] : []),
         ].join("\n"),
@@ -769,10 +1027,12 @@ export const importSplitTools = {
           volume_id: chapter.volumeId,
           order: row?.order ?? null,
           word_count: wordCount,
-          split_cursor: endOffset,
+          split_cursor: draft.end_offset,
           remaining_word_count: remaining,
           quote_warning: quoteWarning,
           clean_fallback: fallback,
+          split_cleaning_pending: splitCleaningPending !== null,
+          retried: false,
         },
       }
     },
