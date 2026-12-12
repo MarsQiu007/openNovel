@@ -34,10 +34,13 @@ import {
   deriveCallOccurrenceID,
   deriveEvidenceID,
   deriveTurnOccurrenceID,
+  classifyFailureFacts,
   isRecord,
+  shouldDocumentCallFailure,
   redactParamIdentifiers,
   redactSummary,
   redactToolFailed,
+  type ToolInsightDisposition,
   type ToolInsightEvidence,
 } from "./evidence.js"
 import { detect, type DetectionKind, type TrajectoryCall } from "./detector.js"
@@ -56,7 +59,6 @@ import {
   deriveSignalOccurrenceID,
 } from "./signal-store.js"
 import { findToolInsightVerifyAdapter } from "./verify.js"
-import { isToolErrorCategory } from "../v2/effect/tool-failure.js"
 import type { PluginContext } from "../v2/effect/context.js"
 
 /** 反复修改信号的兴趣工具：连续成功达到阈值提示同目标反复修改 */
@@ -94,8 +96,8 @@ interface TurnWindow {
   agent?: string
   model?: string
   calls: TrajectoryCall[]
-  /** 本 turn 已落盘失败证据的 callID → 失败类别：turn 关闭时按它用一致指纹补齐轨迹 */
-  failedCalls: Map<string, string>
+  /** 本 turn 已落盘失败证据的 callID → 类别与处置：turn 关闭时仅对需建档类别补齐轨迹 */
+  failedCalls: Map<string, { errorCategory: string; disposition: ToolInsightDisposition }>
   /** 同工具未完成 callID → 发出序号：批量兄弟配对（D6） */
   inFlightByTool: Map<string, Map<string, number>>
   /** step.ended/failed 已处理过补齐：跨流重复 settle 不重复落补齐轨迹 */
@@ -299,14 +301,16 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
   ) => {
     const tool = info?.tool ?? "unknown"
     const fields = redactToolFailed(tool, error)
+    const classification = classifyFailureFacts(fields)
+    fields.disposition = classification.disposition
+    if (classification.signature !== undefined) fields.errorSignature = classification.signature
     if (info?.paramKeys?.length) fields.paramKeys = info.paramKeys
     // 脱敏标识符摘要（D10）：与 paramKeys 并存，定位失败目标对象；完整参数值不落盘
     if (info?.identifiers !== undefined) fields.paramIdentifiers = info.identifiers
     const fingerprintInput: ToolInsightFingerprintInput = {
       tool,
       scenario: "tool_failure",
-      errorCategory:
-        typeof fields.errorType === "string" && isToolErrorCategory(fields.errorType) ? fields.errorType : "unknown",
+      errorCategory: classification.errorCategory,
     }
     const fingerprintHash = issueFingerprint(fingerprintInput)
     const evidenceID = deriveEvidenceID({ projectID, eventID: envelopeID, kind: "tool_failed" })
@@ -330,16 +334,20 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
       if (appended.reason !== "duplicate") warnOnce(warnings, `失败证据落盘未完成（${appended.reason}），本条跳过`)
       return undefined
     }
-    await ingestEvidenceIssue(ctx2.file, paths, {
-      fingerprint: fingerprintHash,
-      evidenceID,
-      occurrenceID,
-      evidenceKind: "tool_failed",
-      occurredAt: ts,
-      facts: fingerprintInput,
-    })
-    input.onDocumented?.(fingerprintHash, sessionID)
-    return occurrenceID
+    // 正常守卫拒绝与预期不存在只保留客观证据，不在首次发生时自动建立工具缺陷文档；
+    // 同一回合反复无效操作仍由 recordTurnDetection 的轨迹检测建档。
+    if (shouldDocumentCallFailure(classification.disposition)) {
+      await ingestEvidenceIssue(ctx2.file, paths, {
+        fingerprint: fingerprintHash,
+        evidenceID,
+        occurrenceID,
+        evidenceKind: "tool_failed",
+        occurredAt: ts,
+        facts: fingerprintInput,
+      })
+      input.onDocumented?.(fingerprintHash, sessionID)
+    }
+    return { occurrenceID, ...classification }
   }
 
   /** 六类形状归纳：失败/成功时刻按本 turn 的轨迹判定检测类别，未命中返回 undefined */
@@ -434,7 +442,9 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
       // settled 防跨流重复 settle 的重复补齐（step.ended 与 step.failed 可能都到达）
       if (turn.settled === true) return
       turn.settled = true
-      for (const [callID, errorCategory] of turn.failedCalls) {
+      for (const [callID, failure] of turn.failedCalls) {
+        if (!shouldDocumentCallFailure(failure.disposition)) continue
+        const errorCategory = failure.errorCategory
         const info = callByKey.get(callKey(opened.projectID, properties.sessionID, callID))
         const tool = info?.tool ?? "unknown"
         const fingerprintHash = issueFingerprint({
@@ -620,13 +630,19 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
       if (opened === undefined) return
       const { projectID } = opened
       const key = callKey(projectID, properties.sessionID, properties.callID)
-      const info = callByKey.get(key)
+      let info = callByKey.get(key)
+      if (info === undefined && ctx.session.lookupToolCall !== undefined) {
+        // 重启丢失内存 CallInfo：按 sessionID + callID 只读回查持久会话记录，不猜同轮其他工具
+        const recovered = await ctx.session.lookupToolCall(properties.sessionID, properties.callID).catch(() => undefined)
+        if (recovered !== undefined) {
+          info = { tool: recovered.tool, paramKeys: [], turnID: recovered.turnID, issueSeq: ++issueSeqCounter, batchIssued: false }
+          callByKey.set(key, info)
+          boundedSet(callByKey, MAX_CALLS)
+        }
+      }
       const tool = info?.tool ?? "unknown"
       const failureFields = redactToolFailed(tool, properties.error)
-      const errorCategory =
-        typeof failureFields.errorType === "string" && isToolErrorCategory(failureFields.errorType)
-          ? failureFields.errorType
-          : "unknown"
+      const { errorCategory } = classifyFailureFacts(failureFields)
       const turn = windowFor(properties.sessionID, properties.assistantMessageID)
       const overlapped = info !== undefined && isBatchMember(turn, tool, properties.callID, info)
       turn.calls.push({
@@ -639,8 +655,8 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
       })
       removeFromInFlight(turn, properties.callID)
 
-      // 客观证据先行：失败恒落 tool_failed 证据并按单次调用问题建档
-      const occurrenceID = await recordCallFailure(
+      // 客观证据先行：失败恒落 tool_failed 证据；需建档类别同步建立单次调用问题
+      const recorded = await recordCallFailure(
         ctx,
         opened.paths,
         projectID,
@@ -651,7 +667,8 @@ export function createCollectorState(input: WatchToolInsightInput): CollectorSta
         envelopeID,
         Date.now(),
       )
-      if (occurrenceID !== undefined) turn?.failedCalls.set(properties.callID, errorCategory)
+      if (recorded !== undefined)
+        turn?.failedCalls.set(properties.callID, { errorCategory: recorded.errorCategory, disposition: recorded.disposition })
 
       // 六类形状归纳：重复/恢复失败在失败时刻即可判定
       const shape = classifyShape(properties.sessionID, properties.assistantMessageID, tool, "failed")

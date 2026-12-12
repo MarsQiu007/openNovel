@@ -29,6 +29,7 @@ import { openToolInsightGate } from "./gate.js"
 import { issueFingerprint, type ToolInsightFingerprintInput } from "./issue-doc.js"
 import { ingestEvidenceIssue, readIssueMeta, requestReorganize } from "./issue-store.js"
 import type { ToolInsightRetest } from "./retest.js"
+import { previewFailedRecovery } from "./recovery.js"
 import { listSignals, toUpgradedEvidenceFields, type ToolInsightSignal } from "./signal-store.js"
 import type { ToolInsightOwnership } from "./ownership.js"
 import type { FileDomain } from "../v2/effect/file.js"
@@ -56,15 +57,20 @@ export function createToolInsightTool(deps: {
   enqueue: (fingerprint: string, sessionID?: string) => void
   /** 隔离复测编排引擎（任务 5.2-5.4）：prepare_retest/run_retest/record_manual_result 委托给它 */
   retest: ToolInsightRetest
+  /** 一次确认后的失败恢复批次（缺省时 resume_failed 动作报告不可用） */
+  resumeFailed?: (input?: { fingerprints?: readonly string[] }) => Promise<{
+    items: Array<{ fingerprint: string; status: "organized" | "failed" | "skipped"; reason?: string }>
+  }>
 }) {
   return defineTool({
     description:
-      "记录、补充或重新整理工具改进问题（工具改进日志）。action=record 记录新问题：无报错的繁琐操作、理解偏差、写作之外的交互问题都可以，feedback 描述用户目标与实际体验；正文片段必须用 content_exception 字段单独提交（显式同意本地保留），不能混入 feedback。action=supplement 按 fingerprint 向既有问题补充反馈，沿用原发生实例不增加出现次数，只有明确报告新一次发生时才传 new_occurrence=true。action=reorganize 按 fingerprint 触发重新整理：每次都必须经原会话系统确认，本次仅创建一次后台整理和模型请求，不形成永久授权；确认后全部证据重新生成原因假设与改进建议。action=prepare_retest 按 fingerprint 准备确定性复测案例（只写案例文档预览，不确认不执行）。action=run_retest 按 fingerprint 在隔离临时项目中自动复测：runs 为 1–20 整数、fix_version 非空，执行前须经用户系统确认，未确认不执行任何事。action=record_manual_result 按 fingerprint 留痕人工验证结论（passed 与 fix_version 必填）。action=list_signals 只展示负反馈信号 ID、时间、目标范围、反馈类别和升级状态，不展示提示原文或附件；action=upgrade_signal 必须由用户确认后调用，把已确认信号升级为 user_report，同一信号只升级一次。signals.jsonl 不保存完整对话原文、正文、附件或敏感信息，升级反馈仍走脱敏截断和正文授权规则。全部动作都不修改任何写作数据。",
+      "记录、补充或重新整理工具改进问题（工具改进日志）。action=record 记录新问题：无报错的繁琐操作、理解偏差、写作之外的交互问题都可以，feedback 描述用户目标与实际体验；正文片段必须用 content_exception 字段单独提交（显式同意本地保留），不能混入 feedback。action=supplement 按 fingerprint 向既有问题补充反馈，沿用原发生实例不增加出现次数，只有明确报告新一次发生时才传 new_occurrence=true。action=reorganize 按 fingerprint 触发重新整理：每次都必须经原会话系统确认，本次仅创建一次后台整理和模型请求，不形成永久授权；确认后全部证据重新生成原因假设与改进建议。action=resume_failed 恢复失败归因：可选 fingerprints 指定失败指纹集合（缺省为全部失败项），先预览数量与最大模型请求数（每项最多 2 次尝试），经当次系统确认后串行恢复，仅继续剩余 pending 证据，不重跑已整理证据。action=prepare_retest 按 fingerprint 准备确定性复测案例（只写案例文档预览，不确认不执行）。action=run_retest 按 fingerprint 在隔离临时项目中自动复测：runs 为 1–20 整数、fix_version 非空，执行前须经用户系统确认，未确认不执行任何事。action=record_manual_result 按 fingerprint 留痕人工验证结论（passed 与 fix_version 必填）。action=list_signals 只展示负反馈信号 ID、时间、目标范围、反馈类别和升级状态，不展示提示原文或附件；action=upgrade_signal 必须由用户确认后调用，把已确认信号升级为 user_report，同一信号只升级一次。signals.jsonl 不保存完整对话原文、正文、附件或敏感信息，升级反馈仍走脱敏截断和正文授权规则。全部动作都不修改任何写作数据。",
     args: Schema.Struct({
       action: Schema.Literals([
         "record",
         "supplement",
         "reorganize",
+        "resume_failed",
         "prepare_retest",
         "run_retest",
         "record_manual_result",
@@ -97,6 +103,9 @@ export function createToolInsightTool(deps: {
         Schema.String.annotate({ description: "run_retest/record_manual_result 专用：非空修复版本" }),
       ),
       passed: Schema.optional(Schema.Boolean.annotate({ description: "record_manual_result 专用：人工验证是否通过" })),
+      fingerprints: Schema.optional(
+        Schema.Array(Schema.String).annotate({ description: "resume_failed 专用：要恢复的失败问题指纹列表；缺省为全部失败项" }),
+      ),
       signal_ids: Schema.optional(
         Schema.Array(Schema.String).annotate({ description: "upgrade_signal 专用：已确认的负反馈信号 ID 列表" }),
       ),
@@ -109,6 +118,7 @@ export function createToolInsightTool(deps: {
         args.action !== "record" &&
         args.action !== "list_signals" &&
         args.action !== "upgrade_signal" &&
+        args.action !== "resume_failed" &&
         args.fingerprint === undefined
       ) {
         return {
@@ -138,6 +148,42 @@ export function createToolInsightTool(deps: {
       const paths = opened.paths
       const file = deps.file
       const ts = Date.now()
+
+      if (args.action === "resume_failed") {
+        if (deps.resumeFailed === undefined) {
+          return { title: "tool_insight", output: "当前宿主未装配失败恢复能力，本次未修改任何状态。" }
+        }
+        const requested = args.fingerprints === undefined ? undefined : [...new Set(args.fingerprints)]
+        if (requested !== undefined && requested.some((fp) => !/^[0-9a-f]{16}$/.test(fp))) {
+          return { title: "tool_insight", output: "fingerprints 含非法指纹格式：本次未修改任何状态。" }
+        }
+        const preview = previewFailedRecovery(paths, requested)
+        if (preview.totalFingerprints === 0) {
+          return { title: "tool_insight", output: "当前没有可恢复的失败归因任务。", metadata: { action: "resume_failed", total: 0 } }
+        }
+        const targets = preview.targets.map((target) => target.fingerprint)
+        const confirmed =
+          (await ctx.confirmReorganize?.({
+            fingerprint: targets[0]!,
+            fingerprints: targets,
+            maxRequests: preview.maxModelRequests,
+          })) === true
+        if (!confirmed) {
+          return {
+            title: "tool_insight",
+            output: `失败恢复未确认：${preview.totalFingerprints} 个目标（最多 ${preview.maxModelRequests} 次模型请求）均未修改，pending、整理代次与原始证据保持不变。`,
+          }
+        }
+        const report = await deps.resumeFailed({ fingerprints: targets })
+        const lines = report.items.map(
+          (item) => `- ${item.fingerprint}：${item.status === "organized" ? "已整理" : item.status === "failed" ? `仍失败（${item.reason ?? "未知原因"}）` : `已跳过（${item.reason ?? "无需恢复"}）`}`,
+        )
+        return {
+          title: "tool_insight",
+          output: [`失败恢复批次完成：共 ${report.items.length} 项，原始证据与已整理历史保持不变。`, ...lines].join("\n"),
+          metadata: { action: "resume_failed", items: report.items },
+        }
+      }
 
       if (args.action === "list_signals") {
         const entries = listSignals(paths)

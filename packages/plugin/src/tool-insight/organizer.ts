@@ -34,7 +34,7 @@ import {
 } from "./evidence.js"
 import { toolInsightLockKey } from "./evidence-store.js"
 import { openToolInsightGate } from "./gate.js"
-import { parseIssueDoc, type ToolInsightFingerprintInput } from "./issue-doc.js"
+import { isToolInsightFailureKind, parseIssueDoc, type ToolInsightFailureKind, type ToolInsightFingerprintInput } from "./issue-doc.js"
 import {
   ingestEvidenceIssue,
   listPendingFingerprints,
@@ -42,10 +42,13 @@ import {
   readIssueMeta,
   requeueEvidence,
   rebuildIssueIndex,
+  resumeFailedIssue,
+  type OrganizeWorkResult,
 } from "./issue-store.js"
 import { runExclusive } from "./locks.js"
+import { MAX_ATTEMPTS_PER_FINGERPRINT, previewFailedRecovery } from "./recovery.js"
 import type { PluginContext } from "../v2/effect/context.js"
-import type { SessionDomain } from "../v2/effect/session.js"
+import { BackgroundPrecheckError, type SessionDomain } from "../v2/effect/session.js"
 
 const ORGANIZE_AGENT = "insight-organizer"
 
@@ -156,20 +159,50 @@ const parseOrganizerOutput = (
   return { hypotheses, suggestions, acceptance }
 }
 
+/** 归因失败归类：优先结构化预检类别，其次稳定 HTTP/网络签名；无法命中时不猜测类别且不重试 */
+export function classifyOrganizeFailure(reason: string, explicitKind?: unknown): ToolInsightFailureKind | undefined {
+  if (explicitKind !== undefined && isToolInsightFailureKind(explicitKind)) return explicitKind
+  if (/\b401\b|\b403\b|unauthorized|invalid api key|authentication|认证|凭证无效/i.test(reason)) return "auth"
+  if (/无已配置模型|模型.*不可用|模型解析.*不一致|model.*unavailable|model.*not found/i.test(reason)) return "model_unavailable"
+  if (/agent 不存在|工具集合不匹配|permission_not_ready/i.test(reason)) return "permission_not_ready"
+  if (/归因输出不是有效/.test(reason)) return "invalid_output"
+  if (/\b429\b|rate limit|too many requests|timeout|timed out|fetch failed|network|ECONNRESET|ETIMEDOUT|\b50[234]\b|overloaded|限流|超时/i.test(reason))
+    return "retryable"
+  return undefined
+}
+
+export interface ToolInsightOrganizeOutcome {
+  status: "organized" | "failed" | "skipped" | "cancelled"
+  reason?: string
+}
+
+export interface ToolInsightRecoveryItem {
+  fingerprint: string
+  status: "organized" | "failed" | "skipped"
+  reason?: string
+}
+
 export interface ToolInsightOrganizer {
   /** 证据落盘后的整理信号：同指纹合并，串行发车；sessionID 作为父会话等其落定 */
   enqueue: (fingerprint: string, sessionID?: string) => void
   /** 启动对账：每实例至多一次；未启用/中部损坏/锁不可用时跳过 */
   recoverOnce: () => Promise<void>
+  /** 一次确认后的失败恢复批次：固定失败指纹快照，串行解锁并整理，逐项结算 */
+  resumeFailed: (input?: { fingerprints?: readonly string[] }) => Promise<{ items: ToolInsightRecoveryItem[] }>
+  /** 等待当前队列排空（测试与优雅停机观察点，不触发新任务） */
+  idle: () => Promise<void>
 }
 
 export function createToolInsightOrganizer(input: {
-  ctx: PluginContext
+  ctx: Pick<PluginContext, "file"> & { paths: Pick<PluginContext["paths"], "config"> }
   /** 本插件实例的 Location 目录：开关门与目录变化判定（与 collector 一致） */
   projectDirectory: string
   session: Pick<SessionDomain, "startBackground">
+  /** 临时故障退避间隔（默认 2000ms，测试注入 0） */
+  retryDelayMs?: number
 }): ToolInsightOrganizer {
   const { ctx, projectDirectory, session } = input
+  const retryDelayMs = input.retryDelayMs ?? 2000
 
   const openGate = () =>
     openToolInsightGate({
@@ -181,12 +214,22 @@ export function createToolInsightOrganizer(input: {
 
   const queue = new Map<string, string | undefined>()
   const running = new Set<string>()
+  const idleWaiters = new Set<() => void>()
   let pumping = false
+
+  const notifyIdle = () => {
+    if (pumping || queue.size > 0 || running.size > 0) return
+    for (const resolve of idleWaiters) resolve()
+    idleWaiters.clear()
+  }
 
   const pump = () => {
     if (pumping) return
     const next = [...queue.entries()].find(([fingerprint]) => !running.has(fingerprint))
-    if (next === undefined) return
+    if (next === undefined) {
+      notifyIdle()
+      return
+    }
     const [fingerprint, parentID] = next
     queue.delete(fingerprint)
     running.add(fingerprint)
@@ -197,6 +240,7 @@ export function createToolInsightOrganizer(input: {
         running.delete(fingerprint)
         pumping = false
         pump()
+        notifyIdle()
       })
   }
 
@@ -206,39 +250,91 @@ export function createToolInsightOrganizer(input: {
     pump()
   }
 
-  const runOrganize = async (fingerprint: string, parentID: string | undefined) => {
+  const attemptOrganize = async (
+      prompt: string,
+      parentID: string | undefined,
+      attempt: number,
+    ): Promise<OrganizeWorkResult> => {
+      let failureReason: string
+      let explicitKind: unknown
+      try {
+        // 模型固定由宿主在 create 前完成（agent 提示→目录默认→本地凭证→空工具权限）：
+        // 解析失败即失败关闭并保留 pending，不隐式改用其他模型
+        const handle = await session.startBackground({
+          mode: "organize",
+          agent: ORGANIZE_AGENT,
+          prompt,
+          expectedTools: [],
+          ...(parentID === undefined ? { directory: projectDirectory } : { parentID }),
+        })
+        const done = await handle.done
+        if (done.status === "cancelled") return { status: "cancelled" }
+        if (done.status === "success") {
+          const sections = parseOrganizerOutput(done.text)
+          if (sections !== undefined) return { status: "success", sections }
+          return {
+            status: "failure",
+            message: `归因输出不是有效的三段 JSON（输出长度 ${done.text.length}）`,
+            failureKind: "invalid_output",
+            attemptCount: attempt,
+          }
+        }
+        failureReason = done.reason
+        explicitKind = done.failureKind
+      } catch (error) {
+        failureReason = error instanceof Error ? error.message : String(error)
+        explicitKind = error instanceof BackgroundPrecheckError ? error.precheckKind : undefined
+      }
+      const failureKind = classifyOrganizeFailure(failureReason, explicitKind)
+      if (failureKind === "retryable" && attempt < MAX_ATTEMPTS_PER_FINGERPRINT) {
+        if (retryDelayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs))
+        return attemptOrganize(prompt, parentID, attempt + 1)
+      }
+      return { status: "failure", message: failureReason, ...(failureKind === undefined ? {} : { failureKind }), attemptCount: attempt }
+    }
+
+  const runOrganize = async (fingerprint: string, parentID: string | undefined): Promise<ToolInsightOrganizeOutcome> => {
     // 发车前重新过开关门：未启用或目录变化后静默丢弃
     const opened = openGate()
-    if (opened === undefined) return
+    if (opened === undefined) return { status: "skipped", reason: "gate-closed" }
     const paths = opened.paths
     const meta = readIssueMeta(paths, fingerprint)
-    if (
-      meta.error !== undefined ||
-      meta.meta.organize_status === "failed" ||
-      meta.meta.pending_evidence_ids.length === 0
+    if (meta.error !== undefined) return { status: "skipped", reason: meta.error }
+    if (meta.meta.organize_status === "failed") return { status: "skipped", reason: "failed-closed" }
+    if (meta.meta.pending_evidence_ids.length === 0) return { status: "skipped", reason: "nothing-pending" }
+    const result = await organizeUnderLock(ctx.file, paths, { fingerprint }, (pendingIDs) =>
+      attemptOrganize(buildOrganizePrompt(paths, fingerprint, pendingIDs), parentID, 1),
     )
-      return
-    await organizeUnderLock(ctx.file, paths, { fingerprint }, async (pendingIDs) => {
-      const prompt = buildOrganizePrompt(paths, fingerprint, pendingIDs)
-      // 模型固定由宿主在 create 前完成（agent 提示→目录默认→可用性校验）：解析失败
-      // 即失败关闭并保留 pending，不隐式改用其他模型
-      const handle = await session.startBackground({
-        mode: "organize",
-        agent: ORGANIZE_AGENT,
-        prompt,
-        expectedTools: [],
-        ...(parentID === undefined ? { directory: projectDirectory } : { parentID }),
-      })
-      const done = await handle.done
-      if (done.status === "cancelled") return { status: "cancelled" } as const
-      if (done.status !== "success") return { status: "failure", message: done.reason } as const
-      const sections = parseOrganizerOutput(done.text)
-      if (sections === undefined) {
-        return { status: "failure", message: `归因输出不是有效的三段 JSON（输出长度 ${done.text.length}）` } as const
-      }
-      return { status: "success", sections } as const
-    })
+    if (result.applied) return { status: "organized" }
+    if (result.reason === "cancelled") return { status: "cancelled" }
+    if (result.reason === "failure-recorded") return { status: "failed", reason: "failure-recorded" }
+    return { status: "skipped", reason: result.reason }
   }
+
+  const resumeFailed: ToolInsightOrganizer["resumeFailed"] = async (input) => {
+    const opened = openGate()
+    if (opened === undefined) return { items: [] }
+    const paths = opened.paths
+    const snapshot = previewFailedRecovery(paths, input?.fingerprints).targets.map((target) => target.fingerprint)
+    const items: ToolInsightRecoveryItem[] = []
+    for (const fingerprint of snapshot) {
+      const resumed = await resumeFailedIssue(ctx.file, paths, { fingerprint })
+      if (!resumed.resumed) {
+        items.push({ fingerprint, status: "skipped", reason: resumed.reason })
+        continue
+      }
+      const outcome = await runOrganize(fingerprint, undefined)
+      if (outcome.status === "organized") items.push({ fingerprint, status: "organized" })
+      else if (outcome.status === "failed") items.push({ fingerprint, status: "failed", reason: outcome.reason ?? "failed" })
+      else items.push({ fingerprint, status: "skipped", ...(outcome.reason === undefined ? {} : { reason: outcome.reason }) })
+    }
+    return { items }
+  }
+
+  const idle = () =>
+    pumping || queue.size > 0 || running.size > 0
+      ? new Promise<void>((resolve) => idleWaiters.add(resolve))
+      : Promise.resolve()
 
   /**
    * 启动对账前的零写入探测：没有任何真实记录或可修复尾部时，连锁目录也不创建。
@@ -363,5 +459,5 @@ export function createToolInsightOrganizer(input: {
     }
   }
 
-  return { enqueue, recoverOnce }
+  return { enqueue, recoverOnce, resumeFailed, idle }
 }

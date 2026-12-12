@@ -17,6 +17,7 @@ import { McpApi } from "./groups/mcp"
 import { ProjectApi } from "./groups/project"
 import { ProjectCopyApi } from "./groups/project-copy"
 import { ProviderApi } from "./groups/provider"
+import { ToolInsightApi } from "./groups/tool-insight"
 import { PtyApi, PtyConnectApi } from "./groups/pty"
 import { WorkspaceApi } from "./groups/workspace"
 import { makeApi } from "@opennovel-ai/protocol/api"
@@ -62,6 +63,7 @@ export const InstanceHttpApi = HttpApi.make("opennovel-instance")
   .addHttpApi(ProjectCopyApi)
   .addHttpApi(PtyApi)
   .addHttpApi(ProviderApi)
+  .addHttpApi(ToolInsightApi)
   .addHttpApi(WorkspaceApi)
   .middleware(SchemaErrorMiddleware)
 

@@ -1,7 +1,9 @@
 export * as PluginSession from "./session"
 
 import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Scope } from "effect"
+import { BackgroundPrecheckError } from "@opennovel-ai/plugin/v2/effect"
 import type {
+  BackgroundPrecheckKind,
   BackgroundRetestAgent,
   BackgroundSessionHandle,
   BackgroundSessionInput,
@@ -55,7 +57,10 @@ const resultFromExit = (exit: Exit.Exit<BackgroundSessionResult, unknown>): Back
     onFailure: (cause) => {
       if (Cause.hasInterruptsOnly(cause)) return { status: "cancelled" }
       const failure = Cause.findErrorOption(cause)
-      if (Option.isSome(failure)) return { status: "failure", reason: describeError(failure.value) }
+      if (Option.isSome(failure))
+        return failure.value instanceof BackgroundPrecheckError
+          ? { status: "failure", reason: failure.value.message, failureKind: failure.value.precheckKind }
+          : { status: "failure", reason: describeError(failure.value) }
       return { status: "failure", reason: describeError(Cause.squash(cause)) }
     },
   })
@@ -253,12 +258,20 @@ export const make = (deps: Deps) =>
               if (fallback === undefined) return undefined
               const available = yield* catalog.model.available()
               const matched = available.find((model) => model.providerID === fallback.providerID && model.id === fallback.id)
-              if (matched === undefined || !SessionRunnerModel.supported(matched)) return undefined
+              if (matched === undefined || !SessionRunnerModel.supported(matched)) {
+                const known = yield* catalog.model.get(fallback.providerID, fallback.id)
+                const providers = yield* catalog.provider.available()
+                const kind: BackgroundPrecheckKind =
+                  known !== undefined && SessionRunnerModel.supported(known) && !providers.some((item) => item.id === ProviderV2.ID.make(fallback.providerID))
+                    ? "auth"
+                    : "model_unavailable"
+                return yield* Effect.fail(new BackgroundPrecheckError(kind, `归因模型不可用或提供方缺少本地凭证: ${fallback.providerID}/${fallback.id}`))
+              }
               return { providerID: fallback.providerID, modelID: fallback.id }
             }),
           )
           if (resolved === undefined)
-            return yield* Effect.fail(new Error("无已配置模型：后台整理保留 pending，不隐式改用其他模型"))
+            return yield* Effect.fail(new BackgroundPrecheckError("model_unavailable", "无已配置模型：后台整理保留 pending，不隐式改用其他模型"))
           fixedModel = resolved
         }
         // create 前在目标 Location 上下文完成预检：agent 存在、实际工具集合与
@@ -271,18 +284,32 @@ export const make = (deps: Deps) =>
             const registry = yield* ToolRegistry.Service
             const catalog = yield* Catalog.Service
             const selection = yield* agents.select(AgentV2.ID.make(input.agent))
-            if (selection.info === undefined) return new Error(`后台会话 agent 不存在: ${input.agent}`)
+            if (selection.info === undefined)
+              return new BackgroundPrecheckError("permission_not_ready", `后台会话 agent 不存在: ${input.agent}`)
             const materialization = yield* registry.materialize(selection.info.permissions)
             const actual = materialization.definitions.map((definition) => definition.name)
             if (!sameToolSet(actual, input.expectedTools))
-              return new Error(`后台会话工具集合不匹配: 预期 [${input.expectedTools.join(", ")}]，实际 [${actual.join(", ")}]`)
+              return new BackgroundPrecheckError(
+                "permission_not_ready",
+                `后台会话工具集合不匹配: 预期 [${input.expectedTools.join(", ")}]，实际 [${actual.join(", ")}]`,
+              )
             if (fixedModel !== undefined) {
               const available = yield* catalog.model.available()
               const matched = available.find(
                 (model) => model.providerID === fixedModel?.providerID && model.id === fixedModel?.modelID,
               )
-              if (matched === undefined || !SessionRunnerModel.supported(matched))
-                return new Error(`发车前模型解析与固定值不一致: ${fixedModel.providerID}/${fixedModel.modelID} 不再可用，拒绝发车`)
+              if (matched === undefined || !SessionRunnerModel.supported(matched)) {
+                const known = yield* catalog.model.get(ProviderV2.ID.make(fixedModel.providerID), ModelV2.ID.make(fixedModel.modelID))
+                const providers = yield* catalog.provider.available()
+                const kind: BackgroundPrecheckKind =
+                  known !== undefined && SessionRunnerModel.supported(known) && !providers.some((item) => item.id === ProviderV2.ID.make(fixedModel.providerID))
+                    ? "auth"
+                    : "model_unavailable"
+                return new BackgroundPrecheckError(
+                  kind,
+                  `发车前模型解析与固定值不一致: ${fixedModel.providerID}/${fixedModel.modelID} 不再可用或缺少本地凭证，拒绝发车`,
+                )
+              }
             }
             return undefined
           }),
@@ -418,6 +445,20 @@ export const make = (deps: Deps) =>
         ),
       ),
     settled: (id) => Effect.runPromise(settledEffect(id)),
+    lookupToolCall: (sessionID, callID) =>
+      Effect.runPromise(
+        sessions.messages({ sessionID: SessionSchema.ID.make(sessionID), order: "desc", limit: 200 }).pipe(
+          Effect.map((messages) => {
+            for (const message of messages) {
+              if (message.type !== "assistant") continue
+              const part = message.content.find((item) => item.type === "tool" && item.id === callID)
+              if (part?.type === "tool") return { tool: part.name, turnID: message.id }
+            }
+            return undefined
+          }),
+          Effect.catch(() => Effect.succeed(undefined)),
+        ),
+      ),
     startBackground: (input) => Effect.runPromise(startBackground(input)),
   }
 

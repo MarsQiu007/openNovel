@@ -78,6 +78,7 @@ import { mcpHandlers } from "./handlers/mcp"
 import { projectHandlers } from "./handlers/project"
 import { projectCopyHandlers } from "./handlers/project-copy"
 import { providerHandlers } from "./handlers/provider"
+import { toolInsightHandlers } from "./handlers/tool-insight"
 import { ptyConnectHandlers, ptyHandlers } from "./handlers/pty"
 import { handlers } from "@opennovel-ai/server/handlers"
 import { buildLocationServiceMap, LocationServiceMap } from "@opennovel-ai/core/location-services"
@@ -145,6 +146,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     projectCopyHandlers,
     ptyHandlers,
     providerHandlers,
+    toolInsightHandlers,
     workspaceHandlers,
   ]),
 )
@@ -214,6 +216,7 @@ const app = LayerNode.group([
   SessionProjector.node,
   GlobalEventBridge.node,
   SessionV2.node,
+  SessionExecution.node,
   SessionWorkRun.node,
   RuntimeFlags.node,
   LSP.node,

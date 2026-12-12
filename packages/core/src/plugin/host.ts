@@ -168,6 +168,9 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
     Effect.runPromise(
       Effect.gen(function* () {
         if (!/^[0-9a-f]{16}$/.test(input.fingerprint)) return false
+        const batch = input.fingerprints
+        if (batch !== undefined && (batch.length === 0 || !batch.every((fp) => /^[0-9a-f]{16}$/.test(fp)))) return false
+        const maxRequests = batch === undefined ? 1 : Math.min(input.maxRequests ?? batch.length * 2, batch.length * 2)
         const questionService = Option.getOrUndefined(questions)
         if (questionService === undefined) return false
         const answers = yield* questionService
@@ -175,12 +178,18 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
             sessionID: SessionSchema.ID.make(context.sessionID),
             questions: [
               {
-                question: `是否重新整理工具问题 ${input.fingerprint}？本次确认只创建一次后台整理和一次模型请求。`,
-                header: "重新整理确认",
+                question:
+                  batch === undefined
+                    ? `是否重新整理工具问题 ${input.fingerprint}？本次确认只创建一次后台整理和一次模型请求。`
+                    : `是否恢复 ${batch.length} 个失败归因任务？本次确认将串行处理该固定快照，最多创建 ${maxRequests} 次模型请求，不授权后续自动重试。`,
+                header: batch === undefined ? "重新整理确认" : "失败恢复确认",
                 options: [
                   {
                     label: CONFIRM_REORGANIZE_LABEL,
-                    description: `仅解锁问题 ${input.fingerprint} 的这一次整理，不授权后续自动重试或其他问题`,
+                    description:
+                      batch === undefined
+                        ? `仅解锁问题 ${input.fingerprint} 的这一次整理，不授权后续自动重试或其他问题`
+                        : `仅恢复已列出的 ${batch.length} 个失败指纹，保留已整理证据与原始证据账本`,
                   },
                   { label: CONFIRM_CANCEL_LABEL, description: "保持当前整理代次、状态、pending 与失败现场" },
                 ],

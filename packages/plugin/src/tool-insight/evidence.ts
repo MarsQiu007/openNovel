@@ -163,6 +163,110 @@ export function redactToolCalled(tool: string, input: unknown): Record<string, u
   return fields
 }
 
+/** 采集层失败处置类别：区分工具缺陷、无效调用、正常守卫、provider 故障与预期不存在 */
+export const TOOL_INSIGHT_DISPOSITIONS = [
+  "tool_defect",
+  "invalid_invocation",
+  "guard_rejected",
+  "provider_failure",
+  "expected_not_found",
+  "unknown",
+] as const
+export type ToolInsightDisposition = (typeof TOOL_INSIGHT_DISPOSITIONS)[number]
+
+export interface FailureClassification {
+  errorCategory: string
+  disposition: ToolInsightDisposition
+  /** 命中的确定性签名标识；事件自带类别或未命中时为 undefined */
+  signature?: string
+}
+
+const DISPOSITION_BY_CATEGORY: Record<string, ToolInsightDisposition> = {
+  not_found: "expected_not_found",
+  param_error: "invalid_invocation",
+  state_conflict: "guard_rejected",
+  gate_blocked: "guard_rejected",
+  content_rejected: "guard_rejected",
+  internal: "tool_defect",
+}
+
+/** 有序确定性签名表：仅在事件未携带稳定类别时匹配脱敏错误码与摘要，绝不使用构造器名 */
+const FAILURE_SIGNATURES: ReadonlyArray<{
+  signature: string
+  pattern: RegExp
+  errorCategory: string
+  disposition: ToolInsightDisposition
+}> = [
+  {
+    signature: "provider_auth",
+    pattern: /\b401\b|\b403\b|unauthorized|invalid api key|authentication failed|未收到Authorization参数/i,
+    errorCategory: "provider_auth",
+    disposition: "provider_failure",
+  },
+  {
+    signature: "provider_quota",
+    pattern: /\b429\b|too many requests|quota exceeded|insufficient[\w ]*(quota|balance)|余额不足|限流/i,
+    errorCategory: "provider_quota",
+    disposition: "provider_failure",
+  },
+  {
+    signature: "timeout",
+    pattern: /timeout|timed out|ECONNRESET|ETIMEDOUT|请求超时/i,
+    errorCategory: "timeout",
+    disposition: "provider_failure",
+  },
+  {
+    signature: "param_validation",
+    pattern: /参数[\w\s]*(?:错误|非法|缺失|必填|不符)|invalid[\w ]*(?:param|input|argument)|不是合法 JSON|须为[\w\s-]*整数/i,
+    errorCategory: "param_error",
+    disposition: "invalid_invocation",
+  },
+  {
+    signature: "patch_format",
+    pattern: /patch[\w ]*(?:format|invalid|failed)|补丁[\w\s]*(?:格式|失败)|invalid diff/i,
+    errorCategory: "patch_format",
+    disposition: "invalid_invocation",
+  },
+  {
+    signature: "permission_denied",
+    pattern: /permission[\w ]*denied|没有权限|权限不足|EACCES/i,
+    errorCategory: "permission_denied",
+    disposition: "guard_rejected",
+  },
+  {
+    signature: "state_conflict",
+    pattern: /状态[\w\s]*(?:冲突|不一致|已变化)|游标已推进|revision[\w ]*mismatch/i,
+    errorCategory: "state_conflict",
+    disposition: "guard_rejected",
+  },
+  {
+    signature: "not_found",
+    pattern: /\bnot[ _]found\b|不存在|未找到|ENOENT/i,
+    errorCategory: "not_found",
+    disposition: "expected_not_found",
+  },
+]
+
+/** 失败类别与处置归一：优先事件稳定类别，其次确定性签名，未命中保持 unknown */
+export function classifyFailureFacts(fields: Record<string, unknown>): FailureClassification {
+  if (typeof fields.errorType === "string" && isToolErrorCategory(fields.errorType)) {
+    return { errorCategory: fields.errorType, disposition: DISPOSITION_BY_CATEGORY[fields.errorType] ?? "unknown" }
+  }
+  const haystack = [typeof fields.errorCode === "string" || typeof fields.errorCode === "number" ? String(fields.errorCode) : "", typeof fields.errorDigest === "string" ? fields.errorDigest : ""]
+    .filter((part) => part.length > 0)
+    .join(" ")
+  for (const entry of FAILURE_SIGNATURES) {
+    if (entry.pattern.test(haystack)) {
+      return { errorCategory: entry.errorCategory, disposition: entry.disposition, signature: entry.signature }
+    }
+  }
+  return { errorCategory: "unknown", disposition: "unknown" }
+}
+
+/** 正常守卫与预期不存在只记录证据，不在首次发生时自动建立工具缺陷文档 */
+export const shouldDocumentCallFailure = (disposition: ToolInsightDisposition): boolean =>
+  disposition !== "guard_rejected" && disposition !== "expected_not_found"
+
 /** Tool.Failed 白名单：错误类型、稳定错误码与截断脱敏摘要；完整错误不落盘 */
 export function redactToolFailed(tool: string, error: unknown): Record<string, unknown> {
   const fields: Record<string, unknown> = { tool }

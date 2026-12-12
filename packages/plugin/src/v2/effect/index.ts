@@ -3,7 +3,9 @@ export { define } from "./plugin.js"
 export type { Plugin } from "./plugin.js"
 export type { Location } from "./location.js"
 export type { Path } from "./path.js"
+export { BackgroundPrecheckError } from "./session.js"
 export type {
+  BackgroundPrecheckKind,
   BackgroundRetestAgent,
   BackgroundSessionAuthorization,
   BackgroundSessionHandle,

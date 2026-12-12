@@ -45,6 +45,20 @@ export type ToolInsightImpact = "unknown" | "blocks_work" | "wrong_result" | "ef
 
 export type ToolInsightOrganizeStatus = "pending" | "organized" | "failed"
 
+/** 归因失败结构化类别：前三种为发车前阻塞，retryable 可有界退避，后两种不重试 */
+export const TOOL_INSIGHT_FAILURE_KINDS = [
+  "auth",
+  "model_unavailable",
+  "permission_not_ready",
+  "retryable",
+  "invalid_output",
+  "evidence_insufficient",
+] as const
+export type ToolInsightFailureKind = (typeof TOOL_INSIGHT_FAILURE_KINDS)[number]
+
+export const isToolInsightFailureKind = (value: unknown): value is ToolInsightFailureKind =>
+  typeof value === "string" && (TOOL_INSIGHT_FAILURE_KINDS as readonly string[]).includes(value)
+
 export interface ToolInsightIssueMeta {
   format: number
   fingerprint: string
@@ -56,6 +70,11 @@ export interface ToolInsightIssueMeta {
   impact: ToolInsightImpact
   organize_status: ToolInsightOrganizeStatus
   organize_error: string | null
+  /** 最近一次归因失败类别；旧文档与未来未知字符串均可兼容读取 */
+  failure_kind?: string
+  failure_detail?: string
+  attempt_count?: number
+  next_retry_at?: string
   /** 显式重新整理代次；旧文档缺省为 0，用于废弃跨越解锁的旧结果 */
   organize_revision?: number
   created_at: string
@@ -159,6 +178,11 @@ function isIssueMeta(value: unknown): value is ToolInsightIssueMeta {
     typeof value.fingerprint === "string" &&
     typeof value.title === "string" &&
     typeof value.occurrence_count === "number" &&
+    (value.failure_kind === undefined || typeof value.failure_kind === "string") &&
+    (value.failure_detail === undefined || typeof value.failure_detail === "string") &&
+    (value.attempt_count === undefined ||
+      (typeof value.attempt_count === "number" && Number.isSafeInteger(value.attempt_count) && value.attempt_count >= 0)) &&
+    (value.next_retry_at === undefined || typeof value.next_retry_at === "string") &&
     (value.organize_revision === undefined ||
       (typeof value.organize_revision === "number" &&
         Number.isSafeInteger(value.organize_revision) &&

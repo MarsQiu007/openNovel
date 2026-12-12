@@ -1,0 +1,23 @@
+{
+  "capturedAt": "2026-12-12",
+  "logRootLabel": "user-local-a6e9de986f59",
+  "evidence": {
+    "entries": 729,
+    "sha256": "75666d27be4e896c8d2e8d9ce512af3841f16c762055f15384621b05f1932808"
+  },
+  "signals": {
+    "entries": 188,
+    "sha256": "620e593d36cfa137fe214bfed4c2e31019320ecce94ac4043c150d655ccde181"
+  },
+  "issues": {
+    "total": 56,
+    "failed": 38,
+    "organized": 18,
+    "failedByHttp401": 38,
+    "pendingEvidence": 315
+  },
+  "feedback": {
+    "writingResultRejected": 183,
+    "processFlowIssue": 5
+  }
+}

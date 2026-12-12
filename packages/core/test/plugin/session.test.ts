@@ -96,7 +96,13 @@ const fakeExecution = (overrides: Partial<SessionExecution.Interface> = {}) => {
 // requiredPlugins 时不该走到插件等待，走到即说明发车路径偏离预期。
 const fakeWithinLocation = (
   toolNames: readonly string[],
-  over: { defaultModel?: ModelV2.Info; available?: readonly ModelV2.Info[]; withoutDefault?: boolean } = {},
+  over: {
+    defaultModel?: ModelV2.Info
+    available?: readonly ModelV2.Info[]
+    withoutDefault?: boolean
+    knownModels?: readonly ModelV2.Info[]
+    availableProviders?: readonly ProviderV2.ID[]
+  } = {},
 ) => {
   const agents = AgentV2.Service.of({
     transform: dieUnused,
@@ -131,16 +137,20 @@ const fakeWithinLocation = (
     api: { id: ModelV2.ID.make("test-model"), type: "aisdk" as const, package: "@ai-sdk/anthropic" as const },
   }
   const availableModels = over.available ?? [fallbackModel]
+  const knownModels = over.knownModels ?? availableModels
+  const availableProviders = over.availableProviders ?? []
   const catalog = Catalog.Service.of({
     transform: dieUnused,
     reload: dieUnused,
     provider: {
       get: dieUnused,
       all: dieUnused,
-      available: () => Effect.succeed([]),
+      available: () =>
+        Effect.succeed(availableProviders.map((id) => ({ ...ProviderV2.Info.empty(id), id }))),
     },
     model: {
-      get: dieUnused,
+      get: (providerID, modelID) =>
+        Effect.succeed(knownModels.find((model) => model.providerID === providerID && model.id === modelID)),
       all: dieUnused,
       available: () => Effect.succeed([...availableModels]),
       default: () => Effect.succeed(defaultModel),
@@ -467,6 +477,7 @@ describe("PluginSession 后台会话生命周期", () => {
     )
     if (result.status !== "failure") throw new Error("应为 failure 结果")
     expect(result.reason).toContain("无已配置模型")
+    expect(result.failureKind).toBe("model_unavailable")
     expect(created).toEqual([])
   })
 
@@ -495,6 +506,38 @@ describe("PluginSession 后台会话生命周期", () => {
     )
     if (result.status !== "failure") throw new Error("应为 failure 结果")
     expect(result.reason).toContain("发车前模型解析与固定值不一致")
+    expect(result.failureKind).toBe("model_unavailable")
+    expect(created).toEqual([])
+  })
+
+  test("organize 模型存在但提供方缺少本地凭证：归类为 auth 且在 create 前拒绝", async () => {
+    const created: string[] = []
+    const explicit = {
+      ...ModelV2.Info.empty(ProviderV2.ID.make("noauth"), ModelV2.ID.make("noauth-model")),
+      api: { id: ModelV2.ID.make("noauth-model"), type: "aisdk" as const, package: "@ai-sdk/anthropic" as const },
+    }
+    const result = await inside(
+      Effect.gen(function* () {
+        const domain = yield* PluginSession.make({
+          sessions: fakeSessions({
+            create: (input) =>
+              Effect.sync(() => {
+                created.push(input.id ?? "ses_unspecified")
+                return fakeInfo(input.id ?? "ses_unspecified")
+              }),
+          }),
+          execution: fakeExecution().service,
+          pluginID: "test-plugin",
+          withinLocation: fakeWithinLocation([], { knownModels: [explicit], availableProviders: [] }),
+        })
+        const handle = yield* Effect.promise(() =>
+          domain.startBackground(organizeInput({ model: { providerID: "noauth", modelID: "noauth-model" } })),
+        )
+        return yield* Effect.promise(() => handle.done)
+      }),
+    )
+    if (result.status !== "failure") throw new Error("应为 failure 结果")
+    expect(result.failureKind).toBe("auth")
     expect(created).toEqual([])
   })
 

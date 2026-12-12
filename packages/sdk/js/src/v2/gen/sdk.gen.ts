@@ -221,6 +221,14 @@ import type {
   SyncConnectionInput,
   SyncResolveInput,
   SyncRootInput,
+  ToolInsightDiagnosticsErrors,
+  ToolInsightDiagnosticsResponses,
+  ToolInsightRecoveryConfirmErrors,
+  ToolInsightRecoveryConfirmResponses,
+  ToolInsightRecoveryPreviewErrors,
+  ToolInsightRecoveryPreviewResponses,
+  ToolInsightStatusErrors,
+  ToolInsightStatusResponses,
   V2AgentListErrors,
   V2AgentListResponses,
   V2CommandListErrors,
@@ -3292,6 +3300,178 @@ export class Provider2 extends HeyApiClient {
   private _oauth?: Oauth
   get oauth(): Oauth {
     return (this._oauth ??= new Oauth({ client: this.client }))
+  }
+}
+
+export class ToolInsight extends HeyApiClient {
+  /**
+   * 工具改进日志状态摘要
+   *
+   * 只读返回当前项目归因模型来源、待整理/失败数量与最近失败原因。
+   */
+  public status<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<ToolInsightStatusResponses, ToolInsightStatusErrors, ThrowOnError>({
+      url: "/project/tool-insight/status",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * 工具改进日志只读诊断
+   *
+   * 按项目、书籍、会话、工具、调用与时间关联会话历史、证据、反馈与问题文档；默认不返回完整参数与正文。
+   */
+  public diagnostics<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      novelID?: string
+      sessionID?: string
+      tool?: string
+      callID?: string
+      evidenceID?: string
+      fingerprint?: string
+      since?: string
+      until?: string
+      cursor?: string
+      limit?: string
+      includeContent?: "true"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "novelID" },
+            { in: "query", key: "sessionID" },
+            { in: "query", key: "tool" },
+            { in: "query", key: "callID" },
+            { in: "query", key: "evidenceID" },
+            { in: "query", key: "fingerprint" },
+            { in: "query", key: "since" },
+            { in: "query", key: "until" },
+            { in: "query", key: "cursor" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "includeContent" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ToolInsightDiagnosticsResponses,
+      ToolInsightDiagnosticsErrors,
+      ThrowOnError
+    >({
+      url: "/project/tool-insight/diagnostics",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * 预览失败归因恢复批次
+   *
+   * 只读构造失败恢复目标快照与最大模型请求数，不修改任何状态。
+   */
+  public recoveryPreview<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      fingerprints?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "fingerprints" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ToolInsightRecoveryPreviewResponses,
+      ToolInsightRecoveryPreviewErrors,
+      ThrowOnError
+    >({
+      url: "/project/tool-insight/recovery/preview",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * 确认并执行失败归因恢复
+   *
+   * confirm=true 时按当次确认串行恢复固定快照；否则零写入返回预览。
+   */
+  public recoveryConfirm<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      fingerprints?: Array<string>
+      confirm: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "fingerprints" },
+            { in: "body", key: "confirm" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ToolInsightRecoveryConfirmResponses,
+      ToolInsightRecoveryConfirmErrors,
+      ThrowOnError
+    >({
+      url: "/project/tool-insight/recovery/confirm",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
   }
 }
 
@@ -11711,6 +11891,11 @@ export class OpenNovelClient extends HeyApiClient {
   private _provider?: Provider2
   get provider(): Provider2 {
     return (this._provider ??= new Provider2({ client: this.client }))
+  }
+
+  private _toolInsight?: ToolInsight
+  get toolInsight(): ToolInsight {
+    return (this._toolInsight ??= new ToolInsight({ client: this.client }))
   }
 
   private _v2?: V2

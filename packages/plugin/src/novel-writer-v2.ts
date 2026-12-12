@@ -77,6 +77,7 @@ export default define({
           configDir: ctx.paths.config,
           file: ctx.file,
           enqueue: organizer.enqueue,
+          resumeFailed: organizer.resumeFailed,
           retest,
           resolveOwnership: ownership.resolve,
         }),

@@ -61,9 +61,22 @@ export interface BackgroundSessionInput {
   readonly requiredPlugins?: readonly string[]
 }
 
+/** 后台会话发车前预检失败类别：凭证、模型或权限未就绪（不发送任何模型请求）。 */
+export type BackgroundPrecheckKind = "auth" | "model_unavailable" | "permission_not_ready"
+
+/** 携带结构化预检类别的错误：跨 Core/Plugin 边界传递，避免依赖错误文案猜测。 */
+export class BackgroundPrecheckError extends Error {
+  readonly precheckKind: BackgroundPrecheckKind
+  constructor(precheckKind: BackgroundPrecheckKind, message: string) {
+    super(message)
+    this.name = "BackgroundPrecheckError"
+    this.precheckKind = precheckKind
+  }
+}
+
 export type BackgroundSessionResult =
   | { readonly status: "success"; readonly text: string }
-  | { readonly status: "failure"; readonly reason: string }
+  | { readonly status: "failure"; readonly reason: string; readonly failureKind?: BackgroundPrecheckKind }
   | { readonly status: "cancelled" }
 
 export interface BackgroundSessionHandle {
@@ -74,8 +87,16 @@ export interface BackgroundSessionHandle {
   readonly cancel: () => Promise<void>
 }
 
+/** 按会话与调用 ID 只读回查工具调用（重启丢失内存 CallInfo 时恢复工具名与回合） */
+export interface SessionToolCallRef {
+  readonly tool: string
+  readonly turnID: string
+}
+
 export interface SessionDomain {
   readonly get: (id: string) => Promise<SessionRef | undefined>
+  /** 窄只读回查：仅返回工具名与所属 assistant 消息 ID，找不到或会话已删除返回 undefined */
+  readonly lookupToolCall?: (sessionID: string, callID: string) => Promise<SessionToolCallRef | undefined>
   /**
    * 等待该 Session 当前活动 drain 落定，并确认观察点不再活动；若因 pending wake
    * 再次活动则继续等待下一边界。只等待，不注入 prompt、不中断执行。

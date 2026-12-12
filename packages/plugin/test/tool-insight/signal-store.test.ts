@@ -58,10 +58,15 @@ const signal = (id: string, occurrenceID: string) => ({
 
 describe("负反馈信号层", () => {
   test("本地确定性分类：明确负反馈固定枚举，模糊表达不记录", () => {
-    expect(classifyNegativePrompt("不对，这一章错了")).toEqual({ targetScope: "writing", feedbackCategory: "result_rejected" })
-    expect(classifyNegativePrompt("  又错了  ")).toEqual({ targetScope: "writing", feedbackCategory: "result_rejected" })
-    expect(classifyNegativePrompt("你用错工具了")).toEqual({ targetScope: "tool", feedbackCategory: "tool_misuse" })
-    expect(classifyNegativePrompt("这个流程步骤不合理")).toEqual({ targetScope: "process", feedbackCategory: "flow_issue" })
+    expect(classifyNegativePrompt("不对，这一章错了")).toEqual({
+      targetScope: "writing", feedbackCategory: "result_rejected", classification_basis: "明确指向章节/正文对象", confidence: 0.9, clarification_required: false,
+    })
+    expect(classifyNegativePrompt("  又错了  ")).toEqual({
+      targetScope: "unclassified", feedbackCategory: "other", classification_basis: "命中负反馈表达但未明确指向对象", confidence: 0.2, clarification_required: true,
+    })
+    expect(classifyNegativePrompt("这里有个问题")).toMatchObject({ targetScope: "unclassified", feedbackCategory: "other", clarification_required: true })
+    expect(classifyNegativePrompt("你用错工具了")).toMatchObject({ targetScope: "tool", feedbackCategory: "tool_misuse", clarification_required: false })
+    expect(classifyNegativePrompt("这个流程步骤不合理")).toMatchObject({ targetScope: "process", feedbackCategory: "flow_issue", clarification_required: false })
     expect(classifyNegativePrompt("可以再润色一下")).toBeUndefined()
   })
 

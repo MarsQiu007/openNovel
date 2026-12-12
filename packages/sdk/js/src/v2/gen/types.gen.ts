@@ -9923,6 +9923,232 @@ export type ProviderOauthCallbackResponses = {
 
 export type ProviderOauthCallbackResponse = ProviderOauthCallbackResponses[keyof ProviderOauthCallbackResponses]
 
+export type ToolInsightStatusData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/project/tool-insight/status"
+}
+
+export type ToolInsightStatusErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ToolInsightStatusError = ToolInsightStatusErrors[keyof ToolInsightStatusErrors]
+
+export type ToolInsightStatusResponses = {
+  /**
+   * Success
+   */
+  200: {
+    enabled: boolean
+    root?: string
+    model?: {
+      agentModel?: {
+        providerID: string
+        modelID: string
+      }
+      defaultModel?: {
+        providerID: string
+        modelID: string
+      }
+      effectiveSource: "agent" | "default" | "unresolved"
+    }
+    counts: {
+      pending: number
+      organized: number
+      failed: number
+      pendingEvidence: number
+    }
+    recentFailure?: {
+      fingerprint: string
+      title: string
+      failureKind?: string
+      organizeError?: string
+      updatedAt: string
+    }
+  }
+}
+
+export type ToolInsightStatusResponse = ToolInsightStatusResponses[keyof ToolInsightStatusResponses]
+
+export type ToolInsightDiagnosticsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    novelID?: string
+    sessionID?: string
+    tool?: string
+    callID?: string
+    evidenceID?: string
+    fingerprint?: string
+    since?: string
+    until?: string
+    cursor?: string
+    limit?: string
+    includeContent?: "true"
+  }
+  url: "/project/tool-insight/diagnostics"
+}
+
+export type ToolInsightDiagnosticsErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ToolInsightDiagnosticsError = ToolInsightDiagnosticsErrors[keyof ToolInsightDiagnosticsErrors]
+
+export type ToolInsightDiagnosticsResponses = {
+  /**
+   * Success
+   */
+  200: {
+    entries: Array<{
+      id: string
+      ts: number
+      sessionID?: string
+      turnID?: string
+      callID?: string
+      tool: string
+      novelID?: string
+      settlement: "pending" | "running" | "completed" | "error" | "unknown"
+      disposition?: string
+      errorCategory?: string
+      errorSignature?: string
+      occurrenceID?: string
+      fingerprint?: string
+      issue?: {
+        fingerprint: string
+        title: string
+        organizeStatus: string
+        classification: string
+        failureKind?: string
+        organizeError?: string
+      }
+      feedback?: Array<{
+        signalID: string
+        targetScope: string
+        feedbackCategory: string
+        clarificationRequired: boolean
+        upgraded: boolean
+      }>
+      sessionMissing?: boolean
+      content?: {
+        input?: unknown
+        output?: unknown
+        error?: unknown
+      }
+    }>
+    nextCursor?: string
+    total: number
+  }
+}
+
+export type ToolInsightDiagnosticsResponse = ToolInsightDiagnosticsResponses[keyof ToolInsightDiagnosticsResponses]
+
+export type ToolInsightRecoveryPreviewData = {
+  body?: {
+    fingerprints?: Array<string>
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/project/tool-insight/recovery/preview"
+}
+
+export type ToolInsightRecoveryPreviewErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ToolInsightRecoveryPreviewError = ToolInsightRecoveryPreviewErrors[keyof ToolInsightRecoveryPreviewErrors]
+
+export type ToolInsightRecoveryPreviewResponses = {
+  /**
+   * Success
+   */
+  200: {
+    targets: Array<{
+      fingerprint: string
+      title: string
+      tool: string
+      failureKind: string
+      organizeError: string
+      pendingCount: number
+    }>
+    totalFingerprints: number
+    maxModelRequests: number
+  }
+}
+
+export type ToolInsightRecoveryPreviewResponse =
+  ToolInsightRecoveryPreviewResponses[keyof ToolInsightRecoveryPreviewResponses]
+
+export type ToolInsightRecoveryConfirmData = {
+  body?: {
+    fingerprints?: Array<string>
+    confirm: boolean
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/project/tool-insight/recovery/confirm"
+}
+
+export type ToolInsightRecoveryConfirmErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ToolInsightRecoveryConfirmError = ToolInsightRecoveryConfirmErrors[keyof ToolInsightRecoveryConfirmErrors]
+
+export type ToolInsightRecoveryConfirmResponses = {
+  /**
+   * Success
+   */
+  200: {
+    confirmed: boolean
+    preview: {
+      targets: Array<{
+        fingerprint: string
+        title: string
+        tool: string
+        failureKind: string
+        organizeError: string
+        pendingCount: number
+      }>
+      totalFingerprints: number
+      maxModelRequests: number
+    }
+    items: Array<{
+      fingerprint: string
+      status: "organized" | "failed" | "skipped"
+      reason?: string
+    }>
+  }
+}
+
+export type ToolInsightRecoveryConfirmResponse =
+  ToolInsightRecoveryConfirmResponses[keyof ToolInsightRecoveryConfirmResponses]
+
 export type ExperimentalWorkspaceAdapterListData = {
   body?: never
   path?: never

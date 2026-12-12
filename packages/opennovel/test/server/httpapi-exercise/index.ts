@@ -20,6 +20,7 @@
 import { DateTime, Effect, Schema } from "effect"
 import { OpenApi } from "effect/unstable/httpapi"
 import path from "path"
+import { existsSync } from "fs"
 import { array, check, isRecord, message, object } from "./assertions"
 import { controlledPtyInput, http, route } from "./dsl"
 import {
@@ -504,6 +505,52 @@ const scenarios: Scenario[] = [
     .json(200, (body) => {
       object(body)
       check(typeof body.name === "string" && body.name.length > 0, "generated copy name should be non-empty")
+    }),
+  http.protected
+    .get("/project/tool-insight/status", "toolInsight.status")
+    .inProject({ git: false })
+    .at((ctx) => ({ path: "/project/tool-insight/status", headers: ctx.headers() }))
+    .json(200, (body, ctx) => {
+      object(body)
+      check(typeof body.enabled === "boolean", "tool insight enabled flag should be boolean")
+      if (!body.enabled) {
+        check(!existsSync(path.join(ctx.directory ?? "", ".opennovel", "tool-insight")), "disabled status must not create log root")
+      }
+    }),
+  http.protected
+    .get("/project/tool-insight/diagnostics", "toolInsight.diagnostics")
+    .inProject({ git: false })
+    .at((ctx) => ({ path: "/project/tool-insight/diagnostics", headers: ctx.headers() }))
+    .json(200, (body) => {
+      object(body)
+      check(Array.isArray(body.entries), "diagnostics entries should be an array")
+      check(typeof body.total === "number", "diagnostics total should be a number")
+    }),
+  http.protected
+    .post("/project/tool-insight/recovery/preview", "toolInsight.recoveryPreview")
+    .inProject({ git: false })
+    .at((ctx) => ({
+      path: "/project/tool-insight/recovery/preview",
+      headers: ctx.headers(),
+      body: {},
+    }))
+    .json(200, (body) => {
+      object(body)
+      check(Array.isArray(body.targets), "recovery preview targets should be an array")
+      check(typeof body.maxModelRequests === "number", "recovery preview maxModelRequests should be a number")
+    }),
+  http.protected
+    .post("/project/tool-insight/recovery/confirm", "toolInsight.recoveryConfirm")
+    .inProject({ git: false })
+    .at((ctx) => ({
+      path: "/project/tool-insight/recovery/confirm",
+      headers: ctx.headers(),
+      body: { confirm: false },
+    }))
+    .json(200, (body) => {
+      object(body)
+      check(body.confirmed === false, "unconfirmed recovery must not execute")
+      check(Array.isArray(body.items) && body.items.length === 0, "unconfirmed recovery returns no settled items")
     }),
   http.protected
     .post("/experimental/project/{projectID}/copy", "experimental.projectCopy.create")

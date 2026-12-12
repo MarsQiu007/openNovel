@@ -56,7 +56,7 @@ function makeState(
   logRoot: string,
   projectDir: string,
   options?: {
-    session?: { get: (sessionID: string) => Promise<{ location: string; projectID?: string } | undefined> }
+    session?: PluginContext["session"]
     ownership?: Parameters<typeof createCollectorState>[0]["ownership"]
   },
 ) {
@@ -76,7 +76,7 @@ function readIssueMeta(logRoot: string, projectDir: string, fingerprint: string)
   return parsed
 }
 
-const failError = { type: "unknown", name: "not_found", message: "章节不存在 ch_x" }
+const failError = { type: "unknown", name: "internal", message: "数据库写入异常" }
 
 function removeDir(dir: string) {
   // Windows 下句柄/DB 释放有短暂延迟：清理失败不影响断言
@@ -130,7 +130,7 @@ describe("事件证据采集器（任务 3.1）", () => {
       // 客观证据先行：turn 仍开放时 tool_failed 证据与 call 级文档已落盘
       const during = readEvidence(logRoot, projectDir)
       expect(during.entries.map((entry) => entry.kind)).toEqual(["tool_failed"])
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "not_found" })
+      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "internal" })
       const duringDoc = readIssueMeta(logRoot, projectDir, fingerprint)
       expect(duringDoc.meta.occurrence_count).toBe(1)
       const occurrence = duringDoc.meta.occurrence_ids[0]
@@ -183,7 +183,7 @@ describe("事件证据采集器（任务 3.1）", () => {
       expect(trajectories[0]?.agent).toBeUndefined()
       expect(trajectories[2]?.agent).toBe("writer")
       // 指纹含 fact「retry-still-failed」（恢复失败检测的事实标记）
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "recovery_failed", errorCategory: "not_found", fact: "retry-still-failed" })
+      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "recovery_failed", errorCategory: "internal", fact: "retry-still-failed" })
       const doc = readIssueMeta(logRoot, projectDir, fingerprint)
       expect(doc.meta.occurrence_count).toBe(1)
     } finally {
@@ -215,7 +215,7 @@ describe("事件证据采集器（任务 3.1）", () => {
       expect(detection).toBeDefined()
       expect(detection?.turnID).toBe("msg_a")
       expect(detection?.fields.callsShape).toBe("update_chapter:called>update_chapter:failed>update_chapter:called>update_chapter:failed")
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "recovery_failed", errorCategory: "not_found", fact: "retry-still-failed" })
+      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "recovery_failed", errorCategory: "internal", fact: "retry-still-failed" })
       const doc = readIssueMeta(logRoot, projectDir, fingerprint)
       expect(doc.meta.occurrence_count).toBe(1)
       // 两条失败证据都在（c1 先落、c2 迟到后落），互不覆盖
@@ -255,7 +255,7 @@ describe("事件证据采集器（任务 3.1）", () => {
     }
   })
 
-  test("批量门禁拦截不建档：同轮多调用同门禁全部失败，只有单次调用问题文档", async () => {
+  test("批量门禁拦截不建档：同轮多调用同门禁全部失败，只保留客观证据不建缺陷文档", async () => {
     const { configDir, logRoot, projectDir } = fixture("batch-gate")
     try {
       enable(configDir, logRoot)
@@ -266,20 +266,19 @@ describe("事件证据采集器（任务 3.1）", () => {
       for (const callID of ["c1", "c2", "c3"]) {
         await state.onToolCalled({ sessionID: "s1", assistantMessageID: "msg_1", callID, tool: "update_chapter", input: { chapter_id: "ch1" } }, `evt_${callID}`)
       }
+      const gateError = { name: "gate_blocked", message: "正文低于下限" }
       for (const callID of ["c1", "c2", "c3"]) {
-        await state.onToolFailed({ sessionID: "s1", assistantMessageID: "msg_1", callID, error: failError }, `evt_fail_${callID}`)
+        await state.onToolFailed({ sessionID: "s1", assistantMessageID: "msg_1", callID, error: gateError }, `evt_fail_${callID}`)
       }
       await state.onStepSettled({ sessionID: "s1", assistantMessageID: "msg_1" }, "evt_end")
 
       const { entries } = readEvidence(logRoot, projectDir)
-      // 客观证据先行恒落：三条 tool_failed + settle 补齐轨迹；无 detection 归纳记录
-      expect(entries.filter((entry) => entry.kind === "tool_failed")).toHaveLength(3)
+      // 客观证据恒落（含 guard_rejected 处置），但不自动建立工具缺陷文档
+      const failures = entries.filter((entry) => entry.kind === "tool_failed")
+      expect(failures).toHaveLength(3)
+      expect(failures.every((entry) => entry.fields.disposition === "guard_rejected")).toBe(true)
       expect(entries.some((entry) => typeof entry.fields.detection === "string")).toBe(false)
-      // 只有 call 级 tool_failure 文档（三次发生），无重复/恢复失败/表面成功建档
-      const docs = readdirSync(pathsFor(logRoot, projectDir).issuesDir).filter((name) => name.endsWith(".md"))
-      expect(docs).toHaveLength(1)
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "not_found" })
-      expect(readIssueMeta(logRoot, projectDir, fingerprint).meta.occurrence_count).toBe(3)
+      expect(existsSync(pathsFor(logRoot, projectDir).issuesDir)).toBe(false)
     } finally {
       removeDir(configDir)
       removeDir(logRoot)
@@ -363,7 +362,7 @@ describe("事件证据采集器（任务 3.1）", () => {
       const occurrenceOf = (value: unknown): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, "occurrenceID") : undefined)
       expect(idOf(a)).not.toBe(idOf(b))
       expect(occurrenceOf(a)).toBe(occurrenceOf(b))
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "not_found" })
+      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "internal" })
       expect(readIssueMeta(logRoot, projectDir, fingerprint).meta.occurrence_count).toBe(1)
     } finally {
       removeDir(configDir)
@@ -518,7 +517,7 @@ describe("会话归属与负反馈信号（任务 2/4）", () => {
       }
       const { entries } = readEvidence(logRoot, projectDir)
       expect(entries.filter((entry) => entry.kind === "tool_failed")).toHaveLength(1)
-      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "not_found" })
+      const fingerprint = issueFingerprint({ tool: "update_chapter", scenario: "tool_failure", errorCategory: "internal" })
       expect(readIssueMeta(logRoot, projectDir, fingerprint).meta.occurrence_count).toBe(1)
     } finally {
       removeDir(configDir)
@@ -576,6 +575,9 @@ describe("会话归属与负反馈信号（任务 2/4）", () => {
       expect(raw).not.toContain("attachment")
       expect(signals.map((entry) => entry.feedbackCategory)).toEqual(["result_rejected", "tool_misuse", "flow_issue"])
       expect(Object.keys(signals[0]!).sort()).toEqual([
+        "clarification_required",
+        "classification_basis",
+        "confidence",
         "feedbackCategory",
         "id",
         "occurrenceID",
@@ -624,6 +626,98 @@ describe("会话归属与负反馈信号（任务 2/4）", () => {
       removeDir(configDir)
       removeDir(logRoot)
       removeDir(projectDir)
+    }
+  })
+})
+
+describe("可行动的失败事件归一（tool-insight-trustworthy-loop 任务 3.1/3.2）", () => {
+  test("单次字数不足只记录 guard_rejected 证据，不创建工具缺陷文档", async () => {
+    const { configDir, logRoot, projectDir } = fixture("short-chapter")
+    try {
+      enable(configDir, logRoot)
+      const state = makeState(configDir, logRoot, projectDir)
+      await state.onCreated({ sessionID: "s1", projectID: "proj_1", directory: projectDir })
+      await state.onToolCalled({ sessionID: "s1", assistantMessageID: "msg_1", callID: "c1", tool: "write_chapter", input: { chapter_id: "ch1" } }, "evt_c1")
+      await state.onToolFailed({ sessionID: "s1", assistantMessageID: "msg_1", callID: "c1", error: { name: "content_rejected", message: "章字数约 900 低于硬下限 1500" } }, "evt_f1")
+      await state.onStepSettled({ sessionID: "s1", assistantMessageID: "msg_1" }, "evt_end")
+      const { entries } = readEvidence(logRoot, projectDir)
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.fields.disposition).toBe("guard_rejected")
+      expect(existsSync(pathsFor(logRoot, projectDir).issuesDir)).toBe(false)
+    } finally {
+      removeDir(configDir); removeDir(logRoot); removeDir(projectDir)
+    }
+  })
+
+  test("同一回合重复非法状态迁移仍经轨迹检测建档", async () => {
+    const { configDir, logRoot, projectDir } = fixture("repeat-conflict")
+    try {
+      enable(configDir, logRoot)
+      const state = makeState(configDir, logRoot, projectDir)
+      await state.onCreated({ sessionID: "s1", projectID: "proj_1", directory: projectDir })
+      await state.onStepStarted({ sessionID: "s1", assistantMessageID: "msg_1", agent: "director", model: { id: "m/1" } })
+      for (const [callID, extra] of [["c1", {}], ["c2", { note: "x" }]] as const) {
+        await state.onToolCalled({ sessionID: "s1", assistantMessageID: "msg_1", callID, tool: "update_chapter", input: { chapter_id: "ch1", ...extra } }, `evt_${callID}`)
+        await state.onToolFailed({ sessionID: "s1", assistantMessageID: "msg_1", callID, error: { name: "state_conflict", message: "章节版本已变化" } }, `evt_f_${callID}`)
+      }
+      const { entries } = readEvidence(logRoot, projectDir)
+      expect(entries.filter((entry) => entry.kind === "tool_failed")).toHaveLength(2)
+      const trajectory = entries.find((entry) => entry.fields.detection === "recovery_failed")
+      expect(trajectory).toBeDefined()
+      const fp = issueFingerprint({ tool: "update_chapter", scenario: "recovery_failed", errorCategory: "state_conflict", fact: "retry-still-failed" })
+      expect(readIssueMeta(logRoot, projectDir, fp).meta.occurrence_count).toBe(1)
+    } finally {
+      removeDir(configDir); removeDir(logRoot); removeDir(projectDir)
+    }
+  })
+
+  test("无类别错误按确定性签名归一，构造器名不进入类别", async () => {
+    const { configDir, logRoot, projectDir } = fixture("signatures")
+    try {
+      enable(configDir, logRoot)
+      const state = makeState(configDir, logRoot, projectDir)
+      await state.onCreated({ sessionID: "s1", projectID: "proj_1", directory: projectDir })
+      await state.onToolCalled({ sessionID: "s1", assistantMessageID: "m1", callID: "c1", tool: "organize_settings", input: {} }, "e1")
+      await state.onToolFailed({ sessionID: "s1", assistantMessageID: "m1", callID: "c1", error: new TypeError("HTTP 401 Unauthorized: invalid api key") }, "e2")
+      await state.onToolCalled({ sessionID: "s1", assistantMessageID: "m1", callID: "c2", tool: "import_split_commit", input: {} }, "e3")
+      await state.onToolFailed({ sessionID: "s1", assistantMessageID: "m1", callID: "c2", error: { message: "参数 window_cursor 非法：须为整数" } }, "e4")
+      await state.onToolCalled({ sessionID: "s1", assistantMessageID: "m1", callID: "c3", tool: "mystery", input: {} }, "e5")
+      await state.onToolFailed({ sessionID: "s1", assistantMessageID: "m1", callID: "c3", error: { constructor: { name: "Object" }, message: "某种未登记异常" } }, "e6")
+      const { entries } = readEvidence(logRoot, projectDir)
+      const byCall = new Map(entries.map((entry) => [entry.callID, entry]))
+      expect(byCall.get("c1")?.fields.issue).toMatchObject({ errorCategory: "provider_auth" })
+      expect(byCall.get("c1")?.fields).toMatchObject({ disposition: "provider_failure", errorSignature: "provider_auth" })
+      expect(byCall.get("c2")?.fields.issue).toMatchObject({ errorCategory: "param_error" })
+      expect(byCall.get("c2")?.fields).toMatchObject({ disposition: "invalid_invocation", errorSignature: "param_validation" })
+      expect(byCall.get("c3")?.fields.issue).toMatchObject({ errorCategory: "unknown" })
+      expect(JSON.stringify(entries)).not.toContain('"Object"')
+      expect(JSON.stringify(entries)).not.toContain("TypeError")
+    } finally {
+      removeDir(configDir); removeDir(logRoot); removeDir(projectDir)
+    }
+  })
+
+  test("重启丢失内存 CallInfo 时按 sessionID + callID 回查持久工具名", async () => {
+    const { configDir, logRoot, projectDir } = fixture("lookup")
+    try {
+      enable(configDir, logRoot)
+      const state = makeState(configDir, logRoot, projectDir, {
+        session: {
+          get: async () => undefined,
+          settled: async () => {},
+          startBackground: async () => { throw new Error("unused") },
+          lookupToolCall: async (sessionID, callID) =>
+            sessionID === "s1" && callID === "c_persisted" ? { tool: "import_split_extract", turnID: "msg_persisted" } : undefined,
+        },
+      })
+      await state.onCreated({ sessionID: "s1", projectID: "proj_1", directory: projectDir })
+      await state.onToolFailed({ sessionID: "s1", assistantMessageID: "msg_persisted", callID: "c_persisted", error: { message: "参数 segments 非法" } }, "evt_f1")
+      const { entries } = readEvidence(logRoot, projectDir)
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.fields.tool).toBe("import_split_extract")
+      expect(entries[0]?.fields.issue).toMatchObject({ tool: "import_split_extract", errorCategory: "param_error" })
+    } finally {
+      removeDir(configDir); removeDir(logRoot); removeDir(projectDir)
     }
   })
 })

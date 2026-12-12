@@ -1,0 +1,1078 @@
+{
+  "description": "最近拆章失败会话脱敏调用链夹具（合成会话与调用 ID，仅保留白名单脱敏字段）",
+  "sessionRef": "ses_fe91f9621c",
+  "calls": [
+    {
+      "evidenceID": "evi_71b89bbe6e295e9c",
+      "ts": 1796222291621,
+      "kind": "tool_failed",
+      "callRef": "call_4197864dd2",
+      "turnRef": "turn_78a5502125",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 84 是章题行，原书自带连续章题时章末句必须为其前一句 83，收到 177。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_1070b6c59cdf0a0e",
+      "ts": 1796222860114,
+      "kind": "tool_failed",
+      "callRef": "call_c7f9e277cd",
+      "turnRef": "turn_952e34e6dc",
+      "tool": "import_split_commit",
+      "errorType": "content_rejected",
+      "errorDigest": "修复后字数偏差 14.7% 超过 10% 上限（原章约 1877 字，修复后约 1602 字）。请降级为仅结构清洗（分段与噪声，不改正文用词）后重新提交。",
+      "paramKeys": [
+        "content",
+        "end_offset",
+        "novel_id",
+        "raw_word_count",
+        "title",
+        "window_cursor"
+      ],
+      "fingerprint": "ecfa5ed71426bd99"
+    },
+    {
+      "evidenceID": "evi_00c055672cc86b89",
+      "ts": 1796224273963,
+      "kind": "tool_failed",
+      "callRef": "call_d5cf05b92a",
+      "turnRef": "turn_32955a074d",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 117 是章题行，原书自带连续章题时章末句必须为其前一句 116，收到 99。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_010fac62dc226b57",
+      "ts": 1796225028824,
+      "kind": "tool_failed",
+      "callRef": "call_a39bf6b7f6",
+      "turnRef": "turn_cca9a229fd",
+      "tool": "save_technique",
+      "errorType": "content_rejected",
+      "errorDigest": "技法入库被拒绝：「伏笔双线激活」模糊指令或无证据。请给出具体可操作的指令并附原文证据后重试。",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "120f6fac95cf82d7"
+    },
+    {
+      "evidenceID": "evi_c4d60d74544eaff5",
+      "ts": 1796234279655,
+      "kind": "tool_failed",
+      "callRef": "call_da5003764c",
+      "turnRef": "turn_2fc136a344",
+      "tool": "import_split_commit",
+      "errorType": "content_rejected",
+      "errorDigest": "修复后字数偏差 17.8% 超过 10% 上限（原章约 2067 字，修复后约 1699 字）。请降级为仅结构清洗（分段与噪声，不改正文用词）后重新提交。",
+      "paramKeys": [
+        "content",
+        "end_offset",
+        "novel_id",
+        "raw_word_count",
+        "title",
+        "window_cursor"
+      ],
+      "fingerprint": "ecfa5ed71426bd99"
+    },
+    {
+      "evidenceID": "evi_a5991308d60fcabf",
+      "ts": 1796235406146,
+      "kind": "tool_failed",
+      "callRef": "call_e87e7c677d",
+      "turnRef": "turn_bebab5d5c9",
+      "tool": "import_split_commit",
+      "errorType": "content_rejected",
+      "errorDigest": "修复后字数偏差 17.8% 超过 10% 上限（原章约 2067 字，修复后约 1699 字）。请降级为仅结构清洗（分段与噪声，不改正文用词）后重新提交。",
+      "paramKeys": [
+        "content",
+        "end_offset",
+        "novel_id",
+        "raw_word_count",
+        "title",
+        "window_cursor"
+      ],
+      "fingerprint": "ecfa5ed71426bd99"
+    },
+    {
+      "evidenceID": "evi_ab1e80ae1a25f20c",
+      "ts": 1796235647202,
+      "kind": "tool_failed",
+      "callRef": "call_9e7da790ab",
+      "turnRef": "turn_d993a0be67",
+      "tool": "import_split_commit",
+      "errorType": "content_rejected",
+      "errorDigest": "修复后字数偏差 17.8% 超过 10% 上限（原章约 2067 字，修复后约 1699 字）。请降级为仅结构清洗（分段与噪声，不改正文用词）后重新提交。",
+      "paramKeys": [
+        "content",
+        "end_offset",
+        "novel_id",
+        "raw_word_count",
+        "title",
+        "window_cursor"
+      ],
+      "fingerprint": "ecfa5ed71426bd99"
+    },
+    {
+      "evidenceID": "evi_e02ec1eee95bc804",
+      "ts": 1796270563367,
+      "kind": "tool_failed",
+      "callRef": "call_cf1918eccf",
+      "turnRef": "turn_40a8f1ce05",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 38 是章题行，原书自带连续章题时章末句必须为其前一句 37，收到 92。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_8ad8721029925650",
+      "ts": 1796271505366,
+      "kind": "tool_failed",
+      "callRef": "call_cf28f31b64",
+      "turnRef": "turn_90b9de6ebb",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 56 是章题行，原书自带连续章题时章末句必须为其前一句 55，收到 128。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_8fd192acecd69bbf",
+      "ts": 1796272108280,
+      "kind": "tool_failed",
+      "callRef": "call_c811355eb3",
+      "turnRef": "turn_8c11ea8c0f",
+      "tool": "import_split_extract",
+      "errorType": "gate_blocked",
+      "errorDigest": "拆章游标已推进（当前 74315 不等于窗口 76033），窗口过期：请重新执行 import_split_window，不得基于过期窗口切章。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "a68e047290c19b44"
+    },
+    {
+      "evidenceID": "evi_279b5c6c1aa3c09f",
+      "ts": 1796273333360,
+      "kind": "tool_failed",
+      "callRef": "call_4283f5e2d8",
+      "turnRef": "turn_c0143e1972",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 74 是章题行，原书自带连续章题时章末句必须为其前一句 73，收到 41。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_a34cf49e0a3fd156",
+      "ts": 1796280625831,
+      "kind": "tool_failed",
+      "callRef": "call_b8f6ea96ad",
+      "turnRef": "turn_4c9e6a2a6d",
+      "tool": "save_novel_settings",
+      "errorType": "param_error",
+      "errorDigest": "settings_json 不是合法 JSON。请修正 JSON 语法后重试。",
+      "paramKeys": [
+        "novel_id",
+        "settings_json"
+      ],
+      "fingerprint": "5c4cec319e973bd5"
+    },
+    {
+      "evidenceID": "evi_9029abf10f5e41cf",
+      "ts": 1796288154027,
+      "kind": "tool_failed",
+      "callRef": "call_2d5a6e1e07",
+      "turnRef": "turn_872bd87731",
+      "tool": "save_novel_settings",
+      "errorType": "param_error",
+      "errorDigest": "settings_json 不是合法 JSON。请修正 JSON 语法后重试。",
+      "paramKeys": [
+        "novel_id",
+        "settings_json"
+      ],
+      "fingerprint": "5c4cec319e973bd5"
+    },
+    {
+      "evidenceID": "evi_6de5940f92a109f8",
+      "ts": 1796298869303,
+      "kind": "tool_failed",
+      "callRef": "call_4f351575a5",
+      "turnRef": "turn_8d0b79aa8a",
+      "tool": "import_split_extract",
+      "errorType": null,
+      "errorDigest": "Unknown tool: import_split_extract",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "window_cursor"
+      ],
+      "fingerprint": "10f5fca86c26bcbc"
+    },
+    {
+      "evidenceID": "evi_4d0d7659304d81c1",
+      "ts": 1796299082765,
+      "kind": "tool_failed",
+      "callRef": "call_1b022af30a",
+      "turnRef": "turn_8bda9b1066",
+      "tool": "import_split_commit",
+      "errorType": null,
+      "errorDigest": "Unknown tool: import_split_commit",
+      "paramKeys": [
+        "chapter_number",
+        "window_cursor"
+      ],
+      "fingerprint": "3a381dc756fc9a10"
+    },
+    {
+      "evidenceID": "evi_fc97189ea745e33e",
+      "ts": 1796299099500,
+      "kind": "tool_failed",
+      "callRef": "call_c1c059162c",
+      "turnRef": "turn_b719b1b8f9",
+      "tool": "write_chapter",
+      "errorType": "not_found",
+      "errorDigest": "章节不存在：。请先用 list_chapters 定位真实章节 ID；若章节尚不存在，可先派发 @outliner 生成章纲创建章节。",
+      "paramKeys": [
+        "chapter_id",
+        "content"
+      ],
+      "fingerprint": "4174d1bae2bc2b47"
+    },
+    {
+      "evidenceID": "evi_79076f02cfa6b833",
+      "ts": 1796299197252,
+      "kind": "tool_failed",
+      "callRef": "call_0ad0da2134",
+      "turnRef": "turn_b3cf41662f",
+      "tool": "subagent",
+      "errorType": null,
+      "errorDigest": "Tool execution interrupted",
+      "paramKeys": [
+        "agent",
+        "description",
+        "prompt"
+      ],
+      "fingerprint": "0d137caf74994139"
+    },
+    {
+      "evidenceID": "evi_e7b34ebc0ef8b557",
+      "ts": 1796302226841,
+      "kind": "tool_failed",
+      "callRef": "call_2e9640f29e",
+      "turnRef": "turn_41a5db35b7",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 39 是章题行，原书自带连续章题时章末句必须为其前一句 38，收到 73。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_8fcfded10719864a",
+      "ts": 1796303784940,
+      "kind": "tool_failed",
+      "callRef": "call_4980c91b56",
+      "turnRef": "turn_980872919f",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 52 是章题行，原书自带连续章题时章末句必须为其前一句 51，收到 48。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_be50dc09b002cf7c",
+      "ts": 1796305035078,
+      "kind": "tool_failed",
+      "callRef": "call_93af5607fd",
+      "turnRef": "turn_696ec003ed",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 59 是章题行，原书自带连续章题时章末句必须为其前一句 58，收到 1。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_c6cc379f9fad7756",
+      "ts": 1796320315580,
+      "kind": "tool_failed",
+      "callRef": "call_83a33e1770",
+      "turnRef": "turn_19410a5761",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 67 是章题行，原书自带连续章题时章末句必须为其前一句 66，收到 127。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_b8297b1a8d3c1749",
+      "ts": 1796323916687,
+      "kind": "tool_failed",
+      "callRef": "call_7c4f5c2dc8",
+      "turnRef": "turn_8f28ee4d62",
+      "tool": "import_split_extract",
+      "errorType": "param_error",
+      "errorDigest": "segments 项 非法：1（须为 2-45 的整数）",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "0217cacf67c54d8a"
+    },
+    {
+      "evidenceID": "evi_d5dc514dabc1095c",
+      "ts": 1796326167868,
+      "kind": "tool_failed",
+      "callRef": "call_63f82a3f57",
+      "turnRef": "turn_60991a9d10",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元「第72章 AI 组章」仍在进行中，先完成再领取下一单元",
+      "paramKeys": [
+        "action"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_fab5bbeab0cfb4f3",
+      "ts": 1796327079005,
+      "kind": "tool_failed",
+      "callRef": "call_03fb9cf9f2",
+      "turnRef": "turn_7c19b1bd38",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元「第72章 AI 组章」仍在进行中，先完成再领取下一单元",
+      "paramKeys": [
+        "action"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_5dda964982df5205",
+      "ts": 1796355988398,
+      "kind": "tool_failed",
+      "callRef": "call_f3ca1b147d",
+      "turnRef": "turn_113308e7ea",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元「第72章 AI 组章」仍在进行中，先完成再领取下一单元",
+      "paramKeys": [
+        "action"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_3c8d9abc873a05a9",
+      "ts": 1796356462214,
+      "kind": "tool_failed",
+      "callRef": "call_175dd8d480",
+      "turnRef": "turn_c71693d08b",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_650b621d2b31334e",
+      "ts": 1796356887271,
+      "kind": "tool_failed",
+      "callRef": "call_e1f0b11ff5",
+      "turnRef": "turn_13d77fc095",
+      "tool": "import_split_extract",
+      "errorType": "param_error",
+      "errorDigest": "segments 项 非法：90（须为 2-73 的整数）",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "0217cacf67c54d8a"
+    },
+    {
+      "evidenceID": "evi_f850131eebd89929",
+      "ts": 1796356895682,
+      "kind": "tool_failed",
+      "callRef": "call_8ab75e52d9",
+      "turnRef": "turn_982b2ea6f2",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 29 是章题行，原书自带连续章题时章末句必须为其前一句 28，收到 73。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_a9c6c381c5d427ff",
+      "ts": 1796357486840,
+      "kind": "tool_failed",
+      "callRef": "call_2fd22cf955",
+      "turnRef": "turn_4b001213ff",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_9e45087f9bf2c20d",
+      "ts": 1796358808457,
+      "kind": "tool_failed",
+      "callRef": "call_fb2188462d",
+      "turnRef": "turn_09f935bb6f",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 53 是章题行，原书自带连续章题时章末句必须为其前一句 52，收到 93。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_250e89985b8d7c6b",
+      "ts": 1796359337564,
+      "kind": "tool_failed",
+      "callRef": "call_588e53ebff",
+      "turnRef": "turn_58d87739a3",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 42 是章题行，原书自带连续章题时章末句必须为其前一句 41，收到 92。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_70b963057c3d66fe",
+      "ts": 1796359774703,
+      "kind": "tool_failed",
+      "callRef": "call_69c17fce05",
+      "turnRef": "turn_10d376b461",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_3b2d5929f1d0c565",
+      "ts": 1796362879496,
+      "kind": "tool_failed",
+      "callRef": "call_d4aff9cb40",
+      "turnRef": "turn_1c55f178cb",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_c7b55c76f6d6daed",
+      "ts": 1796362884705,
+      "kind": "tool_failed",
+      "callRef": "call_16de5cf8fb",
+      "turnRef": "turn_1c1b95f9a6",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元「第73章 AI 组章」仍在进行中，先完成再领取下一单元",
+      "paramKeys": [
+        "action"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_7989a0fe7c7adadf",
+      "ts": 1796363039322,
+      "kind": "tool_failed",
+      "callRef": "call_1d10ad3a86",
+      "turnRef": "turn_2623a3f127",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 in_progress，不能转为 pending",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_cb7a60c8823698f5",
+      "ts": 1796363912668,
+      "kind": "tool_failed",
+      "callRef": "call_808aa83f73",
+      "turnRef": "turn_eb045d78d2",
+      "tool": "unknown",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Expected array, got \"[{\\\"annotation\\\": \\\"用冒号加省略号的形式表现两人同时失语，配合旁白强化尴尬氛围，比任何对话都更有冲击力。\\\", \\\"excerpt\\\": \\\"俩人目光交汇，久久无一人出声。杨昊然：\\\"……\\\"沈清：\\\"……\\\"气氛从未如此尴尬，就连沈清，一时也处于风中凌乱之中。\\\", \\\"source_locat…(截断)",
+      "paramKeys": [],
+      "fingerprint": "0f4903b78f1fdf2c"
+    },
+    {
+      "evidenceID": "evi_92a7ddabfc428522",
+      "ts": 1796363912741,
+      "kind": "trajectory",
+      "callRef": "call_eb045d78d2",
+      "turnRef": "turn_93edd6b1e1",
+      "tool": "save_novel_settings",
+      "errorType": null,
+      "errorDigest": null,
+      "paramKeys": [],
+      "fingerprint": "7a8a928e832ae5c7"
+    },
+    {
+      "evidenceID": "evi_ed9ff6dea8a067fe",
+      "ts": 1796366021960,
+      "kind": "tool_failed",
+      "callRef": "call_99f2684182",
+      "turnRef": "turn_1b3ff5aa1f",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 45 是章题行，原书自带连续章题时章末句必须为其前一句 44，收到 94。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_282a40513a20bd09",
+      "ts": 1796368372251,
+      "kind": "tool_failed",
+      "callRef": "call_65d20f7316",
+      "turnRef": "turn_c5091b8a39",
+      "tool": "read",
+      "errorType": "not_found",
+      "errorDigest": "文件不存在：<path:txt>",
+      "paramKeys": [
+        "path"
+      ],
+      "fingerprint": "eb02b1483f066a88"
+    },
+    {
+      "evidenceID": "evi_37bd1dfae0ac5f3e",
+      "ts": 1796371283622,
+      "kind": "tool_failed",
+      "callRef": "call_145e0aa049",
+      "turnRef": "turn_e11fdb457d",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 70 是章题行，原书自带连续章题时章末句必须为其前一句 69，收到 67。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_a233d3b95fee7e9a",
+      "ts": 1796373436206,
+      "kind": "tool_failed",
+      "callRef": "call_ba22fee302",
+      "turnRef": "turn_24bd459b6d",
+      "tool": "save_novel_settings",
+      "errorType": "param_error",
+      "errorDigest": "settings_json 不是合法 JSON。请修正 JSON 语法后重试。",
+      "paramKeys": [
+        "allow_new_category",
+        "novel_id",
+        "settings_json"
+      ],
+      "fingerprint": "5c4cec319e973bd5"
+    },
+    {
+      "evidenceID": "evi_78283b793a2b4736",
+      "ts": 1796375988239,
+      "kind": "tool_failed",
+      "callRef": "call_9b4eb6944a",
+      "turnRef": "turn_60e1479284",
+      "tool": "import_split_extract",
+      "errorType": "gate_blocked",
+      "errorDigest": "拆章游标已推进（当前 265664 不等于窗口 263405），窗口过期：请重新执行 import_split_window，不得基于过期窗口切章。",
+      "paramKeys": [
+        "end_sentence",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "a68e047290c19b44"
+    },
+    {
+      "evidenceID": "evi_7f4856165cbdae5b",
+      "ts": 1796376550799,
+      "kind": "tool_failed",
+      "callRef": "call_fa93c2ed31",
+      "turnRef": "turn_4dab54f442",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_1516f0c241fa45cc",
+      "ts": 1796378224460,
+      "kind": "tool_failed",
+      "callRef": "call_fbcfa8cff5",
+      "turnRef": "turn_f7c5ff4d5a",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 46 是章题行，原书自带连续章题时章末句必须为其前一句 45，收到 109。",
+      "paramKeys": [
+        "end_sentence",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_6ce81bfecb4fead7",
+      "ts": 1796383982003,
+      "kind": "tool_failed",
+      "callRef": "call_4c65c9391f",
+      "turnRef": "turn_fa1d715843",
+      "tool": "save_technique",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Expected array, got \"[{\\\"excerpt\\\":\\\"一念之此，周世文怦然心动，他拿起手机，打开微信页面，找到备注\\\"昊然\\\"的联系人，拨了语音通话。……另一边，杨昊然扶着已经重振雄风的大肉棒，正要插入沈姨的骚屄中。\\\",\\\"annotation\\\":\\\"周世文决定打电话的行动直接切入杨昊然与沈清偷情的高潮时刻，两条线索在此交汇，制造戏剧…(截断)",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "515b14a1edf0564d"
+    },
+    {
+      "evidenceID": "evi_ce4f85e7ed3b2a75",
+      "ts": 1796384121260,
+      "kind": "tool_failed",
+      "callRef": "call_9f14b7ed9a",
+      "turnRef": "turn_e7432efe0c",
+      "tool": "save_technique",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Expected array, got \"[{\\\"excerpt\\\": \\\"一念之此，周世文怦然心动，他拿起手机，打开微信页面，找到备注\\\"昊然\\\"的联系人，拨了语音通话。……另一边，杨昊然扶着已经重振雄风的大肉棒，正要插入沈姨的骚屄中。\\\", \\\"annotation\\\": \\\"周世文决定打电话的行动直接切入杨昊然与沈清偷情的高潮时刻，两条线索在此交汇，制…(截断)",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "515b14a1edf0564d"
+    },
+    {
+      "evidenceID": "evi_86936c5262743160",
+      "ts": 1796384620673,
+      "kind": "tool_failed",
+      "callRef": "call_894bfea865",
+      "turnRef": "turn_02f9c813b0",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 46 是章题行，原书自带连续章题时章末句必须为其前一句 45，收到 115。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_367f4abeff7745be",
+      "ts": 1796386242539,
+      "kind": "tool_failed",
+      "callRef": "call_e6dd57a9eb",
+      "turnRef": "turn_ddd105327e",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 78 是章题行，原书自带连续章题时章末句必须为其前一句 77，收到 138。",
+      "paramKeys": [
+        "end_sentence",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_8a3a2e98afd78ab6",
+      "ts": 1796386882577,
+      "kind": "tool_failed",
+      "callRef": "call_8f25ff4804",
+      "turnRef": "turn_4f3d186edf",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_d831e9ee72bac68a",
+      "ts": 1796388840133,
+      "kind": "tool_failed",
+      "callRef": "call_48c7b4389d",
+      "turnRef": "turn_d0c943d739",
+      "tool": "workrun",
+      "errorType": null,
+      "errorDigest": "单元状态为 pending，不能转为 done",
+      "paramKeys": [
+        "action",
+        "seq"
+      ],
+      "fingerprint": "593fcd24ba7a6a47"
+    },
+    {
+      "evidenceID": "evi_c185878d2e295b70",
+      "ts": 1796392404265,
+      "kind": "tool_failed",
+      "callRef": "call_6dabc1eed9",
+      "turnRef": "turn_ad851d2db8",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 62 是章题行，原书自带连续章题时章末句必须为其前一句 61，收到 129。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_71e9cf795ccf8694",
+      "ts": 1796394900459,
+      "kind": "tool_failed",
+      "callRef": "call_b59d98732f",
+      "turnRef": "turn_86fafadaa2",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 50 是章题行，原书自带连续章题时章末句必须为其前一句 49，收到 111。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_d0f5ed3b15ad9ea3",
+      "ts": 1796395571496,
+      "kind": "tool_failed",
+      "callRef": "call_abd50132b5",
+      "turnRef": "turn_b51da87187",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 63 是章题行，原书自带连续章题时章末句必须为其前一句 62，收到 127。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_2700b34030fa25c2",
+      "ts": 1796397285116,
+      "kind": "tool_failed",
+      "callRef": "call_7b7c3c1e7c",
+      "turnRef": "turn_135c02aa79",
+      "tool": "save_technique",
+      "errorType": "content_rejected",
+      "errorDigest": "技法入库被拒绝：「服装色诱描写技法」模糊指令或无证据。请给出具体可操作的指令并附原文证据后重试。",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "120f6fac95cf82d7"
+    },
+    {
+      "evidenceID": "evi_e43c4907558572df",
+      "ts": 1796398826110,
+      "kind": "tool_failed",
+      "callRef": "call_d8b048b522",
+      "turnRef": "turn_912c9b74dd",
+      "tool": "save_technique",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Missing key\n  at [\"evidence\"][0][\"source_title\"]",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "515b14a1edf0564d"
+    },
+    {
+      "evidenceID": "evi_060becf1c66b530b",
+      "ts": 1796398826867,
+      "kind": "tool_failed",
+      "callRef": "call_7b7ba5d11b",
+      "turnRef": "turn_912c9b74dd",
+      "tool": "save_technique",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Missing key\n  at [\"evidence\"][0][\"source_title\"]",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "515b14a1edf0564d"
+    },
+    {
+      "evidenceID": "evi_aa79d95404e07f0e",
+      "ts": 1796398826892,
+      "kind": "tool_failed",
+      "callRef": "call_a4e7acf5ac",
+      "turnRef": "turn_912c9b74dd",
+      "tool": "save_technique",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Missing key\n  at [\"evidence\"][0][\"source_title\"]",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "515b14a1edf0564d"
+    },
+    {
+      "evidenceID": "evi_7a44b857ad483cf2",
+      "ts": 1796399557886,
+      "kind": "tool_failed",
+      "callRef": "call_d0b6bd28d9",
+      "turnRef": "turn_9a51f4500c",
+      "tool": "import_split_extract",
+      "errorType": "param_error",
+      "errorDigest": "segments 项 非法：67（须为 2-56 的整数）",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "0217cacf67c54d8a"
+    },
+    {
+      "evidenceID": "evi_d11e170b31d96abe",
+      "ts": 1796400212311,
+      "kind": "tool_failed",
+      "callRef": "call_f95e3544f9",
+      "turnRef": "turn_45040b8b58",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 34 是章题行，原书自带连续章题时章末句必须为其前一句 33，收到 81。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_a9d709933909762f",
+      "ts": 1796827797722,
+      "kind": "tool_failed",
+      "callRef": "call_887f1faff8",
+      "turnRef": "turn_37247de1fb",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 57 是章题行，原书自带连续章题时章末句必须为其前一句 56，收到 55。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_e6277aeeb583546b",
+      "ts": 1796829916538,
+      "kind": "tool_failed",
+      "callRef": "call_798f1f3174",
+      "turnRef": "turn_48626ef25c",
+      "tool": "save_technique",
+      "errorType": "content_rejected",
+      "errorDigest": "技法入库被拒绝：「感官对比层次」模糊指令或无证据。请给出具体可操作的指令并附原文证据后重试。",
+      "paramKeys": [
+        "common_misuse",
+        "evidence",
+        "instruction",
+        "level",
+        "name",
+        "principle",
+        "scene_types",
+        "scope"
+      ],
+      "fingerprint": "120f6fac95cf82d7"
+    },
+    {
+      "evidenceID": "evi_1c3f8f21cb805be5",
+      "ts": 1796831339942,
+      "kind": "tool_failed",
+      "callRef": "call_9c497c5ae1",
+      "turnRef": "turn_9c296626b4",
+      "tool": "import_split_commit",
+      "errorType": null,
+      "errorDigest": "Invalid tool input: Expected number, got \"835846\"\n  at [\"window_cursor\"]",
+      "paramKeys": [
+        "content",
+        "end_offset",
+        "novel_id",
+        "raw_word_count",
+        "title",
+        "window_cursor"
+      ],
+      "fingerprint": "3a381dc756fc9a10"
+    },
+    {
+      "evidenceID": "evi_b74e846febd7ced1",
+      "ts": 1796834581981,
+      "kind": "tool_failed",
+      "callRef": "call_66e12898c9",
+      "turnRef": "turn_0d9653de91",
+      "tool": "import_split_extract",
+      "errorType": "content_rejected",
+      "errorDigest": "章题强边界：句号 84 是章题行，原书自带连续章题时章末句必须为其前一句 83，收到 82。",
+      "paramKeys": [
+        "end_sentence",
+        "novel_id",
+        "segments",
+        "window_cursor"
+      ],
+      "fingerprint": "c44598b3cb652ffe"
+    },
+    {
+      "evidenceID": "evi_7ab00d057d3e0358",
+      "ts": 1796848703036,
+      "kind": "tool_failed",
+      "callRef": "call_5706cc50f7",
+      "turnRef": "turn_3a1dc2a7f9",
+      "tool": "apply_patch",
+      "errorType": null,
+      "errorDigest": "apply_patch verification failed: Error: Invalid patch format: missing Begin/End markers",
+      "paramKeys": [
+        "patchText"
+      ],
+      "fingerprint": "806ad4294b797726"
+    }
+  ]
+}

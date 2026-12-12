@@ -26,9 +26,13 @@ export interface ConfirmRetestInput {
   readonly expectedTools: readonly string[]
 }
 
-/** 一次显式重新整理的窄确认输入；不携带或签发任何可复用授权。 */
+/** 一次显式重新整理或失败恢复的窄确认输入；不携带或签发任何可复用授权。 */
 export interface ConfirmReorganizeInput {
   readonly fingerprint: string
+  /** 批量失败恢复时的固定指纹快照；缺省为单指纹重新整理 */
+  readonly fingerprints?: readonly string[]
+  /** 批量失败恢复的最大模型请求数（目标数 × 单指纹最大尝试次数） */
+  readonly maxRequests?: number
 }
 
 /** Per-invocation context handed to a plugin tool. */

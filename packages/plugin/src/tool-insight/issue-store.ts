@@ -42,6 +42,7 @@ import {
   type ToolInsightIndexEntry,
   type ToolInsightIssueMeta,
   type IssueSections,
+  type ToolInsightFailureKind,
 } from "./issue-doc.js"
 import type { FileDomain } from "../v2/effect/file.js"
 
@@ -220,18 +221,22 @@ export type OrganizeResult =
 
 export type OrganizeWorkResult =
   | { status: "success"; sections: OrganizedSections }
-  | { status: "failure"; message: string }
+  | { status: "failure"; message: string; failureKind?: ToolInsightFailureKind; attemptCount?: number }
   | { status: "cancelled" }
 
 function writeFailureLocked(
   paths: ToolInsightPaths,
   filePath: string,
   current: { meta: ToolInsightIssueMeta; sections: IssueSections },
-  message: string,
+  failure: { message: string; failureKind?: ToolInsightFailureKind; attemptCount?: number },
 ): OrganizeResult {
   const meta = current.meta
   meta.organize_status = "failed"
-  meta.organize_error = redactSummary(message, 200)
+  meta.organize_error = redactSummary(failure.message, 200)
+  if (failure.failureKind !== undefined) meta.failure_kind = failure.failureKind
+  meta.failure_detail = redactSummary(failure.message, 200)
+  meta.attempt_count = failure.attemptCount ?? 1
+  delete meta.next_retry_at
   meta.updated_at = new Date().toISOString()
   const sections: IssueSections = { ...current.sections, 事实: renderFactsSection(meta) }
   if (!replaceToolInsightFile(filePath, renderIssueDoc(meta, sections))) {
@@ -287,7 +292,7 @@ export async function organizeUnderLock(
           const meta = current.meta
           if ((meta.organize_revision ?? 0) !== revision) return { applied: false, reason: "superseded" } as const
           if (meta.organize_status === "failed") return { applied: false, reason: "failed-closed" } as const
-          if (result.status === "failure") return writeFailureLocked(paths, filePath, current, result.message)
+          if (result.status === "failure") return writeFailureLocked(paths, filePath, current, result)
           // 锁内重读：已被其他进程移走的 ID 不再采用
           const organized = pending.filter((id) => meta.pending_evidence_ids.includes(id))
           if (organized.length === 0) return { applied: false, reason: "nothing-pending" } as const
@@ -297,6 +302,10 @@ export async function organizeUnderLock(
           }
           meta.organize_status = "organized"
           meta.organize_error = null
+          delete meta.failure_kind
+          delete meta.failure_detail
+          delete meta.attempt_count
+          delete meta.next_retry_at
           meta.updated_at = new Date().toISOString()
           const next: IssueSections = {
             ...current.sections,
@@ -309,7 +318,7 @@ export async function organizeUnderLock(
             // 在同一把 document 锁内尝试失败收尾，不能退到锁外补写。
             const failed = readIssueDoc(filePath)
             if (failed.error) return { applied: false, reason: "io-failed" } as const
-            return writeFailureLocked(paths, filePath, failed, "整理结果落盘未完成（io-failed）")
+            return writeFailureLocked(paths, filePath, failed, { message: "整理结果落盘未完成（io-failed）" })
           }
           rebuildIndexLocked(paths)
           return { applied: true, organized } as const
@@ -425,6 +434,10 @@ export async function requestReorganize(
       meta.organized_evidence_ids = []
       meta.organize_status = "pending"
       meta.organize_error = null
+      delete meta.failure_kind
+      delete meta.failure_detail
+      delete meta.attempt_count
+      delete meta.next_retry_at
       meta.updated_at = new Date().toISOString()
       const sections: IssueSections = { ...parsed.sections, 事实: renderFactsSection(meta) }
       if (!replaceToolInsightFile(filePath, renderIssueDoc(meta, sections))) {
@@ -568,4 +581,46 @@ export async function writeToolInsightCaseDoc(
   )
   if (!outcome.ok) return { written: false, reason: "lock-failed" }
   return outcome.value ? { written: true } : { written: false, reason: "io-failed" }
+}
+
+export type ResumeFailedResult =
+  | { resumed: true }
+  | { resumed: false; reason: "lock-failed" | "corrupt-doc" | "missing" | "not-failed" | "nothing-pending" | "io-failed" }
+
+/**
+ * 失败恢复（tool-insight-trustworthy-loop D3）：document 锁内仅把 failed 解锁回 pending，
+ * 保留既有 organized_evidence_ids 与 organize_revision，绝不重跑已整理证据。
+ */
+export async function resumeFailedIssue(
+  file: Pick<FileDomain, "withLock">,
+  paths: ToolInsightPaths,
+  input: { fingerprint: string; timeoutMs?: number },
+): Promise<ResumeFailedResult> {
+  const outcome = await runExclusive(
+    file,
+    { dir: paths.locksDir, key: toolInsightLockKey(paths.root, "document"), timeoutMs: input.timeoutMs },
+    async () => {
+      const filePath = toolInsightIssuePath(paths, input.fingerprint)
+      const parsed = readIssueDoc(filePath)
+      if (parsed.error === "corrupt") return { resumed: false, reason: "corrupt-doc" } as const
+      if (parsed.error) return { resumed: false, reason: "missing" } as const
+      const meta = parsed.meta
+      if (meta.organize_status !== "failed") return { resumed: false, reason: "not-failed" } as const
+      if (meta.pending_evidence_ids.length === 0) return { resumed: false, reason: "nothing-pending" } as const
+      meta.organize_status = "pending"
+      meta.organize_error = null
+      delete meta.failure_kind
+      delete meta.failure_detail
+      delete meta.attempt_count
+      delete meta.next_retry_at
+      meta.updated_at = new Date().toISOString()
+      const sections: IssueSections = { ...parsed.sections, 事实: renderFactsSection(meta) }
+      if (!replaceToolInsightFile(filePath, renderIssueDoc(meta, sections))) {
+        return { resumed: false, reason: "io-failed" } as const
+      }
+      rebuildIndexLocked(paths)
+      return { resumed: true } as const
+    },
+  )
+  return outcome.ok ? outcome.value : { resumed: false, reason: "lock-failed" }
 }
