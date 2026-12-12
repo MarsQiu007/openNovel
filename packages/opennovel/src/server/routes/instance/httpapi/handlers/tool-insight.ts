@@ -31,12 +31,12 @@ export const toolInsightHandlers = HttpApiBuilder.group(InstanceHttpApi, "toolIn
     const sessions = yield* SessionV2.Service
     const execution = yield* SessionExecution.Service
     const locations = yield* LocationServiceMap.Service
-    const global = yield* Global.Service
     const file = PluginFile.makeFileDomain()
 
     const openCurrent = Effect.fn("ToolInsightHttpApi.openCurrent")(function* () {
       const ctx = yield* InstanceState.context
-      const gate = openToolInsightGate({ configDir: global.config, projectDirectory: ctx.directory })
+      // 与 handlers/global.ts 一致：请求处理时实时读取 Global.Path.config，不用 layer 构建时的 Global.Service 快照
+      const gate = openToolInsightGate({ configDir: Global.Path.config, projectDirectory: ctx.directory })
       return { directory: ctx.directory, gate }
     })
 
@@ -182,7 +182,7 @@ export const toolInsightHandlers = HttpApiBuilder.group(InstanceHttpApi, "toolIn
             withinLocation: PluginSession.withinLocationFrom(locations),
           }).pipe(Effect.provideService(Scope.Scope, requestScope))
           const organizer = createToolInsightOrganizer({
-            ctx: { file, paths: { config: global.config } },
+            ctx: { file, paths: { config: Global.Path.config } },
             projectDirectory: directory,
             session: background,
           })
