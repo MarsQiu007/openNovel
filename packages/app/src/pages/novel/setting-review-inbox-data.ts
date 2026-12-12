@@ -110,7 +110,7 @@ export function buildBatchOrganizePrompt(novelID: string): string {
   return [
     `小说 ID：${novelID}`,
     "",
-    "请对以上小说执行批处理整理编排：先用 lint_settings 获取确定性结构问题，再用 check_settings_consistency 检查一致性，deduplicate_characters(dry_run=true) 与 deduplicate_relationships(dry_run=true) 扫描重复（只扫不改），organize_settings(action=\"analyze\") 汇总整理分析；综合以上发现编译版本 2 plan_json（只使用真实条目 ID 与白名单字段），调用 organize_settings(action=\"batch\") 提交批处理：白名单内机械修复自动执行，其余操作写入设定收件箱待审。完成后向用户汇报「新增 N 条待审」并说明自动执行了哪些修复。",
+    "请对以上小说执行批处理整理编排：先用 lint_settings 获取确定性结构问题，再用 check_settings_consistency 检查一致性，deduplicate_characters(dry_run=true) 与 deduplicate_relationships(dry_run=true) 扫描重复（只扫不改），organize_settings(action=\"analyze\") 汇总整理分析；综合以上发现编译版本 2 结构化 plan 对象（只使用真实条目 ID 与白名单字段），调用 organize_settings(action=\"batch\") 提交批处理：白名单内机械修复自动执行，其余操作写入设定收件箱待审。完成后向用户汇报「新增 N 条待审」并说明自动执行了哪些修复。",
     "不要猜测或改写 novel_id，不要使用 update_setting / delete_setting 等旁路工具直接修改，禁止虚构 ID。",
   ].join("\n")
 }

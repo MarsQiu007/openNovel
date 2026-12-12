@@ -82,7 +82,11 @@ describe("buildAiSplitPrompt", () => {
     const prompt = buildAiSplitPrompt({ novelID: "nv-1", title: "测试书", estimatedChapters: 3 })
     expect(prompt).toContain("MUST NOT 静默改用脚本拆分")
     expect(prompt).toContain("10%")
-    expect(prompt).toContain("自动入库")
+    expect(prompt).toContain("save_novel_settings(settings=[...])")
+    expect(prompt).toContain("save_chapter_techniques(chapter_id=落章真实 ID, techniques=cleaner.techniques)")
+    expect(prompt).toContain("只针对 rejected 项修正重提")
+    expect(prompt).not.toContain("settings_json")
+    expect(prompt).not.toContain("plan_json")
   })
 })
 

@@ -41,7 +41,7 @@ export function buildAiSplitPrompt(input: {
     "约束：",
     "- 单章组章/清洗失败最多重试 2 次，连续 5 章失败暂停队列并提示检查 cutter/cleaner 模型配置；MUST NOT 静默改用脚本拆分；",
     "- 清洗只修确定性错误（明显错别字、重复行、页眉页脚水印、段落错乱），人名/术语等歧义内容不动；修复后章字数与原章偏差超 10% 拒绝本次修复并降级为仅分段与噪声清理；修复对照写进度笔记；",
-    "- 设定信息足够即自动入库（organize_settings），后续同主体补充自动合并，不走审阅收件箱；技法沿用 save_technique unverified 口径，同名合并保留既有 status 与 confidence。",
+    "- 设定信息足够即经 save_novel_settings(settings=[...]) 自动入库合并，不走审阅收件箱；技法经 save_chapter_techniques(chapter_id=落章真实 ID, techniques=cleaner.techniques) 批量入库（证据只传 excerpt 与 annotation），沿用 unverified 口径，同名合并保留既有 status 与 confidence，只针对 rejected 项修正重提。",
   ].join("\n")
 }
 

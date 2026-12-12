@@ -146,6 +146,8 @@ describe("buildBatchOrganizePrompt", () => {
     const prompt = buildBatchOrganizePrompt("novel-2")
     expect(prompt).toContain("小说 ID：novel-2")
     expect(prompt).toContain('organize_settings(action="batch")')
+    expect(prompt).toContain("版本 2 结构化 plan 对象")
+    expect(prompt).not.toContain("plan_json")
     expect(prompt).toContain("新增 N 条待审")
     expect(prompt).toContain("deduplicate_characters(dry_run=true)")
   })
