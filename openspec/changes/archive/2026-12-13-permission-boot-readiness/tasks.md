@@ -18,5 +18,5 @@
 ## Workflow follow-up
 
 - 分支 `permission-boot-readiness`，提交带 `OpenSpec-Change: permission-boot-readiness` trailer（1 个实现提交）
-- 待合并推送 main 后确认 GitHub Actions（generate / typecheck / test）全绿，评论并关闭 issue #35
+- 已合并推送 main，GitHub Actions `generate` / `typecheck` / `CodeQL` / `test` 全部通过（`test` run `49069484367`，`unit (windows)` 21m18s 全绿），本地/远端临时分支已清理并 prune，已评论并关闭 issue #35
 - 实现提交 → 记录提交 → `openspec validate permission-boot-readiness --strict` → 同步 `plugin-boot-readiness` 主规格 → 归档 → ff-only 合并 main → 推送并等待 CI 全绿 → 删除本地/远端分支并 prune → 评论并关闭 issue #35
