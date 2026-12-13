@@ -6,8 +6,8 @@
  * 组合镜像 novel-writer-e2e/harness.ts（去掉 novel-writer 插件）与生产 server.ts：
  * 全局节点 = Database/EventV2/SessionProjector/SessionStore/SessionV2 + TestLLMServer，
  * SessionExecution 绑进程本地实现；LocationServiceMap 由 AppNodeBuilder 自动构建。
- * 阈值判定是请求估算（4 字符/token 的 JSON 粗估）：中文按 UTF-16 length 计入，因此
- * 小窗口（context=2000）+ 显式 buffer/keep 把触发线压到可由字数确定性跨过的位置。
+ * 阈值判定与客户端共享统一水位（实测锚点 + CJK 保守增量，与原 chars/4 估算取上界）：
+ * 显式小窗口 + buffer/keep 让中文用例仅凭 CJK 保守水位即可确定性跨过触发线。
  */
 import { expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
@@ -75,11 +75,9 @@ type ConfigModel = NonNullable<NonNullable<NonNullable<ConfigV1.Info["provider"]
 
 /**
  * 压缩 e2e 的实例配置：test-model + 显式压缩域数值。
- * 阈值判定是请求估算（4 字符/token 的 JSON 粗估），判定量含 system prompt、工具定义与
- * SystemContext baseline（随环境漂移，实测约 21k 字符 ≈ 5300 tokens）。窗口 40000、
- * reserved 6000 → trigger 34000：第 1 轮估算 ~15300 不触发，第 2 轮 ~35600 触发。
- * plan 还要求摘要 prompt 本身不超窗（head 全量 + 模板 ≈ 32000 < 40000-100），keep 极小
- * 让 recent 为空、head 取全部对话正好压线；S 漂移 ±10k 字符两侧余量仍稳。
+ * 窗口 40000、reserved 6000 → trigger 34000。中文按 CJK 保守水位（约 1 token/字）计量，
+ * 单条消息必须小于摘要预算（40000 - 100），否则物理上无法送入摘要器；keep 需让最新
+ * 输入留在 recent 原样保留、较早中文历史进入 head 摘要。
  * background 固定关闭，避免后台候选的摘要请求污染计数；手动路径用例再关 auto。
  */
 function compactionCfg(
@@ -175,8 +173,8 @@ it.live(
       Effect.fnUntraced(function* ({ llm }) {
         const sessions = yield* SessionV2.Service
         const sessionID = yield* openSession
-        // 第 1 轮输入 ~40k 字符 ≈ 10000 tokens：低于 trigger 25000，不压缩
-        const user1 = repeat("探员沿江堤排查旧年密信线索，", 3080)
+        // 第 1 轮输入 32.5k 中文字符：首轮 epoch baselineSeq 截断后增量为空，chars/4 与 CJK 水位均低于 trigger 34000
+        const user1 = repeat("探员沿江堤排查旧年密信线索，", 2500)
         const reply1 = repeat("密信中的数字与盐仓账册暗合，", 60)
         yield* llm.pushMatch(
           (hit) => !isSummaryRequest(hit) && bodyText(hit).includes("江堤排查"),
@@ -186,8 +184,9 @@ it.live(
           isSummaryRequest,
           new Reply().text(SUMMARY_REPLY).stop().item(),
         )
-        // 第 2 轮输入 ~80k 字符 ≈ 20000 tokens：把请求估算推过 trigger，触发自动压缩
-        const user2 = repeat("决定连夜出城前往盐仓，", 7300)
+        // 第 2 轮输入 39.6k 中文字符：锚点实测 960 + 锚点后 CJK 39.6k ≈ 40.5k > 34000 触发压缩；
+        // 而全请求 chars/4（含 system/工具约 23.5k）仍低于 34000，验证统一水位不再被字符粗估漏判
+        const user2 = repeat("决定连夜出城前往盐仓，", 3600)
         yield* llm.pushMatch(
           (hit) => !isSummaryRequest(hit) && bodyText(hit).includes("连夜出城"),
           new Reply().text("盐仓账册已核实。").usage({ input: 400, output: 20 }).stop().item(),
@@ -213,7 +212,8 @@ it.live(
         expect(summaryHits).toHaveLength(1)
         expect(bodyText(summaryHits[0])).toContain("江堤排查")
       }),
-      { config: (url) => compactionCfg(url, { reserved: 6000, keep: 100 }) },
+      // keep 15000：user2（约 9900 原生 token）与 reply1 留在 recent，user1（约 8125 原生 token）进入 head 摘要
+      { config: (url) => compactionCfg(url, { reserved: 6000, keep: 15000 }) },
     ),
   120_000,
 )
