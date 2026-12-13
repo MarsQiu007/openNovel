@@ -87,8 +87,9 @@ const SNAPSHOT_ENV = { COLUMNS: "120", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8
 
 describe("opennovel CLI help-text snapshots", () => {
   // Single test, parallel spawns. Each command's help fires under
-  // `concurrency: 8` — wall-clock stays under ~10s even for ~35 commands,
-  // versus ~1 minute if we serialized.
+  // `concurrency: 8` (4 on Windows, matching the 4-vCPU runner so concurrent
+  // CLI cold starts don't starve each other) — wall-clock stays well within
+  // the 180s budget even for ~35 commands, versus ~1 minute if serialized.
   cliIt.live(
     "every documented command emits stable help text",
     ({ opennovel }) =>
@@ -116,7 +117,7 @@ describe("opennovel CLI help-text snapshots", () => {
               }
               return { argv, result }
             }),
-          { concurrency: 8 },
+          { concurrency: process.platform === "win32" ? 4 : 8 },
         )
 
         for (const { argv, result } of results) {

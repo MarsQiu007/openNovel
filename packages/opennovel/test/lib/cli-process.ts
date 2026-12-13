@@ -127,8 +127,8 @@ export type ServeOpts = SpawnOpts & {
   readonly hostname?: string
   readonly extraArgs?: string[]
   // How long to wait for the "listening on http://..." line before failing.
-  // Default 15s — startup is dominated by bun's transpile + plugin init, not
-  // the actual listen() call.
+  // Default 15s (30s on Windows) — startup is dominated by bun's transpile +
+  // plugin init, not the actual listen() call.
   readonly readyTimeoutMs?: number
 }
 
@@ -199,7 +199,8 @@ export function withCliFixture<A, E>(
 
     const spawn = Effect.fn("opennovel.spawn")(function* (args: string[], opts?: SpawnOpts) {
       const start = Date.now()
-      const timeoutMs = opts?.timeoutMs ?? 30_000
+      // Windows runner 在 turbo 多包并行 + 4 分片下冷启动完整 CLI 服务图可能超过 30s（issue #36）。
+      const timeoutMs = opts?.timeoutMs ?? (process.platform === "win32" ? 60_000 : 30_000)
       // stdin: "ignore" so the child doesn't see a piped stdin and block
       // on `Bun.stdin.text()` (see src/cli/cmd/run.ts — non-TTY stdin is
       // consumed as the prompt). The old Process.run wrapper defaulted to
@@ -353,7 +354,8 @@ export function withCliFixture<A, E>(
         ),
       )
 
-      const readyTimeoutMs = opts?.readyTimeoutMs ?? 15_000
+      // serve 与 spawn 共用同一条 CLI 冷启动链；30s 仍小于用例 60s 总预算，保留超时诊断输出。
+      const readyTimeoutMs = opts?.readyTimeoutMs ?? (process.platform === "win32" ? 30_000 : 15_000)
       const match = yield* Deferred.await(readyDeferred).pipe(
         Effect.timeoutOrElse({
           duration: Duration.millis(readyTimeoutMs),
