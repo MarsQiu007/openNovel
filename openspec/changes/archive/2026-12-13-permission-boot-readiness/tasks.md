@@ -13,7 +13,7 @@
 
 ## Implementation Commits
 
-- `6350d8bbb3` `fix(core): 权限求值等待插件引导门放行`
+- `6aded7fe2b` `fix(core): 权限求值等待插件引导门放行`
 
 ## Workflow follow-up
 
