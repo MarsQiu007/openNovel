@@ -12,12 +12,14 @@ import { PermissionV2 } from "@opennovel-ai/core/permission"
 import { PermissionJudge } from "@opennovel-ai/core/permission/judge"
 import { PermissionTable } from "@opennovel-ai/core/permission/sql"
 import { PermissionSaved } from "@opennovel-ai/core/permission/saved"
+import { PluginBoot } from "@opennovel-ai/core/plugin/boot"
 import { Project } from "@opennovel-ai/core/project"
 import { ProjectTable } from "@opennovel-ai/core/project/sql"
 import { AbsolutePath } from "@opennovel-ai/core/schema"
 import { SessionV2 } from "@opennovel-ai/core/session"
 import { SessionTable } from "@opennovel-ai/core/session/sql"
 import { SessionStore } from "@opennovel-ai/core/session/store"
+import { State } from "@opennovel-ai/core/state"
 import { Permission } from "@opennovel-ai/schema/permission"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
@@ -38,6 +40,7 @@ const it = testEffect(
       SessionStore.node,
       PermissionSaved.node,
       AgentV2.node,
+      PluginBoot.node,
       PermissionV2.node,
     ]),
     [[Location.node, current]],
@@ -110,6 +113,66 @@ function waitForRequest() {
 }
 
 describe("PermissionV2", () => {
+  it.effect("waits for plugin boot before resolving agent rules", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const pluginBoot = yield* PluginBoot.Service
+      const agents = yield* AgentV2.Service
+      const service = yield* PermissionV2.Service
+      yield* pluginBoot.arm
+
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const finished = yield* Deferred.make<PermissionV2.AskResult>()
+
+      yield* Effect.gen(function* () {
+        // 模拟 PluginInternal 引导批：State.batch 在批末才提交 AgentV2 变更，提交前注册表为空
+        const batch = yield* State.batch(
+          agents.transform((editor) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(gate)
+              editor.update(AgentV2.ID.make("test"), (agent) => {
+                agent.permissions = [{ action: "read", resource: "*.env", effect: "ask" }]
+              })
+            }),
+          ),
+        ).pipe(Effect.forkScoped)
+        yield* Deferred.await(started)
+
+        const pending = yield* service
+          .ask(assertion({ action: "read", resources: [".env"] }))
+          .pipe(
+            Effect.tap((result) => Deferred.succeed(finished, result)),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+        // 引导批未提交且未放行时不得抢跑（否则会按空注册表误判为 deny）
+        expect(yield* Deferred.isDone(finished)).toBe(false)
+
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(batch)
+        yield* pluginBoot.release
+
+        expect(yield* Fiber.join(pending)).toEqual({
+          id: PermissionV2.ID.create("per_test"),
+          effect: "ask",
+        })
+      }).pipe(Effect.ensuring(Effect.asVoid(Deferred.succeed(gate, undefined))))
+    }),
+  )
+
+  it.effect("rejects a missing session without waiting for plugin boot", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const pluginBoot = yield* PluginBoot.Service
+      yield* pluginBoot.arm
+      const service = yield* PermissionV2.Service
+
+      const error = yield* service.ask(assertion({ sessionID: SessionV2.ID.make("ses_missing") })).pipe(Effect.flip)
+      expect(error._tag).toBe("Session.NotFoundError")
+    }),
+  )
+
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "write", resource: "*", effect: "allow" }])

@@ -14,6 +14,7 @@ import { Wildcard } from "./util/wildcard"
 import { PermissionJudge } from "./permission/judge"
 import { PermissionPolicy } from "./permission/policy"
 import { PermissionSaved } from "./permission/saved"
+import { PluginBoot } from "./plugin/boot"
 
 export { Effect, Rule, Ruleset } from "@opennovel-ai/schema/permission"
 const missingAgentPermissions: Permission.Ruleset = [{ action: "*", resource: "*", effect: "deny" }]
@@ -119,6 +120,7 @@ const layer = Layer.effect(
     const config = yield* Config.Service
     const global = yield* Global.Service
     const judge = yield* PermissionJudge.Service
+    const pluginBoot = yield* PluginBoot.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const pending = new Map<ID, Pending>()
@@ -165,6 +167,8 @@ const layer = Layer.effect(
       EffectRuntime.fnUntraced(function* (input: AssertInput) {
         const session = yield* sessions.get(input.sessionID)
         if (!session) return yield* new SessionV2.NotFoundError({ sessionID: input.sessionID })
+        // agent 名册由 PluginInternal 异步批在批末统一提交，与 SessionRunner 一致先等引导门放行
+        yield* pluginBoot.ready
         const agent = yield* agents.resolve(input.agent ?? session.agent)
         const rules = agent?.permissions ?? missingAgentPermissions
         if (denied(input, rules)) return { outcome: "deny", rules }
@@ -367,5 +371,6 @@ export const node = makeLocationNode({
     PermissionSaved.node,
     Config.node,
     PermissionJudge.node,
+    PluginBoot.node,
   ],
 })
