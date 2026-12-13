@@ -25,5 +25,5 @@
 - 验证记录：`packages/core` 聚焦测试 65/65 通过，`bun typecheck` 通过；全量 `bun test` 1483 pass，9 个失败均为本机环境限制并已单独归因复测（2 个 `npm.test.ts` 因 Arborist 默认请求 npm registry audit 超时，关闭 audit/fund 后 4/4 通过；7 个 `tool-browser.test.ts` 因本机 Playwright Chromium 进程启动挂起超时，5s 探测复现）。`packages/opennovel` `bun typecheck` 通过；HttpApi 练习器快速区间 12/12 通过，完整 `bun run test:httpapi` coverage / auth / effect 均 342/342 通过。
 
 - 分支 `config-upward-boundary`，提交带 `OpenSpec-Change: config-upward-boundary` trailer（2 个实现提交）
-- 待合并推送 main 后确认 GitHub Actions（generate / typecheck / test）全绿，评论并关闭 issue #35
+- 已合并推送 main，GitHub Actions `generate` / `typecheck` / `CodeQL` / `test` 全部通过（`test` run `49069484367`，`unit (windows)` 21m18s 全绿），本地/远端临时分支已清理并 prune，已评论并关闭 issue #35
 - 实现提交 → 记录提交 → `openspec validate config-upward-boundary --strict` → 同步 `novel-writer-wiring` 主规格 → 归档 → ff-only 合并 main → 推送并等待 CI 全绿 → 删除本地/远端分支并 prune → 评论并关闭 issue #35
