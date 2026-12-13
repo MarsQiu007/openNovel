@@ -40,6 +40,13 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("**不要 finish**")
   })
 
+  test("长队列跨压缩连续推进，禁止上下文/步数焦虑挂起", () => {
+    expect(prompt).toContain("上下文自动压缩、token 水位升高或回合步数到限均属系统正常续跑机制")
+    expect(prompt).toContain("存档游标已持久化")
+    expect(prompt).toContain("MUST NOT 以上下文/步数接近上限或“物理上无法继续”为由调用")
+    expect(prompt).toContain("确需用户在互斥方案间决策或存在不可绕开的外部阻塞")
+  })
+
   test("MUST NOT 静默降级", () => {
     expect(prompt).toContain("MUST NOT 用规则拆分静默替代")
     expect(prompt).toContain("禁止把失败章退回规则拆分")
