@@ -1057,7 +1057,10 @@ const scenarios: Scenario[] = [
       object(body)
       object(body.data)
       check(typeof body.data.id === "string", "permission create should return an ID")
-      check(body.data.effect === "ask", "permission create should create a pending request")
+      check(
+        body.data.effect === "ask",
+        `permission create should create a pending request, got effect=${String(body.data.effect)}`,
+      )
     }),
   http.protected
     .get("/api/session/{sessionID}/permission", "v2.session.permission.list")
