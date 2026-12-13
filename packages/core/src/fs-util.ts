@@ -151,13 +151,15 @@ export namespace FSUtil {
         })
       })
 
+      // Windows 下调用方可能混用正斜杠（如 DB 目录）与反斜杠（如 git 项目根），先归一化再比较边界，避免越过 stop
       const findUp = Effect.fn("FileSystem.findUp")(function* (target: string, start: string, stop?: string) {
         const result: string[] = []
-        let current = start
+        let current = pathResolve(windowsPath(start))
+        const boundary = stop === undefined ? undefined : pathResolve(windowsPath(stop))
         while (true) {
           const search = join(current, target)
           if (yield* fs.exists(search)) result.push(search)
-          if (stop === current) break
+          if (boundary === current) break
           const parent = dirname(current)
           if (parent === current) break
           current = parent
@@ -167,13 +169,14 @@ export namespace FSUtil {
 
       const up = Effect.fn("FileSystem.up")(function* (options: { targets: string[]; start: string; stop?: string }) {
         const result: string[] = []
-        let current = options.start
+        let current = pathResolve(windowsPath(options.start))
+        const boundary = options.stop === undefined ? undefined : pathResolve(windowsPath(options.stop))
         while (true) {
           for (const target of options.targets) {
             const search = join(current, target)
             if (yield* fs.exists(search)) result.push(search)
           }
-          if (options.stop === current) break
+          if (boundary === current) break
           const parent = dirname(current)
           if (parent === current) break
           current = parent
@@ -183,13 +186,14 @@ export namespace FSUtil {
 
       const globUp = Effect.fn("FileSystem.globUp")(function* (pattern: string, start: string, stop?: string) {
         const result: string[] = []
-        let current = start
+        let current = pathResolve(windowsPath(start))
+        const boundary = stop === undefined ? undefined : pathResolve(windowsPath(stop))
         while (true) {
           const matches = yield* glob(pattern, { cwd: current, absolute: true, include: "file", dot: true }).pipe(
             Effect.catch(() => Effect.succeed([] as string[])),
           )
           result.push(...matches)
-          if (stop === current) break
+          if (boundary === current) break
           const parent = dirname(current)
           if (parent === current) break
           current = parent

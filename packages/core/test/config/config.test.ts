@@ -1021,6 +1021,30 @@ describe("Config", () => {
     ),
   )
 
+  it.live("does not auto-wire from an ancestor .novel when directory and project root differ in Windows separators", () =>
+    process.platform === "win32"
+      ? Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.flatMap((tmp) =>
+            Effect.gen(function* () {
+              const project = path.join(tmp.path, "outer", "project")
+              yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "outer", ".novel"), { recursive: true }))
+              yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+
+              return yield* Effect.gen(function* () {
+                const config = yield* Config.Service
+                const documents = (yield* config.entries()).filter((entry) => entry.type === "document")
+
+                expect(documents.some((doc) => doc.info.plugins?.includes(ConfigMigrateV1.NOVEL_WRITER_V2_PLUGIN))).toBe(false)
+              }).pipe(Effect.provide(testLayer(project.replaceAll("\\", "/"), path.join(tmp.path, "global"), project)))
+            }),
+          ),
+        )
+      : Effect.void,
+  )
+
   it.live("an explicit empty project plugins declaration suppresses novel auto wiring", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

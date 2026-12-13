@@ -245,6 +245,23 @@ describe("FSUtil", () => {
         expect(result).toEqual([])
       }),
     )
+
+    it(
+      "does not cross stop when start and stop share a directory with different Windows separators",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const outer = path.join(tmp, "outer")
+        const project = path.join(outer, "project")
+        yield* filesys.makeDirectory(project, { recursive: true })
+        yield* filesys.writeFileString(path.join(outer, "marker.txt"), "outside")
+
+        const result = yield* fs.findUp("marker.txt", project.replaceAll("\\", "/"), project)
+        expect(result).toEqual([])
+      }),
+    )
   })
 
   describe("up", () => {
@@ -265,6 +282,23 @@ describe("FSUtil", () => {
         expect(result).toContain(path.join(child, "a.txt"))
         expect(result).toContain(path.join(tmp, "a.txt"))
         expect(result).toContain(path.join(tmp, "b.txt"))
+      }),
+    )
+
+    it(
+      "does not cross stop when start and stop share a directory with different Windows separators",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const outer = path.join(tmp, "outer")
+        const project = path.join(outer, "project")
+        yield* filesys.makeDirectory(project, { recursive: true })
+        yield* filesys.writeFileString(path.join(outer, "marker.txt"), "outside")
+
+        const result = yield* fs.up({ targets: ["marker.txt"], start: project.replaceAll("\\", "/"), stop: project })
+        expect(result).toEqual([])
       }),
     )
   })
@@ -326,6 +360,23 @@ describe("FSUtil", () => {
         const result = yield* fs.globUp("*.md", child, tmp)
         expect(result).toContain(path.join(child, "leaf.md"))
         expect(result).toContain(path.join(tmp, "root.md"))
+      }),
+    )
+
+    it(
+      "does not cross stop when start and stop share a directory with different Windows separators",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const outer = path.join(tmp, "outer")
+        const project = path.join(outer, "project")
+        yield* filesys.makeDirectory(project, { recursive: true })
+        yield* filesys.writeFileString(path.join(outer, "outside.md"), "outside")
+
+        const result = yield* fs.globUp("*.md", project.replaceAll("\\", "/"), project)
+        expect(result).toEqual([])
       }),
     )
   })
