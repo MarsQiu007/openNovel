@@ -17,8 +17,8 @@
 
 ## Implementation Commits
 
-- `d90d06b08a` `fix(core): 统一向上遍历路径边界防止 Windows 分隔符越界`
-- `51936071d7` `test(opennovel): 权限创建练习器断言输出实际 effect 值`
+- `958db01712` `fix(core): 统一向上遍历路径边界防止 Windows 分隔符越界`
+- `0b73094303` `test(opennovel): 权限创建练习器断言输出实际 effect 值`
 
 ## Workflow follow-up
 
