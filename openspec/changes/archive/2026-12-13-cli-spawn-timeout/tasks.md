@@ -18,4 +18,4 @@
 
 ## Implementation Commits
 
-- `038b82ee55` test(opennovel): 放宽 Windows CLI 子进程冷启动超时预算
+- `356078033b` test(opennovel): 放宽 Windows CLI 子进程冷启动超时预算
