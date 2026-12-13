@@ -236,11 +236,11 @@ describe("SessionWorkRun", () => {
     }),
   )
 
-  it.effect("守卫续跑递增计数且单元迁移清零无进展计数", () =>
+  it.effect("守卫续跑递增计数且单元迁移同步清零无进展与连续续跑计数", () =>
     Effect.gen(function* () {
       yield* setup
       const workrun = yield* SessionWorkRun.Service
-      const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b"] })
+      const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b", "c"] })
 
       const first = yield* workrun.guardDecide(sessionID, LIMITS)
       expect(first.action).toBe("continue")
@@ -253,13 +253,87 @@ describe("SessionWorkRun", () => {
       const second = yield* workrun.guardDecide(sessionID, LIMITS)
       if (second.action === "continue") expect(second.run.noProgressCount).toBe(2)
 
-      // 单元迁移清零无进展计数，续跑计数保留
+      // 单元迁移同时清零无进展与连续续跑计数
       yield* workrun.claimNext(run.id)
       const third = yield* workrun.guardDecide(sessionID, LIMITS)
       if (third.action === "continue") {
-        expect(third.run.continuationCount).toBe(3)
+        expect(third.run.continuationCount).toBe(1)
         expect(third.run.noProgressCount).toBe(1)
       }
+
+      yield* workrun.completeItem(run.id, 0)
+      const afterComplete = yield* workrun.current(sessionID)
+      expect(afterComplete?.continuationCount).toBe(0)
+      expect(afterComplete?.noProgressCount).toBe(0)
+
+      yield* workrun.guardDecide(sessionID, LIMITS)
+      yield* workrun.guardDecide(sessionID, LIMITS)
+      yield* workrun.skipItem(run.id, 1, "全书已拆完")
+      const afterSkip = yield* workrun.current(sessionID)
+      expect(afterSkip?.continuationCount).toBe(0)
+      expect(afterSkip?.noProgressCount).toBe(0)
+    }),
+  )
+
+  it.effect("长队列跨单元推进不触及续跑上限，续跑超限与无进展熔断写明原因与进度位置", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const workrun = yield* SessionWorkRun.Service
+      const run = yield* workrun.create({ sessionID, goal: "长书拆章", items: ["第 1 章", "第 2 章", "第 3 章"] })
+      const tight = { continuationLimit: 2, noProgressLimit: 99 }
+
+      // 每个单元都连续续跑 2 次后完成：累计 6 次续跑也不触发上限 2
+      for (let seq = 0; seq < 2; seq++) {
+        yield* workrun.guardDecide(sessionID, tight)
+        yield* workrun.guardDecide(sessionID, tight)
+        yield* workrun.claimNext(run.id)
+        const done = yield* workrun.completeItem(run.id, seq)
+        expect(done.continuationCount).toBe(0)
+        expect(done.status).toBe("active")
+      }
+
+      // 第 3 个单元卡死：连续 2 次续跑后第 3 次守卫触发续跑上限熔断
+      yield* workrun.claimNext(run.id)
+      yield* workrun.guardDecide(sessionID, tight)
+      yield* workrun.guardDecide(sessionID, tight)
+      const limited = yield* workrun.guardDecide(sessionID, tight)
+      expect(limited).toEqual({ action: "stop", reason: "limit_reached" })
+      const paused = yield* workrun.current(sessionID)
+      expect(paused?.status).toBe("paused")
+      expect(paused?.progressNote).toContain("同一单元连续自动续跑已达上限 2 次")
+      expect(paused?.progressNote).toContain("当前进度 2/3，进行中单元 #2 第 3 章")
+      expect(paused?.progressNote).toContain("恢复将重置计数从断点续跑")
+
+      // 恢复后对受阻/卡死单元无单元迁移，连续无进展达到阈值触发无进展熔断
+      yield* workrun.resume(sessionID)
+      const idle = { continuationLimit: 99, noProgressLimit: 2 }
+      yield* workrun.guardDecide(sessionID, idle)
+      yield* workrun.guardDecide(sessionID, idle)
+      const noProgress = yield* workrun.guardDecide(sessionID, idle)
+      expect(noProgress).toEqual({ action: "stop", reason: "no_progress" })
+      const stalled = yield* workrun.current(sessionID)
+      expect(stalled?.status).toBe("paused")
+      expect(stalled?.progressNote).toContain("连续 2 次自动续跑无单元推进")
+      expect(stalled?.progressNote).toContain("当前进度 2/3，进行中单元 #2 第 3 章")
+    }),
+  )
+
+  it.effect("provider 失败安全挂起活动队列并记录原因，无活动队列时为 no-op", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const workrun = yield* SessionWorkRun.Service
+      expect(yield* workrun.suspendForProviderError(sessionID, "模型服务请求失败")).toBeUndefined()
+
+      const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b"] })
+      yield* workrun.claimNext(run.id)
+      const suspended = yield* workrun.suspendForProviderError(sessionID, "模型服务请求失败，工作队列已安全暂停")
+      expect(suspended?.status).toBe("paused")
+      expect(suspended?.progressNote).toBe("模型服务请求失败，工作队列已安全暂停")
+      expect(suspended?.items.map((item) => item.status)).toEqual(["in_progress", "pending"])
+
+      // 重复结算不覆盖首次失败原因
+      expect(yield* workrun.suspendForProviderError(sessionID, "第二次失败")).toBeUndefined()
+      expect((yield* workrun.current(sessionID))?.progressNote).toBe("模型服务请求失败，工作队列已安全暂停")
     }),
   )
 

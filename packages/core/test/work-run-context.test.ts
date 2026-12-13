@@ -10,7 +10,7 @@ import { Project } from "@opennovel-ai/core/project"
 import { ProjectTable } from "@opennovel-ai/core/project/sql"
 import { AbsolutePath } from "@opennovel-ai/core/schema"
 import { SessionContextEpoch } from "@opennovel-ai/core/session/context-epoch"
-import { SessionTable, SessionMessageTable } from "@opennovel-ai/core/session/sql"
+import { SessionContextEpochTable, SessionTable, SessionMessageTable } from "@opennovel-ai/core/session/sql"
 import { SessionV2 } from "@opennovel-ai/core/session"
 import { SessionProjector } from "@opennovel-ai/core/session/projector"
 import { SessionWorkRun } from "@opennovel-ai/core/session/work-run"
@@ -99,7 +99,9 @@ describe("WorkRunContext 条件注入", () => {
       expect(injected[0]).toContain("【工作队列进行中】目标：逐章审查全书")
       expect(injected[0]).toContain("禁止以纯文本结束回合")
       expect(injected[0]).toContain("workrun progress")
-      expect(injected[0]).toContain("pending / pending")
+      expect(injected[0]).toContain("完成 0 / 进行中 0 / 待处理 2 / 受阻 0 / 跳过 0")
+      expect(injected[0]).toContain("下一待处理 #0")
+      expect(injected[0]).toContain("MUST NOT 以上下文、token 或步数接近上限为由")
       // 经 SessionProjector 落库为 system 消息进入历史近端
       const messages = yield* systemMessageTexts
       expect(messages.filter((text) => text.includes("禁止以纯文本结束回合"))).toHaveLength(1)
@@ -112,7 +114,8 @@ describe("WorkRunContext 条件注入", () => {
       const updated = yield* contextUpdatedTexts
       expect(updated).toHaveLength(2)
       expect(updated[1]).toContain("【工作队列进度已更新】")
-      expect(updated[1]).toContain("in_progress / pending")
+      expect(updated[1]).toContain("完成 0 / 进行中 1 / 待处理 1 / 受阻 0 / 跳过 0")
+      expect(updated[1]).toContain("进行中 #0；下一待处理 #1")
       expect(updated[1]).toContain("第 1 章审查完成一半")
 
       // 回合 4：挂起同步 epoch 失效——下回合 initialize 重新生成 baseline，无事件、约束消失
@@ -147,6 +150,68 @@ describe("WorkRunContext 条件注入", () => {
       // 增量路径只有创建与进度更新两种：解除走 baseline 重生成，不发事件
       const finalMessages = yield* systemMessageTexts
       expect(finalMessages.filter((text) => text.includes("【工作队列已停止】"))).toHaveLength(0)
+    }),
+  )
+
+  it.effect("数百单元队列注入计数与关键单元定位摘要，且兼容旧版快照解码", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const { db } = yield* Database.Service
+      const events = yield* EventV2.Service
+      const workrun = yield* SessionWorkRun.Service
+      const turn = Effect.gen(function* () {
+        const context = yield* loadContext
+        return yield* SessionContextEpoch.prepare(db, events, Effect.succeed(context), sessionID)
+      })
+
+      const titles = Array.from({ length: 150 }, (_, index) => `第 ${index + 1} 章`)
+      const run = yield* workrun.create({ sessionID, goal: "AI 拆章", items: titles })
+      for (let seq = 0; seq < 43; seq++) {
+        yield* workrun.claimNext(run.id)
+        yield* workrun.completeItem(run.id, seq)
+      }
+      yield* workrun.claimNext(run.id)
+      yield* workrun.blockItem(run.id, 43, "原文缺右引号")
+      yield* workrun.claimNext(run.id)
+      const initialized = yield* turn
+
+      expect(yield* contextUpdatedTexts).toHaveLength(0)
+      expect(initialized.baseline).toContain("完成 43 / 进行中 1 / 待处理 105 / 受阻 1 / 跳过 0")
+      expect(initialized.baseline).toContain("进行中 #44；下一待处理 #45；受阻 #43")
+      expect(initialized.baseline.length).toBeLessThan(1_500)
+
+      // 旧版本持久化快照只有 goal / progressNote / statuses：解码不失效，reconcile 正常补发定位摘要
+      const stored = yield* db
+        .select()
+        .from(SessionContextEpochTable)
+        .where(eq(SessionContextEpochTable.session_id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      const legacySnapshot = structuredClone(stored!.snapshot)
+      const workRunEntry = legacySnapshot["session/work-run"]
+      if (
+        workRunEntry === undefined ||
+        typeof workRunEntry.value !== "object" ||
+        workRunEntry.value === null ||
+        Array.isArray(workRunEntry.value)
+      )
+        throw new Error("expected work-run snapshot object")
+      for (const key of ["activeSeq", "nextSeq", "blockedSeqs", "blockedCount"]) {
+        Reflect.deleteProperty(workRunEntry.value, key)
+      }
+      yield* db
+        .update(SessionContextEpochTable)
+        .set({ snapshot: legacySnapshot })
+        .where(eq(SessionContextEpochTable.session_id, sessionID))
+        .run()
+        .pipe(Effect.orDie)
+
+      const before = (yield* contextUpdatedTexts).length
+      const reconciled = yield* turn
+      expect(reconciled.baselineSeq).toBe(stored!.baseline_seq)
+      const after = yield* contextUpdatedTexts
+      expect(after).toHaveLength(before + 1)
+      expect(after[after.length - 1]).toContain("进行中 #44；下一待处理 #45；受阻 #43")
     }),
   )
 })

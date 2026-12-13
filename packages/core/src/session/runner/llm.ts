@@ -276,7 +276,17 @@ const layer = Layer.effect(
       })
       // 阈值命中且压缩计划可行才走统一排队路径（与手动压缩同一份历史）：
       // plan 不可行（空会话/无可压 head/摘要 prompt 超窗）时入队只会产出注定失败的操作，直接跳过
-      if (compaction.shouldAutoCompact({ sessionID: session.id, messageID: SessionMessage.ID.create(), entries, model, request })) {
+      if (
+        compaction.shouldAutoCompact({
+          sessionID: session.id,
+          messageID: SessionMessage.ID.create(),
+          entries,
+          model,
+          ...(session.model?.variant === undefined ? {} : { modelVariant: session.model.variant }),
+          agent: agent.id,
+          request,
+        })
+      ) {
         if ((yield* SessionHistory.activeCompaction(db, session.id)) === undefined)
           yield* events.publish(SessionEvent.Compaction.Queued, {
             sessionID: session.id,
@@ -464,6 +474,15 @@ const layer = Layer.effect(
                 delivery: "queue",
               })
           }
+          // provider 失败即终止续跑（含本地工具调用后失败的 needsContinuation=true 分支），
+          // 活动队列必须同步转 paused，杜绝停在 active 无人推进的假死状态
+          if (publisher.hasProviderError())
+            yield* workrun.suspendForProviderError(
+              sessionID,
+              overflowFailure
+                ? "上下文压缩后仍超出模型窗口，工作队列已安全暂停：请检查模型上下文配置或精简任务后恢复队列，将从当前进度断点续跑"
+                : "模型服务请求失败，工作队列已安全暂停（未自动重试）：请检查模型配置或网络连接后恢复队列，将从当前进度断点续跑",
+            )
           return { needsContinuation: !publisher.hasProviderError() && needsContinuation, step: currentStep }
         }),
       )
@@ -538,7 +557,16 @@ const layer = Layer.effect(
       const request = LLM.request({ model, messages: [], tools: [] })
       // 后台候选（design 决策 6）：快照校验命中则应用候选（接入 Started+Ended），
       // 失配/过期/未就绪则丢弃并回退前台同步摘要——阈值时始终保留这一次有界前台机会
-      const planned = compaction.plan({ sessionID: session.id, messageID: op.id, entries, model, request })
+      const compactionInput = {
+        sessionID: session.id,
+        messageID: op.id,
+        entries,
+        model,
+        ...(session.model?.variant === undefined ? {} : { modelVariant: session.model.variant }),
+        agent: agent.id,
+        request,
+      }
+      const planned = compaction.plan(compactionInput)
       const candidate =
         planned === undefined
           ? undefined
@@ -553,12 +581,12 @@ const layer = Layer.effect(
       const outcome = yield* (
         candidate
           ? compaction.applyCandidate(
-              { sessionID: session.id, messageID: op.id, entries, model, request },
+              compactionInput,
               candidate,
               op.reason,
             )
           : compaction.compactAfterOverflow(
-              { sessionID: session.id, messageID: op.id, entries, model, request },
+              compactionInput,
               op.reason,
             )
       ).pipe(

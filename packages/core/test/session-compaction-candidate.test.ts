@@ -89,6 +89,7 @@ const planned = SessionCompaction.engine({ llm: { stream: () => Stream.empty }, 
   sessionID,
   messageID: SessionMessage.ID.create(),
   entries,
+  agent: AGENT,
   model: candidateModel,
   request: bigRequest(80_000),
 })
@@ -135,7 +136,8 @@ const makeService = (script: Stream.Stream<LLMEvent, LLMError>[], configEntries 
 it.effect("does not start a candidate below the background start line", () =>
   Effect.gen(function* () {
     const { service, requests } = yield* makeService([textReply(SUMMARY_GOOD)])
-    yield* service.start(startInput(bigRequest(2_000)))
+    const lowEntries = [anchorEntry, user(1, "短问题")]
+    yield* service.start({ ...startInput(bigRequest(200)), entries: lowEntries })
     // 槽位未建：take 立即返回 undefined，且摘要流从未被调用
     expect(yield* service.take(takeInput)).toBeUndefined()
     expect(requests).toHaveLength(0)
@@ -172,6 +174,7 @@ it.effect("discards the candidate when the conversation changed since the snapsh
       sessionID,
       messageID: SessionMessage.ID.create(),
       entries: grown,
+      agent: AGENT,
       model: candidateModel,
       request: bigRequest(80_000),
     })
@@ -210,6 +213,7 @@ it.effect("discards the candidate when the config fingerprint changed", () =>
       sessionID,
       messageID: SessionMessage.ID.create(),
       entries,
+      agent: AGENT,
       model: candidateModel,
       request: bigRequest(80_000),
     })
@@ -282,6 +286,7 @@ it.effect("background off disables pregeneration without touching threshold auto
         sessionID,
         messageID: SessionMessage.ID.create(),
         entries,
+        agent: AGENT,
         model: candidateModel,
         request: bigRequest(130_000),
       }),

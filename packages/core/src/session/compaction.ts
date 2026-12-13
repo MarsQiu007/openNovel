@@ -13,10 +13,13 @@ import {
 import { DateTime, Effect, Stream } from "effect"
 import type { Config } from "../config"
 import type { EventV2 } from "../event"
+import { ModelV2 } from "../model"
+import { ProviderV2 } from "../provider"
 import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { Token } from "../util/token"
+import { compute, estimateText, resolveBuffer } from "./watermark-core"
 
 const DEFAULT_BUFFER = 20_000
 const DEFAULT_KEEP_TOKENS = 8_000
@@ -89,6 +92,8 @@ type Input = {
   readonly messageID: SessionMessage.ID
   readonly entries: readonly Entry[]
   readonly model: Model
+  readonly modelVariant?: string
+  readonly agent: string
   readonly request: LLMRequest
 }
 
@@ -153,13 +158,6 @@ export const settings = (documents: readonly Config.Entry[]) => {
     }),
     { auto: true, buffer: DEFAULT_BUFFER, tokens: DEFAULT_KEEP_TOKENS, background: true },
   )
-}
-
-/** 百分比预留换算为 token；固定数值原样返回。 */
-export const resolveBuffer = (buffer: number | string, window: number) => {
-  if (typeof buffer === "number") return buffer
-  const share = Number.parseFloat(buffer) / 100
-  return Math.round(window * share)
 }
 
 /** 后台候选的模型/配置指纹：模型、预留与保留预算任一变化都使在途候选失效。 */
@@ -229,6 +227,49 @@ export const engine = (dependencies: {
 }) => {
   const config = settings(dependencies.config)
 
+  /** 统一当前水位：实测锚点 + CJK 保守增量，与原字符估算取上界，确保宁早勿晚。 */
+  const currentTotal = (input: Input, context: number | undefined, output: number) => {
+    const legacy = estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools })
+    const watermark = compute({
+      entries: input.entries,
+      agent: input.agent,
+      model: ModelV2.Ref.make({
+        id: ModelV2.ID.make(input.model.id),
+        providerID: ProviderV2.ID.make(input.model.provider),
+        ...(input.modelVariant === undefined ? {} : { variant: ModelV2.VariantID.make(input.modelVariant) }),
+      }),
+      window: context,
+      output,
+      buffer: config.buffer,
+      baselineTokens: estimateText(JSON.stringify(input.request.system ?? [])),
+    })
+    return Math.max(legacy, watermark.total)
+  }
+
+  // 缩减阶梯：按目标估算从 head 末尾（最旧侧）起保留能放下的消息，丢弃的整段以注记明示，
+  // 不静默从摘要输入与最近尾部同时丢弃；工具内容按层级收紧截断。
+  const shrinkHead = (headEntries: readonly Entry[], target: number, toolMaxChars: number) => {
+    // keptFrom 是首个保留项的索引：被丢弃的较旧消息数即 keptFrom 本身
+    const estimateFor = (keptFrom: number) => {
+      const omitted = keptFrom
+      const head = headEntries
+        .slice(keptFrom)
+        .map((entry) => serialize(entry.message, toolMaxChars))
+        .join("\n\n")
+      const note = omitted > 0 ? `[${omitted} earlier messages omitted from the summary]\n\n` : ""
+      const text = note + head
+      return { estimate: Math.max(Token.estimate(text), estimateText(text)), omitted, head }
+    }
+    let keptFrom = headEntries.length
+    for (let index = headEntries.length - 1; index >= 0; index--) {
+      if (estimateFor(index).estimate > target) break
+      keptFrom = index
+    }
+    if (keptFrom === headEntries.length && estimateFor(keptFrom).estimate > target) return undefined
+    const fitted = estimateFor(keptFrom)
+    return { head: fitted.head, omitted: fitted.omitted }
+  }
+
   /**
    * 压缩执行计划（纯函数）：可行返回摘要 prompt 所需的上下文与后台候选快照字段，不可行返回 undefined。
    * compactAfterOverflow / shouldAutoCompact / 后台候选共用同一判定，保证「入队前可判定」「执行时可执行」
@@ -261,19 +302,36 @@ export const engine = (dependencies: {
           head.join("\n\n"),
         ].filter(Boolean),
       })
-    const summaryPrompt = promptFor(selected.head)
-    if (Token.estimate(summaryPrompt) > context - summaryOutput) return undefined
+    const budget = context - summaryOutput
+    const rawPrompt = promptFor(selected.head)
+    const overBudget = Math.max(Token.estimate(rawPrompt), estimateText(rawPrompt)) > budget
+    const templateOverhead = Math.max(Token.estimate(promptFor([])), estimateText(promptFor([])))
+    const preShrank = overBudget ? shrinkHead(selected.headEntries, budget - templateOverhead, TOOL_OUTPUT_MAX_CHARS) : undefined
+    // 新 head 被整体丢空（如上次摘要本身已占满预算）属于无效压缩，拒绝执行
+    if (overBudget && (preShrank === undefined || (selected.headEntries.length > 0 && preShrank.omitted >= selected.headEntries.length)))
+      return undefined
+    const shrunkHead =
+      preShrank === undefined
+        ? undefined
+        : [
+            preShrank.omitted > 0 ? `[${preShrank.omitted} earlier messages omitted from the summary]` : "",
+            preShrank.head,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+    const summaryPrompt = shrunkHead === undefined ? rawPrompt : promptFor([shrunkHead])
+    if (Math.max(Token.estimate(summaryPrompt), estimateText(summaryPrompt)) > budget) return undefined
     const trigger = context - Math.max(output, resolveBuffer(config.buffer, context))
     return {
       previousSummary,
-      selected,
+      selected: shrunkHead === undefined ? selected : { ...selected, head: [shrunkHead] },
       summaryOutput,
       promptFor,
       summaryPrompt,
       /** 阈值触发线：与 thresholdExceeded 同一公式，后台启动线/尾部预算由它推导 */
       trigger,
-      /** 当前请求总估算：thresholdExceeded 的判定量，后台「接近阈值」比较直接复用 */
-      total: estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }),
+      /** 当前请求总水位：与 thresholdExceeded 同一判定量，后台「接近阈值」比较直接复用 */
+      total: currentTotal(input, context, output),
       /** 后台候选快照校验字段（design 决策 6）：首条消息 ID、保留起点、尾部预算与指纹 */
       firstMessageID: input.entries[0]?.message.id,
       keepStartID: selected.keepStartID,
@@ -343,29 +401,6 @@ export const engine = (dependencies: {
       return filled(retry.text) ? retry : ({ tag: "invalid" } as const)
     })
 
-  // 缩减阶梯：按目标估算从 head 末尾（最旧侧）起保留能放下的消息，丢弃的整段以注记明示，
-  // 不静默从摘要输入与最近尾部同时丢弃；工具内容按层级收紧截断。
-  const shrinkHead = (headEntries: readonly Entry[], target: number, toolMaxChars: number) => {
-    // keptFrom 是首个保留项的索引：被丢弃的较旧消息数即 keptFrom 本身
-    const estimateFor = (keptFrom: number) => {
-      const omitted = keptFrom
-      const head = headEntries
-        .slice(keptFrom)
-        .map((entry) => serialize(entry.message, toolMaxChars))
-        .join("\n\n")
-      const note = omitted > 0 ? `[${omitted} earlier messages omitted from the summary]\n\n` : ""
-      return { estimate: Token.estimate(note + head), omitted, head }
-    }
-    let keptFrom = headEntries.length
-    for (let index = headEntries.length - 1; index >= 0; index--) {
-      if (estimateFor(index).estimate > target) break
-      keptFrom = index
-    }
-    if (keptFrom === headEntries.length && estimateFor(keptFrom).estimate > target) return undefined
-    const fitted = estimateFor(keptFrom)
-    return { head: fitted.head, omitted: fitted.omitted }
-  }
-
   /** llm 实测 usage → 压缩记账形状：缺失分量按 0 计，避免可选值污染聚合。 */
   const toUsage = (usage: Usage | undefined): typeof SessionEvent.Compaction.Usage.Type | undefined => {
     if (usage === undefined) return undefined
@@ -418,11 +453,11 @@ export const engine = (dependencies: {
     }
   })
 
-  return { plan, summarize }
+  return { plan, summarize, currentTotal }
 }
 
 export const make = (dependencies: Dependencies) => {
-  const { plan, summarize } = engine(dependencies)
+  const { plan, summarize, currentTotal } = engine(dependencies)
   const config = settings(dependencies.config)
 
   const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")(function* (
@@ -498,10 +533,7 @@ export const make = (dependencies: Dependencies) => {
     const context = input.model.route.defaults.limits?.context
     if (context === undefined || context <= 0) return false
     const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    return (
-      estimate({ system: input.request.system, messages: input.request.messages, tools: input.request.tools }) >
-      context - Math.max(output, resolveBuffer(config.buffer, context))
-    )
+    return currentTotal(input, context, output) > context - Math.max(output, resolveBuffer(config.buffer, context))
   }
 
   /** 自动压缩前置（纯函数）：阈值命中且本次压缩确有可执行计划才入队，避免为注定失败的操作排队。 */

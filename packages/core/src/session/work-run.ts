@@ -86,6 +86,7 @@ export interface Interface {
   readonly recordProgress: (runID: string, note: string) => Effect.Effect<void, NoActiveRun>
   readonly complete: (runID: string) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
   readonly pause: (sessionID: SessionSchema.ID) => Effect.Effect<RunSchema, NoActiveRun>
+  readonly suspendForProviderError: (sessionID: SessionSchema.ID, note: string) => Effect.Effect<RunSchema | undefined>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<RunSchema, NoActiveRun>
   readonly guardDecide: (
     sessionID: SessionSchema.ID,
@@ -243,7 +244,7 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       yield* db
         .update(WorkRunTable)
-        .set({ no_progress_count: 0 })
+        .set({ no_progress_count: 0, continuation_count: 0 })
         .where(eq(WorkRunTable.id, runID))
         .run()
         .pipe(Effect.orDie)
@@ -355,7 +356,7 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           yield* db
             .update(WorkRunTable)
-            .set({ no_progress_count: 0 })
+            .set({ no_progress_count: 0, continuation_count: 0 })
             .where(eq(WorkRunTable.id, runID))
             .run()
             .pipe(Effect.orDie)
@@ -484,6 +485,24 @@ const layer = Layer.effect(
           return fromRows(row, yield* selectItems(db, run.id))
         }),
 
+      // provider 失败结算专用：单条 UPDATE 同时落 status 与失败原因，只发一次变更事件；
+      // 不复用用户 pause（保留原进度笔记）+ recordProgress（两次写库与两次事件）
+      suspendForProviderError: (sessionID, note) =>
+        Effect.gen(function* () {
+          const run = yield* current(sessionID)
+          if (run === undefined || run.status !== "active") return undefined
+          yield* db
+            .update(WorkRunTable)
+            .set({ status: "paused", progress_note: note })
+            .where(eq(WorkRunTable.id, run.id))
+            .run()
+            .pipe(Effect.orDie)
+          yield* SessionContextEpoch.reset(db, sessionID)
+          const row = yield* selectRunOrDie(db, run.id)
+          yield* publishUpdate(db, events, row.id)
+          return fromRows(row, yield* selectItems(db, run.id))
+        }),
+
       resume: (sessionID) =>
         Effect.gen(function* () {
           const run = yield* db
@@ -514,10 +533,16 @@ const layer = Layer.effect(
           if (run === undefined || run.status !== "active") return { action: "stop", reason: "no_run" }
           const executable = run.items.some((item) => item.status === "pending" || item.status === "in_progress")
           if (!executable) return { action: "stop", reason: "no_executable" }
+          const resolved = run.items.filter((item) => item.status === "done" || item.status === "skipped").length
+          const active = activeItemOf(run.items)
+          const position = `当前进度 ${resolved}/${run.items.length}${active === undefined ? "" : `，进行中单元 #${active.seq} ${active.title}`}`
           if (run.continuationCount >= limits.continuationLimit) {
             yield* db
               .update(WorkRunTable)
-              .set({ status: "paused" })
+              .set({
+                status: "paused",
+                progress_note: `同一单元连续自动续跑已达上限 ${limits.continuationLimit} 次（${position}），工作队列已自动暂停：请检查当前单元是否卡死，明确处理方向后恢复队列（恢复将重置计数从断点续跑）`,
+              })
               .where(eq(WorkRunTable.id, run.id))
               .run()
               .pipe(Effect.orDie)
@@ -529,7 +554,10 @@ const layer = Layer.effect(
           if (run.noProgressCount >= limits.noProgressLimit) {
             yield* db
               .update(WorkRunTable)
-              .set({ status: "paused" })
+              .set({
+                status: "paused",
+                progress_note: `连续 ${limits.noProgressLimit} 次自动续跑无单元推进（${position}），工作队列已自动暂停：请检查进度笔记与受阻原因，明确下一步后恢复队列（恢复将重置计数续跑）`,
+              })
               .where(eq(WorkRunTable.id, run.id))
               .run()
               .pipe(Effect.orDie)

@@ -41,9 +41,55 @@ export const Output = Schema.Struct({
 })
 export type Output = typeof Output.Type
 
-// Tool.make 对嵌套 schema 的回调推断丢失 sessionID brand，这里只做序列化，参数放宽
-export const toModelOutput = (output: { readonly run: unknown; readonly claim_outcome?: "claimed" | "existing" }) =>
-  JSON.stringify(output.claim_outcome === undefined ? output.run : { claim_outcome: output.claim_outcome, run: output.run }, null, 2)
+// 模型可见文本只保留计数与关键单元 seq，避免长队列每次操作都回传全量 items；
+// structured 输出仍保留完整 Run 供 code_mode 与程序消费（Tool.make 回调推断丢失 sessionID brand，参数用结构类型放宽）
+export const toModelOutput = (output: {
+  readonly run: {
+    readonly id: string
+    readonly goal: string
+    readonly status: string
+    readonly progressNote: string
+    readonly continuationCount: number
+    readonly noProgressCount: number
+    readonly items: ReadonlyArray<{
+      readonly seq: number
+      readonly title: string
+      readonly status: "pending" | "in_progress" | "done" | "skipped" | "blocked"
+      readonly note?: string
+    }>
+  }
+  readonly claim_outcome?: "claimed" | "existing"
+}) => {
+  const run = output.run
+  const counts = { pending: 0, in_progress: 0, done: 0, skipped: 0, blocked: 0 }
+  for (const item of run.items) counts[item.status] += 1
+  const activeItem = run.items.find((item) => item.status === "in_progress")
+  const nextItem = run.items.find((item) => item.status === "pending")
+  const blocked = run.items.filter((item) => item.status === "blocked")
+  const brief = (item: (typeof run.items)[number]) => ({ seq: item.seq, title: item.title })
+  return JSON.stringify(
+    {
+      ...(output.claim_outcome === undefined ? {} : { claim_outcome: output.claim_outcome }),
+      id: run.id,
+      goal: run.goal,
+      status: run.status,
+      progressNote: run.progressNote,
+      continuationCount: run.continuationCount,
+      noProgressCount: run.noProgressCount,
+      counts,
+      ...(activeItem === undefined ? {} : { activeItem: brief(activeItem) }),
+      ...(nextItem === undefined ? {} : { nextItem: brief(nextItem) }),
+      ...(blocked.length === 0
+        ? {}
+        : {
+            blockedItems: blocked.slice(0, 20).map((item) => ({ ...brief(item), note: item.note ?? "" })),
+            ...(blocked.length > 20 ? { blockedTruncated: true } : {}),
+          }),
+    },
+    null,
+    2,
+  )
+}
 
 const activeRun = (
   workrun: SessionWorkRun.Interface,
@@ -140,7 +186,7 @@ const layer = Layer.effectDiscard(
       .register({
         [name]: Tool.make({
           description:
-            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped. Use 'pause' to suspend the queue yourself when progress is deadlocked and needs the user's decision — never skip or block real units just to escape a stuck state.",
+            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped. Use 'pause' only when an external blocker or a mutually exclusive decision truly requires the user — never pause merely because context/token watermarks or step limits are near: automatic compaction and continuation already preserve progress. Never skip or block real units just to escape a stuck state.",
           input: Input,
           output: Output,
           toModelOutput: ({ output }) => [{ type: "text", text: toModelOutput(output) }],

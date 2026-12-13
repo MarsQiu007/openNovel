@@ -3867,7 +3867,7 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
-  it.effect("provider 失败回合守卫放行不续跑", () =>
+  it.effect("provider 失败回合活动队列安全挂起并记录原因，不续跑", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* SessionV2.Service
@@ -3878,7 +3878,104 @@ describe("SessionRunnerLLM", () => {
       response = [LLMEvent.providerError({ message: "provider failed" })]
       yield* session.resume(sessionID)
       expect(requests).toHaveLength(1)
-      expect((yield* workrun.current(sessionID))?.status).toBe("active")
+      expect(yield* queueInputRows).toHaveLength(0)
+      const paused = yield* workrun.current(sessionID)
+      expect(paused?.status).toBe("paused")
+      expect(paused?.progressNote).toContain("模型服务请求失败，工作队列已安全暂停")
+    }),
+  )
+
+  it.effect("本地工具调用后 provider 失败同样挂起活动队列，不留 active 假死", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const workrun = yield* SessionWorkRun.Service
+      yield* workrun.create({ sessionID, goal: "逐章审查全书", items: ["a", "b"] })
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "开始" }), resume: false })
+      requests.length = 0
+      response = [
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "call-then-provider-error", name: "echo", input: { text: "settled" } }),
+        LLMEvent.providerError({ message: "Provider unavailable" }),
+      ]
+      yield* session.resume(sessionID)
+      expect(requests).toHaveLength(1)
+      expect(yield* queueInputRows).toHaveLength(0)
+      const paused = yield* workrun.current(sessionID)
+      expect(paused?.status).toBe("paused")
+      expect(paused?.progressNote).toContain("模型服务请求失败，工作队列已安全暂停")
+    }),
+  )
+
+  it.effect("长队列闭环：中文高水位跨压缩续跑、完成单元重置计数、provider 失败挂起后可恢复", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      const workrun = yield* SessionWorkRun.Service
+      response = fragmentFixture("text", "text-seed-long-run", ["先前拆章完成"]).completeEvents
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "开始拆章" }),
+        resume: false,
+      })
+      yield* session.resume(sessionID)
+
+      // recoveryModel：窗口 20,000 / 预留 3,000 → 触发线 17,000；中文保守估算超线而 chars/4 未超线
+      currentModel = recoveryModel
+      const titles = Array.from({ length: 60 }, (_, index) => `第 ${index + 1} 章`)
+      const run = yield* workrun.create({ sessionID, goal: "AI 拆章", items: titles })
+      for (let seq = 0; seq < 40; seq++) {
+        yield* workrun.claimNext(run.id)
+        yield* workrun.completeItem(run.id, seq)
+      }
+      yield* workrun.claimNext(run.id)
+
+      requests.length = 0
+      responses = [
+        fragmentFixture("text", "text-long-summary", ["## Objective\n- 继续 AI 拆章"]).completeEvents,
+        fragmentFixture("text", "text-long-turn-1", ["本章处理中"]).completeEvents,
+        [LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "Provider unavailable" })],
+      ]
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: `继续拆章\n${"旧章节正文内容".repeat(2_500)}` }),
+        resume: false,
+      })
+      yield* session.resume(sessionID)
+
+      // 1. 高水位先触发自动压缩，再带着摘要与新 baseline 继续原始回合
+      expect(requests).toHaveLength(3)
+      expect(userTexts(requests[0]!)[0]).toContain("## Objective")
+      expect(userTexts(requests[1]!)[0]).toContain("<summary>\n## Objective\n- 继续 AI 拆章\n</summary>")
+      const baselineText = requests[1]!.system.map((part) => part.text).join("\n")
+      expect(baselineText).toContain("完成 40 / 进行中 1 / 待处理 19 / 受阻 0 / 跳过 0")
+      expect(baselineText).toContain("进行中 #40；下一待处理 #41")
+      expect(baselineText).toContain("MUST NOT 以上下文、token 或步数接近上限为由")
+      expect(baselineText).not.toContain("done / done")
+
+      // 2. 纯文本回合经守卫续跑后 provider 失败：队列显式挂起且不再自动重放
+      expect(userTexts(requests[2]!)).toContain(SessionWorkRun.WORK_RUN_CONTINUATION_PROMPT)
+      expect(yield* queueInputRows).toHaveLength(1)
+      const suspended = yield* workrun.current(sessionID)
+      expect(suspended?.status).toBe("paused")
+      expect(suspended?.progressNote).toContain("模型服务请求失败")
+
+      // 3. 单元完成重置连续续跑计数；显式恢复后从断点续跑并正常终结
+      yield* workrun.resume(sessionID)
+      const done = yield* workrun.completeItem(run.id, 40)
+      expect(done.continuationCount).toBe(0)
+      expect(done.status).toBe("active")
+      for (let seq = 41; seq < 60; seq++) yield* workrun.skipItem(run.id, seq, "全书已拆完")
+      yield* workrun.complete(run.id)
+
+      response = fragmentFixture("text", "text-long-resumed", ["已恢复并完成全书拆章"]).completeEvents
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "恢复后继续" }), resume: false })
+      yield* session.resume(sessionID)
+      expect(requests).toHaveLength(4)
+      expect(userTexts(requests[3]!)).toContain("恢复后继续")
+      expect(yield* queueInputRows).toHaveLength(1)
+      expect(yield* workrun.current(sessionID)).toBeUndefined()
+      expect((yield* workrun.history(sessionID)).at(-1)?.status).toBe("complete")
     }),
   )
 

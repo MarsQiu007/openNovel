@@ -10,6 +10,7 @@ import { ProviderV2 } from "@opennovel-ai/core/provider"
 import { SessionCompaction } from "@opennovel-ai/core/session/compaction"
 import { SessionMessage } from "@opennovel-ai/core/session/message"
 import { SessionSchema } from "@opennovel-ai/core/session/schema"
+import { Token } from "@opennovel-ai/core/util/token"
 
 const makeCompaction = (auto: boolean) =>
   SessionCompaction.make({
@@ -34,6 +35,7 @@ test("auto:false disables threshold trigger and overflow recovery together", () 
     sessionID: SessionSchema.ID.make("ses_compact_auto"),
     messageID: SessionMessage.ID.make("msg_compact_auto"),
     entries: [],
+    agent: "build",
     model: compact,
     request: LLM.request({
       model: compact,
@@ -129,6 +131,7 @@ const ladderInput = (entries: readonly { seq: number; message: SessionMessage.Me
   sessionID: SessionSchema.ID.make("ses_ladder"),
   messageID: SessionMessage.ID.make("msg_ladder_op"),
   entries,
+  agent: "build",
   model: ladderModel,
   request: LLM.request({ model: ladderModel, messages: [Message.user("kickoff")], tools: [] }),
 })
@@ -310,4 +313,138 @@ test("non-overflow provider error fails without ladder retries and stays sanitiz
   const message = failedMessage(published)
   expect(message).toBe("摘要生成失败，请稍后重试")
   expect(message).not.toContain(secret)
+})
+
+test("实测锚点已达触发线时即使 chars/4 未达线也触发自动压缩", () => {
+  const windowModel = Model.make({
+    id: "ladder",
+    provider: "fake",
+    route: OpenAIChat.route.with({ limits: { context: 256_000, output: 8_192 } }),
+  })
+  const modelRef = ModelV2.Ref.make({
+    id: ModelV2.ID.make("ladder"),
+    providerID: ProviderV2.ID.make("fake"),
+  })
+  const anchor = {
+    seq: 1,
+    message: SessionMessage.Assistant.make({
+      id: SessionMessage.ID.make("msg_measured_anchor"),
+      type: "assistant",
+      agent: "director",
+      model: modelRef,
+      content: [{ type: "text", id: "text-anchor", text: "继续" }],
+      tokens: { input: 1_323, output: 181, reasoning: 130, cache: { read: 404_096, write: 0 } },
+      time: { created: DateTime.makeUnsafe(1) },
+    }),
+  }
+  const history = Array.from({ length: 20 }, (_, index) => entry(index + 1, `旧章节历史 ${index + 1} `))
+  const tail = Array.from({ length: 20 }, (_, index) =>
+    entry(30 + index, "最近拆章过程与正文工具输出。".repeat(150)),
+  )
+  const entries = [...history, { ...anchor, seq: 25 }, ...tail]
+  const request = LLM.request({
+    model: windowModel,
+    messages: [...history.map((item) => Message.user(item.message.type === "user" ? item.message.text : "")), Message.assistant("继续"), ...tail.map((item) => Message.user(item.message.type === "user" ? item.message.text : ""))],
+    tools: [],
+  })
+  // 复刻正式版《堕落天使之绿》seq 3080：实测 40.4 万 token，短请求字符估算远低于 236k 触发线
+  expect(Token.estimate(JSON.stringify({ system: [], messages: request.messages, tools: [] }))).toBeLessThan(236_000)
+  const compaction = makeCompaction(true)
+  const input = {
+    sessionID: SessionSchema.ID.make("ses_measured"),
+    messageID: SessionMessage.ID.make("msg_measured_op"),
+    entries,
+    agent: "director",
+    model: windowModel,
+    request,
+  }
+  expect(compaction.thresholdExceeded(input)).toBe(true)
+  expect(compaction.shouldAutoCompact(input)).toBe(true)
+})
+
+test("无实测锚点的高密度中文工具输出按 CJK 保守估算触发自动压缩", () => {
+  const cjkEntries = Array.from({ length: 18 }, (_, index) => {
+    const seq = index + 1
+    return {
+      seq,
+      message: SessionMessage.Assistant.make({
+        id: SessionMessage.ID.make(`msg_cjk_${seq}`),
+        type: "assistant",
+        agent: "director",
+        model: ModelV2.Ref.make({ id: ModelV2.ID.make("ladder"), providerID: ProviderV2.ID.make("fake") }),
+        content: [
+          SessionMessage.AssistantTool.make({
+            type: "tool",
+            id: `call_cjk_${seq}`,
+            name: "extract",
+            state: SessionMessage.ToolStateCompleted.make({
+              status: "completed",
+              input: { chapter: seq },
+              content: [{ type: "text", text: "他推开门走进漆黑的房间。".repeat(160) }],
+              structured: {},
+            }),
+            time: { created: DateTime.makeUnsafe(seq) },
+          }),
+        ],
+        time: { created: DateTime.makeUnsafe(seq) },
+      }),
+    }
+  })
+  // 18 * 2000 中文字符 = 36,000 CJK tokens > 30,000 触发线；而 JSON 字符数 / 4 仅约 10,000
+  const request = LLM.request({
+    model: ladderModel,
+    messages: cjkEntries.flatMap((item) =>
+      item.message.type === "assistant"
+        ? item.message.content.flatMap((part) =>
+            part.type === "tool" && part.state.status === "completed"
+              ? [Message.tool({ type: "tool-result", id: part.id, name: part.name, result: { type: "text", value: part.state.content[0]?.type === "text" ? part.state.content[0].text : "" } })]
+              : [],
+          )
+        : [],
+    ),
+    tools: [],
+  })
+  expect(Token.estimate(JSON.stringify(request.messages))).toBeLessThan(30_000)
+  const compaction = makeCompaction(true)
+  expect(
+    compaction.thresholdExceeded({
+      sessionID: SessionSchema.ID.make("ses_cjk"),
+      messageID: SessionMessage.ID.make("msg_cjk_op"),
+      entries: cjkEntries,
+      agent: "director",
+      model: ladderModel,
+      request,
+    }),
+  ).toBe(true)
+})
+
+test("摘要 head 中文按保守估算超预算时在首次请求前预缩减并保留省略注记", async () => {
+  // 30 条 * 2000 中文字符 = 60,000 CJK tokens > 45,904 摘要预算；chars/4 仅约 15,000
+  const entries = Array.from({ length: 50 }, (_, index) => entry(index + 1, "这是需要压缩的中文历史正文。".repeat(140)))
+  const { compaction, requests } = makeSummarizer([textReply(SUMMARY_GOOD)])
+  const outcome = await Effect.runPromise(compaction.compactAfterOverflow(ladderInput(entries)))
+  expect(outcome.status).toBe("completed")
+  expect(requests).toHaveLength(1)
+  expect(JSON.stringify(requests[0]?.messages)).toContain("earlier messages omitted from the summary")
+})
+
+test("上次摘要自身已超预算时拒绝丢空新 head 的退化预缩减", async () => {
+  const checkpoint = SessionMessage.Compaction.make({
+    id: SessionMessage.ID.make("msg_oversized_checkpoint"),
+    type: "compaction",
+    reason: "auto",
+    status: "completed",
+    summary: "超长历史摘要".repeat(10_000),
+    recent: "old recent",
+    time: { created: DateTime.makeUnsafe(0) },
+  })
+  const entries = [
+    { seq: 1, message: checkpoint },
+    ...Array.from({ length: 20 }, (_, index) => entry(index + 2, `新增章节内容 ${index + 1} `.repeat(200))),
+  ]
+  const { compaction, requests } = makeSummarizer([textReply(SUMMARY_GOOD)])
+  expect(compaction.plan(ladderInput(entries))).toBeUndefined()
+  const outcome = await Effect.runPromise(compaction.compactAfterOverflow(ladderInput(entries)))
+  expect(outcome).toEqual({ status: "skipped" })
+  expect(requests).toHaveLength(0)
 })

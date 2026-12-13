@@ -90,13 +90,29 @@ const runOf = (settlement: { readonly output?: { readonly structured?: unknown }
   return structured.run
 }
 
+const textResultOf = (settlement: { readonly result?: unknown }) => {
+  const result = settlement.result
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    !("type" in result) ||
+    result.type !== "text" ||
+    !("value" in result) ||
+    typeof result.value !== "string"
+  )
+    throw new Error("expected text tool result")
+  return result.value
+}
+
 describe("WorkRunTool", () => {
-  it.effect("create 声明队列返回全貌并断言权限，重复创建被拒绝", () =>
+  it.effect("create 声明队列返回紧凑摘要与完整结构化结果并断言权限，重复创建被拒绝", () =>
     Effect.gen(function* () {
       yield* setup
       const registry = yield* ToolRegistry.Service
 
-      expect((yield* toolDefinitions(registry)).map((tool) => tool.name)).toEqual([WorkRunTool.name])
+      const definitions = yield* toolDefinitions(registry)
+      expect(definitions.map((tool) => tool.name)).toEqual([WorkRunTool.name])
+      expect(definitions[0]?.description).toContain("never pause merely because context/token watermarks or step limits are near")
 
       const settlement = yield* settleTool(
         registry,
@@ -107,8 +123,15 @@ describe("WorkRunTool", () => {
       expect(itemStatuses(runOf(settlement))).toEqual(["pending", "pending"])
       expect(settlement.result).toEqual({
         type: "text",
-        value: JSON.stringify(runOf(settlement), null, 2),
+        value: WorkRunTool.toModelOutput({ run: runOf(settlement) }),
       })
+      const summary = JSON.parse(textResultOf(settlement))
+      expect(summary).toMatchObject({
+        status: "active",
+        counts: { pending: 2, in_progress: 0, done: 0, skipped: 0, blocked: 0 },
+        nextItem: { seq: 0, title: "第 1 章" },
+      })
+      expect(summary).not.toHaveProperty("items")
       expect(assertions).toMatchObject([{ sessionID, action: "workrun", resources: ["*"], save: ["*"] }])
 
       expect(
@@ -128,7 +151,13 @@ describe("WorkRunTool", () => {
       expect(claimed.output?.structured).toMatchObject({ claim_outcome: "claimed" })
       expect(claimed.result).toEqual({
         type: "text",
-        value: JSON.stringify({ claim_outcome: "claimed", run: runOf(claimed) }, null, 2),
+        value: WorkRunTool.toModelOutput({ run: runOf(claimed), claim_outcome: "claimed" }),
+      })
+      expect(JSON.parse(textResultOf(claimed))).toMatchObject({
+        claim_outcome: "claimed",
+        counts: { pending: 1, in_progress: 1, done: 0, skipped: 0, blocked: 0 },
+        activeItem: { seq: 0, title: "a" },
+        nextItem: { seq: 1, title: "b" },
       })
 
       // 重复领取返回同一进行中单元与 existing，模型输出可见且不越过领取
@@ -170,6 +199,69 @@ describe("WorkRunTool", () => {
         value: "队列没有待处理单元（允许动作：finish, pause）",
         metadata: { code: "no_pending_item" },
       })
+    }),
+  )
+
+  it.effect("数百单元长队列的模型文本输出有界且保留关键 seq，结构化输出保留完整清单", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      const titles = Array.from({ length: 144 }, (_, index) => `第 ${index + 1} 章`)
+      yield* settleTool(registry, call({ action: "create", goal: "AI 拆章", items: titles }))
+
+      // 55 完成 + 13 受阻（交错避免连续 5 受阻熔断）+ 1 进行中 + 75 待处理
+      for (let seq = 0; seq < 43; seq++) {
+        yield* settleTool(registry, call({ action: "claim" }))
+        yield* settleTool(registry, call({ action: "complete_item", seq }))
+      }
+      for (let seq = 43; seq < 68; seq++) {
+        if (seq % 2 === 1) {
+          yield* settleTool(registry, call({ action: "block_item", seq, reason: `第 ${seq + 1} 章存档引号缺陷` }))
+        } else {
+          yield* settleTool(registry, call({ action: "claim" }))
+          yield* settleTool(registry, call({ action: "complete_item", seq }))
+        }
+      }
+      yield* settleTool(registry, call({ action: "claim" }))
+      const progressed = yield* settleTool(registry, call({ action: "progress", note: "已拆至第 56 章" }))
+
+      const text = textResultOf(progressed)
+      const summary = JSON.parse(text)
+      expect(text.length).toBeLessThan(2_000)
+      expect(summary).toEqual({
+        id: runOf(progressed).id,
+        goal: "AI 拆章",
+        status: "active",
+        progressNote: "已拆至第 56 章",
+        continuationCount: 0,
+        noProgressCount: 0,
+        counts: { pending: 75, in_progress: 1, done: 55, skipped: 0, blocked: 13 },
+        activeItem: { seq: 68, title: "第 69 章" },
+        nextItem: { seq: 69, title: "第 70 章" },
+        blockedItems: [43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 67].map((seq) => ({
+          seq,
+          title: `第 ${seq + 1} 章`,
+          note: `第 ${seq + 1} 章存档引号缺陷`,
+        })),
+      })
+      expect(runOf(progressed).items).toHaveLength(144)
+
+      // 受阻超过 20 条时截断并标注总数
+      const manyBlocked = WorkRunTool.toModelOutput({
+        run: {
+          ...runOf(progressed),
+          items: titles.map((title, seq) => ({
+            seq,
+            title,
+            status: seq < 30 ? ("blocked" as const) : ("pending" as const),
+            ...(seq < 30 ? { note: `失败 ${seq}` } : {}),
+          })),
+        },
+      })
+      const truncated = JSON.parse(manyBlocked)
+      expect(truncated.blockedItems).toHaveLength(20)
+      expect(truncated.blockedTruncated).toBe(true)
+      expect(truncated.counts.blocked).toBe(30)
     }),
   )
 

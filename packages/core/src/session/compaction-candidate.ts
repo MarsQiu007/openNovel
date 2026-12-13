@@ -107,7 +107,7 @@ export const make = (dependencies: {
 
   const start = Effect.fn("SessionCompactionCandidate.start")(function* (input: StartInput) {
     if (!settings.auto || !settings.background) return
-    const plan = engine.plan({ ...input, messageID: SessionMessage.ID.create() })
+    const plan = engine.plan({ ...input, modelVariant: input.modelRef.variant, messageID: SessionMessage.ID.create() })
     // 注定失败（空会话/无可压 head/摘要 prompt 超窗）、已达阈值（前台立即接管）或距阈值尚远时不预热
     if (plan === undefined) return
     if (plan.total >= plan.trigger) return
@@ -135,7 +135,7 @@ export const make = (dependencies: {
         })
       const fiber = yield* Effect.forkIn(dependencies.scope, { startImmediately: true })(
         Effect.gen(function* () {
-          const result = yield* engine.summarize({ ...input, messageID: SessionMessage.ID.create() })
+          const result = yield* engine.summarize({ ...input, modelVariant: input.modelRef.variant, messageID: SessionMessage.ID.create() })
           const candidate: Candidate | undefined =
             result === undefined || result.tag === "failed"
               ? undefined
