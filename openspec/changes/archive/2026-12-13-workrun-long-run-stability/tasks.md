@@ -27,10 +27,14 @@
 
 ## Workflow follow-up
 
-- 收集并记录带 `OpenSpec-Change: workrun-long-run-stability` 的实现提交（2 个实现提交）。
+- 收集并记录带 `OpenSpec-Change: workrun-long-run-stability` 的实现提交（2 个实现提交，另有 1 个归档后收尾修复提交 `06b578e43c`）。
 - 同步主 specs、归档 change、合并并推送 main，确认远端工作流全部通过后清理功能分支。
 
 ## Implementation Commits
 
 - `c7d76d9f38` `fix(core): 统一长队列自动压缩水位并收敛守卫停机行为`
 - `7f108571e6` `fix(plugin): 明确 AI 拆章跨压缩续跑纪律禁止焦虑挂起`
+
+### 归档后收尾修复
+
+- `06b578e43c` `test(opennovel): 修正中文压缩 e2e 夹具以匹配统一 CJK 水位`——原夹具 12 万中文字符按 chars/4 约 3 万 token、按真实 CJK 水位达 12 万 token（单条 user2 即超 4 万摘要窗口）；调整 keep 与两轮字数，让最新输入留在 recent、较早中文历史进入 head，第二轮仅凭 CJK 统一水位越过触发线。
