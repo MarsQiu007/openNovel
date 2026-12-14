@@ -15,7 +15,13 @@
 - [x] 3.1 在 `packages/app` 运行 `bun typecheck`（含 e2e tsconfig）、相关单元/浏览器测试与完整 `chapter-sidebar-focus.spec.ts`，并在仓库根目录对改动文件运行 oxlint，确认全部通过且无新增 warning
 - [x] 3.2 自查改动未引入同类、冗余、无用代码（新增长期无人引用的导出、只被死代码使用的 import、data 从未被消费的查询通道、常驻未清理的全局监听），确认工作树仅包含本提案范围内文件
 
+## Implementation Commits
+
+- `f23c7e0747` `fix(app): 章节与卷查询按 id 协调后台刷新保持行引用稳定`
+- `8b1a52a2b7` `fix(app): 加固章节侧栏选中行定位调度并截断右栏挂起冒泡`
+
 ## Workflow follow-up
 
-- 收集实现提交写入 `## Implementation Commits`（commit 带 `OpenSpec-Change: chapter-sidebar-live-focus`），运行 `openspec validate chapter-sidebar-live-focus --strict` 并同步 `novel-workspace-layout` 主规格。
-- 归档变更并以 ff-only 合并至 `main`，推送后确认 GitHub Actions 全部通过，清理功能分支并同步 `D:\AI\Codes\openNovel`。
+- [x] 收集实现提交写入 `## Implementation Commits`（commit 带 `OpenSpec-Change: chapter-sidebar-live-focus`），运行 `openspec validate chapter-sidebar-live-focus --strict` 并同步 `novel-workspace-layout` 主规格。
+- 验证记录：新增 2 个查询协调浏览器单测与 8 个侧栏 e2e 回归用例（后台 SSE 刷新行身份与视口稳定、手动滚动不被拉回、拆章追加、同帧摘出插回、首滚后微任务摘插自愈、超 30 帧布局延迟、不可见恢复可见、分卷追加响应式），修复前均按预期变红；修复后 `chapter-sidebar-focus.spec.ts` 15/15 通过，关联 5 个 novel e2e 文件在 `CI=true --retries=0 --repeat-each=2` 5 workers 下 64/64 通过，`bun typecheck`（含 e2e tsconfig）通过，根目录 oxlint 0 error 且无新增 warning（本地 `bun test` 全量存在的 `solid-js/jsx-dev-runtime` 解析报错在未改动基线检出同样复现，与本次改动无关）。
+- [ ] 归档变更并以 ff-only 合并至 `main`，推送后确认 GitHub Actions 全部通过，清理功能分支并同步 `D:\AI\Codes\openNovel`。
