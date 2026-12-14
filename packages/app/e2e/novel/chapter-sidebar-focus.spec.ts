@@ -279,7 +279,15 @@ test("selected row carries the accent indicator and it migrates on selection cha
 })
 
 /** 带可控 SSE 会话状态事件的侧栏环境：用于真实触发 useNovelLiveInvalidation 的后台刷新 */
-async function setupLiveRefresh(page: Page, input?: { chapterCount?: number | (() => number); restoredChapter?: string }) {
+async function setupLiveRefresh(
+  page: Page,
+  input?: {
+    chapterCount?: number | (() => number)
+    restoredChapter?: string
+    volumes?: () => ReadonlyArray<{ id: string; title: string; order: number; summary?: string }>
+    chapterVolumeID?: (index: number) => string | undefined
+  },
+) {
   let pushStatus = false
   await mockOpenNovelServer(page, {
     sessions: [],
@@ -297,6 +305,8 @@ async function setupLiveRefresh(page: Page, input?: { chapterCount?: number | ((
     novelID: soloBook.novelID,
     novelTitle: soloBook.title,
     chapterCount: input?.chapterCount ?? chapterCount,
+    volumes: input?.volumes,
+    chapterVolumeID: input?.chapterVolumeID,
     boundSessionIDs: ["ses_focus_live"],
   })
   await page.addInitScript(
@@ -391,4 +401,191 @@ test("appending a chapter during background refresh keeps existing rows and view
   expect(diag.rowCount).toBe(61)
   expect(diag.rowSame, "追加新章不应重建既有章节行").toBe(true)
   expect(diag.top).toBe(initialTop)
+})
+
+/** 模拟行盒子尚未建立（display:none 时原生高度为 0 且 scrollIntoView 为 no-op），列表容器本身仍可见（IO 正常相交）；
+ *  startHidden 为 true 时同时将页面置为 hidden，模拟后台/遮挡窗口打开书籍 */
+function installRowLayoutGateHook(startHidden: boolean) {
+  const style = document.createElement("style")
+  style.id = "e2e-row-layout-gate"
+  style.textContent = "[data-testid^='chapter-row-'] { display: none !important; }"
+  if (document.head) {
+    document.head.appendChild(style)
+  } else {
+    const mo = new MutationObserver(() => {
+      if (!document.head) return
+      mo.disconnect()
+      document.head.appendChild(style)
+    })
+    mo.observe(document, { childList: true, subtree: true })
+  }
+  if (startHidden) {
+    const w = window as unknown as { __e2eHidden: boolean }
+    w.__e2eHidden = true
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (w.__e2eHidden ? "hidden" : "visible") })
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => w.__e2eHidden })
+  }
+}
+
+/** 连续等待 n 个浏览器帧，用于撑开布局延迟/后台不可见窗口 */
+function waitFrames(page: Page, count: number) {
+  return page.evaluate(
+    (n) =>
+      new Promise<void>((resolve) => {
+        let left = n
+        const tick = () => {
+          if (--left <= 0) resolve()
+          else requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      }),
+    count,
+  )
+}
+
+test("selected row settles after the list subtree is detached and reinserted within the same frame", async ({ page }) => {
+  await setup(page)
+  await page.addInitScript(() => {
+    // 模拟上层 Suspense/过渡在同一帧内摘出再插回列表子树：IntersectionObserver 在帧末只见到
+    // 已挂回状态，不会翻转 listVisible；若定位回调恰在摘出窗口执行且把 !isConnected 当终止，将永久停在顶部。
+    const NativeIO = window.IntersectionObserver
+    window.IntersectionObserver = class extends NativeIO {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super((entries, observer) => {
+          if (entries.some((entry) => entry.isIntersecting && entry.target.getAttribute("data-testid") === "chapter-list-scroll")) {
+            const nativeRaf = window.requestAnimationFrame.bind(window)
+            let intercepted = false
+            window.requestAnimationFrame = (fn: FrameRequestCallback) => {
+              if (intercepted) return nativeRaf(fn)
+              intercepted = true
+              window.requestAnimationFrame = nativeRaf
+              return nativeRaf((time) => {
+                const target = document.querySelector('[data-slot="novel-workspace-content"]')
+                const parent = target?.parentNode
+                if (!target || !parent) return fn(time)
+                const next = target.nextSibling
+                parent.removeChild(target)
+                try {
+                  fn(time)
+                } finally {
+                  parent.insertBefore(target, next)
+                }
+              })
+            }
+          }
+          callback(entries, observer)
+        }, options)
+      }
+    }
+  })
+  await openWorkspace(page, "ch-e2e-055")
+
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  expect(await stableScrollTop(page)).toBeGreaterThan(0)
+})
+
+test("selected row re-settles when the workspace is detached and reinserted right after the first scroll", async ({ page }) => {
+  await setup(page)
+  await page.addInitScript(() => {
+    // 模拟真实冷启动竞态：首次把 55 章滚入视口的 rAF 返回后，在同一帧微任务里由上层 Suspense
+    // 以 textContent="" 清空 <main> 再插回原节点（浏览器清零 scrollTop，IO 采样不到变化）
+    const nativeRaf = window.requestAnimationFrame.bind(window)
+    let armed = true
+    window.requestAnimationFrame = (fn: FrameRequestCallback) =>
+      nativeRaf((time) => {
+        fn(time)
+        if (!armed) return
+        const list = document.querySelector('[data-testid="chapter-list-scroll"]')
+        const row = document.querySelector('[data-testid="chapter-row-ch-e2e-055"]')
+        if (!list || !row || list.scrollTop === 0) return
+        const listRect = list.getBoundingClientRect()
+        const rowRect = row.getBoundingClientRect()
+        if (rowRect.bottom <= listRect.top || rowRect.top >= listRect.bottom) return
+        armed = false
+        queueMicrotask(() => {
+          const main = document.querySelector("main")
+          if (!main) return
+          const saved = Array.from(main.childNodes)
+          main.textContent = ""
+          for (const node of saved) main.appendChild(node)
+        })
+      })
+  })
+  await openWorkspace(page, "ch-e2e-055")
+
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  // 再多等数帧，确认不会在确认帧后因微任务摘插回退到顶部
+  await waitFrames(page, 5)
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  expect(await stableScrollTop(page)).toBeGreaterThan(0)
+})
+
+test("selected row settles when row layout becomes non-zero after the legacy 30-frame window", async ({ page }) => {
+  await setup(page)
+  await page.addInitScript(installRowLayoutGateHook, false)
+  await openWorkspace(page, "ch-e2e-055")
+  await expect(page.locator('[data-testid="chapter-list-scroll"]')).toBeVisible()
+  await waitFrames(page, 45)
+  await page.evaluate(() => document.getElementById("e2e-row-layout-gate")?.remove())
+
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  expect(await stableScrollTop(page)).toBeGreaterThan(0)
+})
+
+test("selected row catches up after a hidden page becomes visible again", async ({ page }) => {
+  await setup(page)
+  await page.addInitScript(installRowLayoutGateHook, true)
+  await openWorkspace(page, "ch-e2e-055")
+  await expect(page.locator('[data-testid="chapter-list-scroll"]')).toBeVisible()
+  await waitFrames(page, 45)
+  expect(await page.locator('[data-testid="chapter-list-scroll"]').evaluate((el) => el.scrollTop)).toBe(0)
+
+  await page.evaluate(() => {
+    const w = window as unknown as { __e2eHidden: boolean }
+    w.__e2eHidden = false
+    document.getElementById("e2e-row-layout-gate")?.remove()
+    document.dispatchEvent(new Event("visibilitychange"))
+    window.dispatchEvent(new Event("focus"))
+  })
+
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  expect(await stableScrollTop(page)).toBeGreaterThan(0)
+})
+
+test("volume-grouped chapters stay reactive on append while preserving row identity and viewport", async ({ page }) => {
+  let count = 60
+  const volumes = [
+    { id: "vol-1", title: "第一卷", order: 1 },
+    { id: "vol-2", title: "第二卷", order: 2 },
+  ]
+  const live = await setupLiveRefresh(page, {
+    chapterCount: () => count,
+    volumes: () => volumes,
+    chapterVolumeID: (index) => (index < 30 ? "vol-1" : "vol-2"),
+  })
+  await live.open()
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  const initialTop = await stableScrollTop(page)
+  expect(initialTop).toBeGreaterThan(0)
+  await page.evaluate(() => {
+    const w = window as unknown as { __row1: Element | null; __row55: Element | null }
+    w.__row1 = document.querySelector('[data-testid="chapter-row-ch-e2e-001"]')
+    w.__row55 = document.querySelector('[data-testid="chapter-row-ch-e2e-055"]')
+  })
+
+  count = 61
+  await live.emitStatusAndWaitForChapters()
+
+  await expect(page.locator('[data-testid="chapter-row-ch-e2e-061"]'), "卷引用稳定时，追加到第一卷的新章也应响应式出现").toBeAttached()
+  const diag = await page.evaluate(() => {
+    const w = window as unknown as { __row1: Element | null; __row55: Element | null }
+    return {
+      row1Same: w.__row1 === document.querySelector('[data-testid="chapter-row-ch-e2e-001"]'),
+      row55Same: w.__row55 === document.querySelector('[data-testid="chapter-row-ch-e2e-055"]'),
+      scrollTop: document.querySelector('[data-testid="chapter-list-scroll"]')!.scrollTop,
+    }
+  })
+  expect(diag.row1Same).toBe(true)
+  expect(diag.row55Same).toBe(true)
+  expect(diag.scrollTop).toBe(initialTop)
 })

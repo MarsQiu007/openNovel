@@ -9,7 +9,8 @@ AI 拆章或写作会话进行中，左侧章节列表会不定时跳动：有�
 ## What Changes
 
 - **保持章节与卷列表引用稳定**：为 `useChapters` 与 `useVolumes` 配置 `reconcile: "id"`，后台刷新只增量更新变化字段，未变化的章节与卷保持对象引用不变，已有行 DOM 不再因轮询/SSE 刷新被销毁重建。
-- **加固选中行定位生命周期**：重写 `ChapterRow` 定位调度——节点被上层 Suspense 暂时摘出文档时不放弃定位，待重新挂回后继续；列表尚未完成布局或页面不可见不消耗重试预算；监听页面可见性与窗口聚焦，后台/遮挡期间打开书籍后在窗口恢复可见时补定位；组件真正卸载或选中态离开后才终止。
+- **加固选中行定位生命周期**：重写 `ChapterRow` 定位调度——节点被上层 Suspense 暂时摘出文档时不放弃定位，待重新挂回后继续；针对打开书籍时 `LocalProvider` 最近模型资源迟到落地引发布局层 `<Suspense>` 同帧摘出再插回（`textContent=""` 清零 `scrollTop` 且不触发 IO），在收敛窗口内以 `MutationObserver` 感知摘出并经无摘出确认帧后才停止；列表尚未完成布局或页面不可见不消耗重试预算；监听页面可见性与窗口聚焦，后台/遮挡期间打开书籍后在窗口恢复可见时补定位；组件真正卸载或选中态离开后才终止。
+- **截断右栏会话挂起冒泡**：为工作台右栏 `<SessionPage />` 补充与主区一致的面板级 `<Suspense>` 边界，会话页/输入框冷挂载挂起时就地兜底，不再冒泡布局层全局 `<Suspense>` 摘插整棵工作台。
 - **补充回归测试**：新增「后台刷新返回新数据时保留行节点身份、滚动位置不归零、手动滚动不被抢占」与「重开书籍遇摘插/延迟布局/后台恢复后仍定位到当前章」的自动化测试，并确保既有侧栏聚焦测试全部通过。
 
 ## Capabilities
@@ -33,6 +34,7 @@ AI 拆章或写作会话进行中，左侧章节列表会不定时跳动：有�
 
 - **packages/app**：
   - `src/context/novel-queries.ts`（`useChapters`、`useVolumes` 查询选项）
-  - `src/pages/novel/chapter-sidebar.tsx`（`ChapterRow` 定位调度与可见性/聚焦补定位）
+  - `src/pages/novel/chapter-sidebar.tsx`（`ChapterRow` 定位调度、同帧摘插自愈与可见性/聚焦补定位）
+  - `src/pages/novel/workspace-frame.tsx`（右栏会话页面板级 `<Suspense>` 截断）
   - `e2e/novel/chapter-sidebar-focus.spec.ts`、`e2e/utils/novel-workspace.ts`（如需支持测试中途追加章节/触发刷新的 mock 参数）及相关单元测试
 - **兼容性**：仅前端查询缓存协调方式与定位调度调整，无协议/API、数据库 Schema 或持久化数据变更，不影响其他工作台面板。

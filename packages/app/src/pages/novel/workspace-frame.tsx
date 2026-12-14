@@ -1287,9 +1287,13 @@ export default function NovelWorkspaceFrame() {
                     >
                       <div class="flex-1 min-h-0 overflow-y-auto">
                         <SessionRouteErrorBoundary sessionID={params.id} returnTo={`/${params.dir}/novel/${novelID()}`}>
-                          <WorkspaceSessionGate sessionID={() => params.id}>
-                            <SessionPage />
-                          </WorkspaceSessionGate>
+                          {/* 与主区一致的面板级 Suspense 截断：会话页/输入框冷挂载挂起时就地兜底，
+                              不冒泡布局层全局 Suspense 摘插整棵工作台（避免侧栏滚动偏移被清零） */}
+                          <Suspense>
+                            <WorkspaceSessionGate sessionID={() => params.id}>
+                              <SessionPage />
+                            </WorkspaceSessionGate>
+                          </Suspense>
                         </SessionRouteErrorBoundary>
                       </div>
                       {/* 已绑定空会话（如新建轻会话后未发消息）：时间线就绪且无用户消息时

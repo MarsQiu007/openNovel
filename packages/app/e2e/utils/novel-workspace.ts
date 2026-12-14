@@ -21,6 +21,10 @@ export type NovelWorkspaceMockInput = {
   boundSessionIDs?: string[]
   /** 章节列表条数（或返回条数的函数，供测试中途模拟拆章追加）；>0 时补章节详情 mock */
   chapterCount?: number | (() => number)
+  /** 卷列表（或返回卷列表的函数，供测试中途模拟新增卷）；未传时返回空卷 */
+  volumes?: () => ReadonlyArray<{ id: string; title: string; order: number; summary?: string }>
+  /** 按章节下标（0 起）指定所属卷 ID，供分卷列表场景使用 */
+  chapterVolumeID?: (index: number) => string | undefined
   /** 批量写作任务（GET /api/novel/:id/writing-batch 返回体，null 表示无记录）；函数形态供测试中途翻转（如放弃后置 cancelled） */
   writingBatch?: () => unknown | null
   /** 批量放弃 POST（/writing-batch/cancel）捕获，供 spec 断言与状态翻转 */
@@ -57,8 +61,8 @@ export async function mockNovelWorkspaceAPIs(page: Page, input: NovelWorkspaceMo
       tense: "past",
     },
     stats: {
-      chapterCount: input.chapterCount ?? 0,
-      volumeCount: 0,
+      chapterCount: typeof input.chapterCount === "function" ? input.chapterCount() : (input.chapterCount ?? 0),
+      volumeCount: input.volumes?.().length ?? 0,
       characterCount: 0,
       wordCount: 0,
     },
@@ -67,6 +71,7 @@ export async function mockNovelWorkspaceAPIs(page: Page, input: NovelWorkspaceMo
     Array.from({ length: typeof input.chapterCount === "function" ? input.chapterCount() : (input.chapterCount ?? 0) }, (_, index) => ({
       id: `ch-e2e-${String(index + 1).padStart(3, "0")}`,
       novelId: input.novelID,
+      ...(input.chapterVolumeID?.(index) ? { volumeId: input.chapterVolumeID(index) } : {}),
       title: `第${index + 1}章`,
       order: index + 1,
       status: "drafting",
@@ -79,7 +84,11 @@ export async function mockNovelWorkspaceAPIs(page: Page, input: NovelWorkspaceMo
     const method = route.request().method()
     if (method === "GET" && path === "/api/novel") return json(route, [novel])
     if (method === "GET" && path === `/api/novel/${input.novelID}`) return json(route, novel)
-    if (method === "GET" && path.endsWith("/volumes")) return json(route, [])
+    if (method === "GET" && path.endsWith("/volumes"))
+      return json(
+        route,
+        (input.volumes?.() ?? []).map((v) => ({ summary: "", createdAt: now, ...v, novelId: input.novelID })),
+      )
     if (method === "GET" && path.endsWith("/chapters")) return json(route, buildChapters())
     if (method === "GET" && /\/chapters\/[^/]+$/.test(path)) {
       // 按请求路径返回对应章节（此前恒返回第一章，详情身份与选中章节不符）

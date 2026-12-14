@@ -32,6 +32,7 @@
 
 - 首次加载时 `@tanstack/solid-query` 内部会 `structuredClone` 后写入 store；后续刷新调用 Solid `reconcile(data, { key: "id" })(store.data)`，按 `id` 复用既有数组项代理，仅对 `title`、`order`、`status`、`wordCount`、`volumeId`、`splitCleaningPending` 等变化字段做细粒度写入。
 - `volumesSorted()` 与 `chaptersByVolume()` 虽然每次生成新的排序数组，但元素引用不变，Solid `<For>` 的 `mapArray` 按 `===` 命中既有行：纯刷新零 DOM 摘插；末尾追加新章只挂载新行；调整顺序仅移动既有节点。
+- 配套修正 `<For each={volumesSorted()}>` 内的分卷章节读取：原先 `const chapters = chaptersByVolume().grouped.get(volume.id) ?? []` 是一次性快照（旧实现依赖卷引用每次变化重建整棵子树才掩盖），启用 `reconcile: "id"` 后卷引用稳定会导致卷内增删章节不刷新；改为 `const chapters = () => chaptersByVolume().grouped.get(volume.id) ?? []` 与 `<For each={chapters()}>` 响应式读取，保持卷稳定引用的同时正确响应卷内章节变化。
 - 备选方案（不选）：在 `workspace-data.ts` 用 `createMemo` 手动做浅比较缓存——重复造轮子且容易漏掉嵌套字段；或改全局 `QueryClient` 默认 `reconcile`——影响面不可控。
 
 ### D2 以「取消旗标 + 有效预算 + 可见性唤醒」重写 `ChapterRow` 定位调度
@@ -42,7 +43,8 @@
 2. **摘出不退出**：`settle` 仅检查 `cancelled` 及响应式条件；若 `!el.isConnected`（被上层边界暂时摘出文档，组件尚未销毁），不调用 `scrollIntoView`，直接调度下一帧继续等待重挂，不视为失败。
 3. **布局不可用不计入有效尝试**：读取 `list` 与 `el` 的 `getBoundingClientRect()`；仅当 `listRect.height > 0 && rowRect.height > 0` 时执行 `el.scrollIntoView({ block: "nearest", behavior: "auto" })`。以起始时间戳计算总等待上限（如 3000ms，覆盖慢速打开与低帧率节流），而非固定 30 帧；行与列表视口存在任意交集（含部分可见）即判定定位成功并停止。
 4. **不可见时挂起等待唤醒**：若 `document.visibilityState === "hidden"`，不执行滚动也不消耗等待预算，注册一次性 `visibilitychange`（并监听窗口 `focus`），待页面恢复可见/聚焦后立即重新调度 `settle`，解决后台/遮挡打开书籍后回到顶部的问题。
-5. **成功即停**：一旦行落入视口，立即清理全部监听与帧回调；后续用户手动滚动不会被该 effect 再次干预，除非发生新的选中变化或侧栏收起后重新展开。
+5. **同帧摘插自愈与成功即停**：实测冷启动打开书籍时，`LocalProvider` 在 `init()` 中同步求值 `fallback` memo 会读取 `models.recent.list()`（`createResource`），向布局层 `<main>` 的 `<Suspense>` 注册挂起；异步存储/配置查询落地触发 `refetch` 时，`<Suspense>` 在无 marker 分支执行 `main.textContent = ""` 并插回同一 DOM 节点——浏览器原生清零 `scrollTop`，且同帧摘插不触发 `IntersectionObserver`。若该摘插发生在首次 `scrollIntoView` 之后，仅检查 `isConnected` 会在停止后丢失位置。因此行内定位在收敛窗口（上限 3000ms）内挂接仅监听 `childList` 的 `MutationObserver`：一旦检测到包含本行的祖先被移除即置 `detached` 并调度下一帧补定位；行落入视口后还需经过一个无摘出的确认帧才清理全部监听、帧回调与观察器。停止后不再干预用户手动滚动，除非发生新的选中变化或侧栏收起后重新展开。
+6. **右栏会话挂起截断**：`workspace-frame.tsx` 右栏 `<SessionPage />` 原先缺少主区已有的面板级 `<Suspense>` 边界，打开带绑定会话的书籍时会话时间线/输入框冷挂载挂起会冒泡至布局层 `<Suspense>` 摘插整棵工作台。补齐 `<Suspense>`（无 fallback，与主区一致）后就地截断挂起，避免整树假卸载。
 
 ### D3 回归测试分层
 

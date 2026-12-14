@@ -35,7 +35,7 @@ function chapter(id: string, order: number, title: string, wordCount = 100) {
     wordCount,
     createdAt: 1,
     updatedAt: 1,
-  } as ServerNovelChaptersOutput[number]
+  }
 }
 
 describe("章节与卷查询后台刷新引用稳定", () => {
@@ -79,9 +79,9 @@ describe("章节与卷查询后台刷新引用稳定", () => {
 
   test("useVolumes refetch 复用未变卷引用并更新卷名", async () => {
     volumesPayload = [
-      { id: "vol-1", novelId: "nov-1", order: 1, title: "第一卷", createdAt: 1 },
-      { id: "vol-2", novelId: "nov-1", order: 2, title: "第二卷", createdAt: 1 },
-    ] as ServerNovelVolumesOutput
+      { id: "vol-1", novelId: "nov-1", order: 1, title: "第一卷", summary: "", createdAt: 1 },
+      { id: "vol-2", novelId: "nov-1", order: 2, title: "第二卷", summary: "", createdAt: 1 },
+    ]
     const client = new QueryClient()
 
     await new Promise<void>((resolve, reject) => {
@@ -95,9 +95,9 @@ describe("章节与卷查询后台刷新引用稳定", () => {
                 while (!query.data) await new Promise((r) => setTimeout(r, 10))
                 const first = query.data
                 volumesPayload = [
-                  { id: "vol-1", novelId: "nov-1", order: 1, title: "第一卷", createdAt: 1 },
-                  { id: "vol-2", novelId: "nov-1", order: 2, title: "第二卷（修订）", createdAt: 1 },
-                ] as ServerNovelVolumesOutput
+                  { id: "vol-1", novelId: "nov-1", order: 1, title: "第一卷", summary: "", createdAt: 1 },
+                  { id: "vol-2", novelId: "nov-1", order: 2, title: "第二卷（修订）", summary: "", createdAt: 1 },
+                ]
                 await query.refetch()
                 const next = query.data!
                 expect(next[0]).toBe(first[0])

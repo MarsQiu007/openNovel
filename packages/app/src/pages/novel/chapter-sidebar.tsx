@@ -288,7 +288,8 @@ export default function ChapterSidebar(props: ChapterSidebarProps) {
             <div class="py-1">
               <For each={volumesSorted()}>
                 {(volume) => {
-                  const chapters = chaptersByVolume().grouped.get(volume.id) ?? []
+                  // 响应式读取：reconcile 保持卷引用稳定后，卷内章节增删/调序仍需驱动内层 <For> 更新
+                  const chapters = () => chaptersByVolume().grouped.get(volume.id) ?? []
                   return (
                     <div>
                       {/* Volume header */}
@@ -361,7 +362,7 @@ export default function ChapterSidebar(props: ChapterSidebarProps) {
                           />
                         </Show>
                       </div>
-                      <For each={chapters}>
+                      <For each={chapters()}>
                         {(chapter) => (
                           <ChapterRow
                             novelID={props.novelID}
@@ -502,21 +503,99 @@ function ChapterRow(props: {
     if (!props.isSelected || !props.listVisible()) return
     const el = rowRef
     if (!el) return
-    // 恢复路径布局多帧才稳定（Suspense 摘插期间行不在文档树，scrollIntoView 静默 no-op），
-    // 以行落入列表可视区为成功条件逐帧重试，上限约半秒；行与视口有任意交集（含部分可见）即视为
-    // 已定位——nearest 对部分可见行会做补全滚动，把贴边行推到视口底边，正是「可见章节被切走」的来源
-    let frames = 0
-    const settle = () => {
-      if (!el.isConnected || !props.isSelected || !props.listVisible()) return
-      const list = el.closest<HTMLElement>("[data-testid='chapter-list-scroll']")
-      const rowRect = el.getBoundingClientRect()
-      const listRect = list?.getBoundingClientRect()
-      const visible = !!listRect && rowRect.height > 0 && rowRect.bottom > listRect.top && rowRect.top < listRect.bottom
-      if (visible) return
-      el.scrollIntoView({ block: "nearest", behavior: "auto" })
-      if (frames++ < 30) requestAnimationFrame(settle)
+
+    // 以取消旗标区分组件销毁与上层边界暂时摘出；按时间预算等待非零布局，页面不可见时挂起等待唤醒。
+    // 行与视口有任意交集（含部分可见）即视为已就位——nearest 对贴边/出视口行会补全到底边。
+    // 上层 Suspense 同帧摘出再插回（如 textContent="" 清空后重挂）会清零 scrollTop 且不触发 IO，
+    // 故需经 MutationObserver 确认一个完整帧内未再发生摘出才算完成；停止后不再干预手动滚动。
+    const MAX_WAIT_MS = 3000
+    let cancelled = false
+    let frame: number | undefined
+    let detached = false
+    let confirmed = false
+    let budgetStart = performance.now()
+
+    const schedule = () => {
+      if (cancelled || frame !== undefined) return
+      frame = requestAnimationFrame(settle)
     }
-    requestAnimationFrame(settle)
+
+    const cleanup = () => {
+      cancelled = true
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      frame = undefined
+      observer.disconnect()
+      document.removeEventListener("visibilitychange", onWake)
+      window.removeEventListener("focus", onWake)
+    }
+
+    const onWake = () => {
+      if (cancelled || document.visibilityState === "hidden") return
+      budgetStart = performance.now()
+      schedule()
+    }
+
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          if (node === el || (node instanceof Element && node.contains(el))) {
+            detached = true
+            confirmed = false
+            schedule()
+            return
+          }
+        }
+      }
+    })
+
+    const settle = () => {
+      frame = undefined
+      if (cancelled || document.visibilityState === "hidden") return
+      // 被上层 Suspense/边界暂时摘出文档时组件尚未销毁，继续等待重挂且不消耗布局等待预算
+      if (!el.isConnected) {
+        detached = false
+        confirmed = false
+        budgetStart = performance.now()
+        schedule()
+        return
+      }
+      const list = el.closest<HTMLElement>("[data-testid='chapter-list-scroll']")
+      const listRect = list?.getBoundingClientRect()
+      const rowRect = el.getBoundingClientRect()
+      if (listRect && listRect.height > 0 && listRect.width > 0 && rowRect.height > 0 && rowRect.width > 0) {
+        if (rowRect.bottom > listRect.top && rowRect.top < listRect.bottom) {
+          if (confirmed && !detached) {
+            cleanup()
+            return
+          }
+          detached = false
+          confirmed = true
+          schedule()
+          return
+        }
+        if (performance.now() - budgetStart >= MAX_WAIT_MS) {
+          cleanup()
+          return
+        }
+        el.scrollIntoView({ block: "nearest", behavior: "auto" })
+        detached = false
+        confirmed = false
+        schedule()
+        return
+      }
+      if (performance.now() - budgetStart >= MAX_WAIT_MS) {
+        cleanup()
+        return
+      }
+      schedule()
+    }
+
+    observer.observe(document.documentElement, { childList: true, subtree: true })
+    document.addEventListener("visibilitychange", onWake)
+    window.addEventListener("focus", onWake)
+    onCleanup(cleanup)
+
+    if (document.visibilityState !== "hidden") schedule()
   })
 
   return (
