@@ -30,4 +30,4 @@
 
 - [x] 收集实现提交写入 `## Implementation Commits`（commit 带 `OpenSpec-Change: chapter-tab-switch-focus`），运行 `openspec validate chapter-tab-switch-focus --strict` 并同步 `titlebar-tabs` 与 `novel-workspace-layout` 主规格。
 - 验证记录：`packages/app` 全量 `./src` 单测 1089/1089 通过（Bun 1.3.14，与 CI 一致）、`./test-browser` 47/47 通过；`bun typecheck` 与 `bun run typecheck:e2e` 零错误；`book-open-transition.spec.ts` 8/8 与 `chapter-sidebar-focus.spec.ts` 16/16 通过；关联 7 个 novel e2e 规格在 `CI=true --retries=0 --workers=4` 下 40/41 通过（唯一失败 `session-switcher-subagent.spec.ts:235` 的 `SSE transport has no active connection` 在未改动 `main` 基线同样复现，系 `127.0.0.1:4096` 与本机 `localhost:4096` origin 不匹配的既有环境问题）；根目录 oxlint 0 error 且本次改动无新增 warning。
-- [ ] 归档变更并以 ff-only 合并至 `main`，推送后确认 GitHub Actions 全部通过，清理功能分支并同步 `D:\AI\Codes\openNovel`。
+- [x] 归档变更并以 ff-only 合并至 `main`，推送后确认 GitHub Actions 全部通过，清理功能分支并同步 `D:\AI\Codes\openNovel`。
