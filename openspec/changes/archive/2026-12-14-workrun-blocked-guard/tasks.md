@@ -24,7 +24,7 @@
 
 - 验证记录：workrun 相关 5 个测试文件 133/133 通过（含 3 个新增回归用例，修复前确定性变红），`packages/core` `bun typecheck` 通过，根目录 oxlint 0 error 且无新增 warning。
 - 本机数据修复：已备份至 `%TEMP%/opennovel-verify/workrun-7e50912a-backup.json`，队列 `7e50912a-117c-44f7-9dc2-8ab869bc9765` 已恢复为 `paused`，seq 58–143 共 86 个单元重置为 `pending`（`done: 58 / pending: 86`），项目库 58 章正文未改动。
-
-- 分支 `workrun-blocked-guard`，提交带 `OpenSpec-Change: workrun-blocked-guard` trailer（1 个实现提交）
-- 待合并推送 main 后确认 GitHub Actions（generate / typecheck / test）全绿
-- 实现提交 → 记录提交 → `openspec validate workrun-blocked-guard --strict` → 同步主规格 → 归档 → ff-only 合并 main → 推送并等待 CI 全绿 → 清理功能分支并 prune → 同步 `D:\AI\Codes\openNovel` 至最新 main
+- 分支 `workrun-blocked-guard` 已 ff-only 合并至 `main`（`5063ce4894`）并推送，本地与远端功能分支已清理并 prune。
+- GitHub Actions 已全部通过（`5063ce4894`）：`generate`（1m13s）、`typecheck`（3m20s）、`CodeQL`（3m43s）、`test`（`unit (windows)` 21m32s、`unit (linux)` 16m21s、`e2e (windows)` 13m47s、`e2e (linux)` 9m27s、`node-runtime` 51s）。
+- `D:\AI\Codes\openNovel` 已从 `5c9d2cb681` ff-only 同步至最新 `main`，`bun install --frozen-lockfile`（Bun 1.3.14）与 `packages/core` `bun typecheck` 均通过。
+- 流程记录：实现提交 → 记录提交 → `openspec validate workrun-blocked-guard --strict` → 同步主规格 → 归档 → ff-only 合并 main → 推送并确认 CI 全绿 → 清理功能分支并 prune → 同步 `D:\AI\Codes\openNovel` 至最新 main。
