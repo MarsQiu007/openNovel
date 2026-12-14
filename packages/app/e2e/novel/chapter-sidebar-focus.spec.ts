@@ -277,3 +277,118 @@ test("selected row carries the accent indicator and it migrates on selection cha
   await expect(row10).toHaveClass(/border-v2-background-bg-accent/)
   await expect(row5).not.toHaveClass(/border-v2-background-bg-accent/)
 })
+
+/** 带可控 SSE 会话状态事件的侧栏环境：用于真实触发 useNovelLiveInvalidation 的后台刷新 */
+async function setupLiveRefresh(page: Page, input?: { chapterCount?: number | (() => number); restoredChapter?: string }) {
+  let pushStatus = false
+  await mockOpenNovelServer(page, {
+    sessions: [],
+    provider: { id: "opennovel", model: "gpt-4", provider: "opennovel" },
+    directory,
+    project: { id: "proj-sidebar-focus", directory },
+    eventRetry: 200,
+    events: () =>
+      pushStatus
+        ? [{ directory, payload: { type: "session.status", properties: { sessionID: "ses_focus_live", status: { type: "busy" } } } }]
+        : [],
+  })
+  await mockNovelWorkspaceAPIs(page, {
+    directory,
+    novelID: soloBook.novelID,
+    novelTitle: soloBook.title,
+    chapterCount: input?.chapterCount ?? chapterCount,
+    boundSessionIDs: ["ses_focus_live"],
+  })
+  await page.addInitScript(
+    ({ novelID, chapterID }) => {
+      localStorage.setItem("opennovel.global.dat:novel.reading-progress", JSON.stringify({ [novelID]: chapterID }))
+    },
+    { novelID: soloBook.novelID, chapterID: input?.restoredChapter ?? "ch-e2e-055" },
+  )
+  return {
+    async open() {
+      await page.goto(novelWorkspaceURL(directory, soloBook.novelID))
+      await expectAppVisible(page.locator('[data-slot="novel-workspace-content"]'))
+    },
+    async emitStatusAndWaitForChapters() {
+      const requestPromise = page.waitForRequest((req) => req.method() === "GET" && /\/chapters(?:\?|$)/.test(req.url()))
+      pushStatus = true
+      await requestPromise
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    },
+  }
+}
+
+test("background chapters refresh preserves row identity and scroll position", async ({ page }) => {
+  const live = await setupLiveRefresh(page)
+  await live.open()
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  const initialTop = await stableScrollTop(page)
+  expect(initialTop).toBeGreaterThan(0)
+
+  await page.evaluate(() => {
+    const list = document.querySelector('[data-testid="chapter-list-scroll"]')!
+    const w = window as unknown as { __focusRow: Element | null; __minTop: number; __stopSample: () => void }
+    w.__focusRow = document.querySelector('[data-testid="chapter-row-ch-e2e-055"]')
+    w.__minTop = list.scrollTop
+    const timer = setInterval(() => {
+      w.__minTop = Math.min(w.__minTop, list.scrollTop)
+    }, 4)
+    w.__stopSample = () => clearInterval(timer)
+  })
+
+  await live.emitStatusAndWaitForChapters()
+  await page.waitForTimeout(200)
+  const diag = await page.evaluate(() => {
+    const w = window as unknown as { __focusRow: Element | null; __minTop: number; __stopSample: () => void }
+    w.__stopSample()
+    return {
+      rowSame: w.__focusRow === document.querySelector('[data-testid="chapter-row-ch-e2e-055"]'),
+      minTop: w.__minTop,
+      finalTop: document.querySelector('[data-testid="chapter-list-scroll"]')!.scrollTop,
+    }
+  })
+  expect(diag.rowSame, "后台刷新不应销毁重建未变化的章节行").toBe(true)
+  expect(diag.minTop, "后台刷新不应把列表滚动位置清零").toBe(initialTop)
+  expect(diag.finalTop).toBe(initialTop)
+})
+
+test("manual sidebar scroll is not pulled back by background refresh", async ({ page }) => {
+  const live = await setupLiveRefresh(page)
+  await live.open()
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  const list = page.locator('[data-testid="chapter-list-scroll"]')
+  await list.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  expect(await stableScrollTop(page)).toBe(0)
+
+  await live.emitStatusAndWaitForChapters()
+  expect(await stableScrollTop(page), "用户手动浏览时，后台刷新不应把视口拉回选中行").toBe(0)
+})
+
+test("appending a chapter during background refresh keeps existing rows and viewport", async ({ page }) => {
+  let count = 60
+  const live = await setupLiveRefresh(page, { chapterCount: () => count })
+  await live.open()
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  const initialTop = await stableScrollTop(page)
+  await page.evaluate(() => {
+    ;(window as unknown as { __focusRow: Element | null }).__focusRow = document.querySelector('[data-testid="chapter-row-ch-e2e-055"]')
+  })
+
+  count = 61
+  await live.emitStatusAndWaitForChapters()
+  await expect(page.locator('[data-testid="chapter-row-ch-e2e-061"]')).toBeAttached()
+  const diag = await page.evaluate(() => {
+    const list = document.querySelector('[data-testid="chapter-list-scroll"]')!
+    return {
+      rowSame: (window as unknown as { __focusRow: Element | null }).__focusRow === document.querySelector('[data-testid="chapter-row-ch-e2e-055"]'),
+      rowCount: list.querySelectorAll('[data-testid^="chapter-row-"]').length,
+      top: list.scrollTop,
+    }
+  })
+  expect(diag.rowCount).toBe(61)
+  expect(diag.rowSame, "追加新章不应重建既有章节行").toBe(true)
+  expect(diag.top).toBe(initialTop)
+})

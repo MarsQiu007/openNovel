@@ -2,8 +2,8 @@
 
 ## 1. 章节与卷查询引用稳定
 
-- [ ] 1.1 在 `packages/app/e2e/utils/novel-workspace.ts` 与 `e2e/novel/chapter-sidebar-focus.spec.ts` 先补充后台刷新回归用例（SSE 触发刷新后选中行 DOM 身份不变、采样 `scrollTop` 不归零；手动滚动到顶部后刷新不被拉回；追加新章后既有行节点与视口不变），运行确认当前基线按预期失败
-- [ ] 1.2 在 `packages/app/src/context/novel-queries.ts` 为 `useChapters` 与 `useVolumes` 增加 `reconcile: "id"`，并补充查询协调测试（refetch 返回新 JSON 时未变条目引用 `===` 相等、变化字段正确更新），运行测试与 1.1 中前两类用例确认转绿
+- [x] 1.1 在 `packages/app/e2e/utils/novel-workspace.ts` 与 `e2e/novel/chapter-sidebar-focus.spec.ts` 先补充后台刷新回归用例（SSE 触发刷新后选中行 DOM 身份不变、采样 `scrollTop` 不归零；手动滚动到顶部后刷新不被拉回；追加新章后既有行节点与视口不变），运行确认当前基线按预期失败
+- [x] 1.2 在 `packages/app/src/context/novel-queries.ts` 为 `useChapters` 与 `useVolumes` 增加 `reconcile: "id"`，并补充查询协调测试（refetch 返回新 JSON 时未变条目引用 `===` 相等、变化字段正确更新），运行测试与 1.1 中前两类用例确认转绿
 
 ## 2. 选中行定位调度加固
 

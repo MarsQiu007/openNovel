@@ -308,6 +308,8 @@ export function useVolumes(novelID: Accessor<string>, enabled?: Accessor<boolean
   return createQuery(() => ({
     queryKey: novelKeys.volumes(sdk().directory, novelID()),
     gcTime: NOVEL_READ_QUERY_GC_TIME,
+    // solid-query 默认关闭 structuralSharing 且不 reconcile；按 id 复用未变卷引用，避免侧栏 <For> 整树重建
+    reconcile: "id",
     queryFn: () => client()["server.novel"].volumes({ novelID: novelID(), location: { directory: sdk().directory } }),
     enabled: !!novelID() && (enabled ? enabled() : true),
   }))
@@ -319,6 +321,8 @@ export function useChapters(novelID: Accessor<string>, enabled?: Accessor<boolea
   return createQuery(() => ({
     queryKey: novelKeys.chapters(sdk().directory, novelID()),
     gcTime: NOVEL_READ_QUERY_GC_TIME,
+    // 后台轮询/SSE 刷新返回新 JSON 时按 id 复用既有章节代理，仅更新变化字段，保持行 DOM 与视口稳定
+    reconcile: "id",
     queryFn: () => client()["server.novel"].chapters({ novelID: novelID(), location: { directory: sdk().directory } }),
     enabled: !!novelID() && (enabled ? enabled() : true),
   }))

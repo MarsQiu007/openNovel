@@ -19,8 +19,8 @@ export type NovelWorkspaceMockInput = {
   novelTitle?: string
   /** 绑定到该书的会话（session-bindings 返回项的 sessionID 列表） */
   boundSessionIDs?: string[]
-  /** 章节列表条数；>0 时补章节详情 mock（编辑器字数统计依赖 content 字段，缺省会崩） */
-  chapterCount?: number
+  /** 章节列表条数（或返回条数的函数，供测试中途模拟拆章追加）；>0 时补章节详情 mock */
+  chapterCount?: number | (() => number)
   /** 批量写作任务（GET /api/novel/:id/writing-batch 返回体，null 表示无记录）；函数形态供测试中途翻转（如放弃后置 cancelled） */
   writingBatch?: () => unknown | null
   /** 批量放弃 POST（/writing-batch/cancel）捕获，供 spec 断言与状态翻转 */
@@ -63,27 +63,28 @@ export async function mockNovelWorkspaceAPIs(page: Page, input: NovelWorkspaceMo
       wordCount: 0,
     },
   }
-  const chapters = Array.from({ length: input.chapterCount ?? 0 }, (_, index) => ({
-    id: `ch-e2e-${String(index + 1).padStart(3, "0")}`,
-    novelId: input.novelID,
-    title: `第${index + 1}章`,
-    order: index + 1,
-    status: "drafting",
-    wordCount: 0,
-    createdAt: now,
-    updatedAt: now,
-  }))
+  const buildChapters = () =>
+    Array.from({ length: typeof input.chapterCount === "function" ? input.chapterCount() : (input.chapterCount ?? 0) }, (_, index) => ({
+      id: `ch-e2e-${String(index + 1).padStart(3, "0")}`,
+      novelId: input.novelID,
+      title: `第${index + 1}章`,
+      order: index + 1,
+      status: "drafting",
+      wordCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    }))
   await page.route(/\/api\/novel/, async (route) => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
-    if (method === "GET" && (path === "/api/novel" || path === `/api/novel/${input.novelID}`))
-      return json(route, [novel])
+    if (method === "GET" && path === "/api/novel") return json(route, [novel])
+    if (method === "GET" && path === `/api/novel/${input.novelID}`) return json(route, novel)
     if (method === "GET" && path.endsWith("/volumes")) return json(route, [])
-    if (method === "GET" && path.endsWith("/chapters")) return json(route, chapters)
+    if (method === "GET" && path.endsWith("/chapters")) return json(route, buildChapters())
     if (method === "GET" && /\/chapters\/[^/]+$/.test(path)) {
       // 按请求路径返回对应章节（此前恒返回第一章，详情身份与选中章节不符）
       const id = path.split("/").pop()!
-      const chapter = chapters.find((c) => c.id === id)
+      const chapter = buildChapters().find((c) => c.id === id)
       if (input.chapterDetailDelayMs) await new Promise((resolve) => setTimeout(resolve, input.chapterDetailDelayMs))
       return json(route, { ...chapter, content: "", wordCount: 0 })
     }
