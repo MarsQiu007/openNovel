@@ -416,4 +416,45 @@ describe("SessionWorkRun", () => {
       expect(last.run.status).toBe("paused")
     }),
   )
+
+  it.effect("含受阻单元时拒绝终结且领取不引导 finish，重置或显式跳过后可终结", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const workrun = yield* SessionWorkRun.Service
+      const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b", "c"] })
+
+      yield* workrun.claimNext(run.id)
+      yield* workrun.completeItem(run.id, 0)
+      yield* workrun.claimNext(run.id)
+      yield* workrun.blockItem(run.id, 1, "必需工具缺失")
+      yield* workrun.claimNext(run.id)
+      yield* workrun.blockItem(run.id, 2, "必需工具缺失")
+
+      const claimError = yield* workrun.claimNext(run.id).pipe(Effect.flip)
+      if (!(claimError instanceof SessionWorkRun.InvalidTransition)) throw new Error("expected InvalidTransition")
+      expect(claimError.code).toBe("no_pending_item")
+      expect(claimError.reason).toContain("2 个受阻单元")
+      expect(claimError.allowedActions).toContain("reset_item")
+      expect(claimError.allowedActions).toContain("pause")
+      expect(claimError.allowedActions).not.toContain("finish")
+
+      const finishError = yield* workrun.complete(run.id).pipe(Effect.flip)
+      if (!(finishError instanceof SessionWorkRun.InvalidTransition)) throw new Error("expected InvalidTransition")
+      expect(finishError.code).toBe("unfinished_items")
+      expect(finishError.allowedActions).toContain("reset_item")
+      expect(finishError.allowedActions).toContain("pause")
+      expect(finishError.allowedActions).not.toContain("finish")
+      expect((yield* workrun.current(sessionID))?.status).toBe("active")
+
+      const reset = yield* workrun.resetItem(run.id, 1)
+      expect(statusesOf(reset)).toEqual(["done", "pending", "blocked"])
+      yield* workrun.claimNext(run.id)
+      yield* workrun.completeItem(run.id, 1)
+      yield* workrun.resetItem(run.id, 2)
+      yield* workrun.skipItem(run.id, 2, "用户确认放弃该单元")
+
+      const finished = yield* workrun.complete(run.id)
+      expect(finished.status).toBe("complete")
+    }),
+  )
 })

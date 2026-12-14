@@ -31,7 +31,7 @@ export const Input = Schema.Struct({
   seq: optional(NonNegativeInt).annotate({
     description: "complete_item / skip_item / block_item / reset_item: unit seq",
   }),
-  reason: optional(Schema.String).annotate({ description: "block_item: why the unit is blocked" }),
+  reason: optional(Schema.String).annotate({ description: "block_item / skip_item / pause: why the unit is blocked, skipped, or paused" }),
   note: optional(Schema.String).annotate({ description: "progress: latest progress note" }),
 })
 
@@ -186,7 +186,7 @@ const layer = Layer.effectDiscard(
       .register({
         [name]: Tool.make({
           description:
-            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped. Use 'pause' only when an external blocker or a mutually exclusive decision truly requires the user — never pause merely because context/token watermarks or step limits are near: automatic compaction and continuation already preserve progress. Never skip or block real units just to escape a stuck state.",
+            "Create and drive the session's durable work queue. Use 'create' to declare a goal and its ordered units, then repeatedly 'claim' the next unit, work on it, and 'complete_item' (or 'skip_item' / 'block_item' with a reason). Keep 'progress' notes current after each meaningful step so the queue state stays accurate, and use 'finish' once every unit is done or skipped. Use 'pause' only when an external blocker or a mutually exclusive decision truly requires the user — never pause merely because context/token watermarks or step limits are near: automatic compaction and continuation already preserve progress. Never skip or block real units just to escape a stuck state. If remaining units cannot proceed due to the same external blocker (e.g. required tools unavailable), call 'pause' to suspend the queue with the reason — never bulk-block remaining units and call 'finish' to escape.",
           input: Input,
           output: Output,
           toModelOutput: ({ output }) => [{ type: "text", text: toModelOutput(output) }],

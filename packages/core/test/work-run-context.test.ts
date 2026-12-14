@@ -102,6 +102,7 @@ describe("WorkRunContext 条件注入", () => {
       expect(injected[0]).toContain("完成 0 / 进行中 0 / 待处理 2 / 受阻 0 / 跳过 0")
       expect(injected[0]).toContain("下一待处理 #0")
       expect(injected[0]).toContain("MUST NOT 以上下文、token 或步数接近上限为由")
+      expect(injected[0]).toContain("禁止将剩余单元批量标为受阻")
       // 经 SessionProjector 落库为 system 消息进入历史近端
       const messages = yield* systemMessageTexts
       expect(messages.filter((text) => text.includes("禁止以纯文本结束回合"))).toHaveLength(1)

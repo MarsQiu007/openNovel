@@ -310,12 +310,14 @@ const layer = Layer.effect(
           if (activeRowOf(items) !== undefined)
             return { run: fromRows(run, items), claim_outcome: "existing" as const }
           const next = items.find((item) => item.status === "pending")
-          if (next === undefined)
+          if (next === undefined) {
+            const blockedCount = items.filter((item) => item.status === "blocked").length
             return yield* new InvalidTransition({
-              reason: "队列没有待处理单元",
+              reason: blockedCount > 0 ? `队列没有待处理单元，但仍有 ${blockedCount} 个受阻单元` : "队列没有待处理单元",
               code: "no_pending_item",
-              allowedActions: ["finish", "pause"],
+              allowedActions: blockedCount > 0 ? ["reset_item", "skip_item", "pause"] : ["finish", "pause"],
             })
+          }
           const claimed = yield* transitionItem(runID, next.seq, "pending", "in_progress")
           return { run: claimed, claim_outcome: "claimed" as const }
         }),
@@ -443,13 +445,20 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           yield* withActiveRun(runID)
           const items = yield* selectItems(db, runID)
-          const unfinished = items.filter((item) => item.status === "pending" || item.status === "in_progress")
+          const unfinished = items.filter((item) => item.status !== "done" && item.status !== "skipped")
           if (unfinished.length > 0) {
+            const blockedCount = unfinished.filter((item) => item.status === "blocked").length
             const activeRow = activeRowOf(unfinished)
             return yield* new InvalidTransition({
-              reason: `还有 ${unfinished.length} 个未终结单元，不能终结队列`,
+              reason:
+                blockedCount > 0
+                  ? `还有 ${unfinished.length} 个未终结单元（含 ${blockedCount} 个受阻单元），不能终结队列；请恢复受阻单元、确认跳过后再终结，或挂起队列等待外部条件恢复`
+                  : `还有 ${unfinished.length} 个未终结单元，不能终结队列`,
               code: "unfinished_items",
-              allowedActions: ["claim", "complete_item", "skip_item", "block_item"],
+              allowedActions:
+                blockedCount > 0
+                  ? ["reset_item", "skip_item", "pause"]
+                  : ["claim", "complete_item", "skip_item", "block_item"],
               ...(activeRow === undefined ? {} : { activeItem: toItem(activeRow) }),
             })
           }

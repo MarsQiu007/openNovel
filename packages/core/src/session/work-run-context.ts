@@ -75,6 +75,7 @@ export const forRun = (run: Run): SystemContext => {
         "- 禁止以纯文本结束回合：队列仍有待处理或进行中的单元时，必须继续调用 workrun 工具领取下一单元推进工作，直到队列完结或被挂起。",
         "- 每回合经 workrun progress 更新进度笔记，使最新进展常驻上下文近端；步数到限的强制总结回合禁用工具、无法临时写进度，常态化复述是进度的持久保障。",
         "- 上下文自动压缩与回合步数到限属系统正常续跑机制，队列、进度笔记与游标均已持久化；MUST NOT 以上下文、token 或步数接近上限为由调用 workrun pause 或停机等待用户（仅确需用户在互斥方案间决策或存在不可绕开的外部阻塞时才可 pause）。",
+        "- 若剩余单元因同一不可绕开的外部阻塞（如必需工具缺失）均无法推进，应直接调用 workrun(action=\"pause\") 挂起队列并说明原因，禁止将剩余单元批量标为受阻后以 finish 终结队列。",
       ].join("\n"),
     update: (_previous, current) =>
       `【工作队列进度已更新】目标：${current.goal}；单元状态：${statusSummary(current.statuses)}${positionSummary(current)}；最新进度笔记：${current.progressNote}`,

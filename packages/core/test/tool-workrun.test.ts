@@ -371,4 +371,36 @@ describe("WorkRunTool", () => {
       expect(assertions).toMatchObject([{ sessionID, action: "workrun" }])
     }),
   )
+
+  it.effect("批量受阻后 finish 被拒绝且不引导 finish，整体外部阻塞可经 pause 挂起", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const registry = yield* ToolRegistry.Service
+      yield* settleTool(registry, call({ action: "create", goal: "g", items: ["a", "b"] }))
+      yield* settleTool(registry, call({ action: "claim" }, "call-claim-0"))
+      yield* settleTool(registry, call({ action: "block_item", seq: 0, reason: "必需工具缺失" }, "call-block-0"))
+      yield* settleTool(registry, call({ action: "claim" }, "call-claim-1"))
+      yield* settleTool(registry, call({ action: "block_item", seq: 1, reason: "必需工具缺失" }, "call-block-1"))
+
+      expect(yield* executeTool(registry, call({ action: "finish" }, "call-finish-blocked"))).toMatchObject({
+        type: "error",
+        metadata: {
+          code: "unfinished_items",
+          allowed_actions: ["reset_item", "skip_item", "pause"],
+        },
+      })
+      expect(yield* executeTool(registry, call({ action: "claim" }, "call-claim-empty"))).toMatchObject({
+        type: "error",
+        value: "队列没有待处理单元，但仍有 2 个受阻单元（允许动作：reset_item, skip_item, pause）",
+        metadata: {
+          code: "no_pending_item",
+          allowed_actions: ["reset_item", "skip_item", "pause"],
+        },
+      })
+
+      const paused = yield* settleTool(registry, call({ action: "pause" }, "call-pause"))
+      expect(runOf(paused).status).toBe("paused")
+      expect(itemStatuses(runOf(paused))).toEqual(["blocked", "blocked"])
+    }),
+  )
 })
