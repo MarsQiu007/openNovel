@@ -7,13 +7,13 @@
 经带网络延迟的浏览器时序复现，根因有三层：
 
 1. **标签切书恒走无会话中间地址，形成两段式请求瀑布**：`tabHref` 恒返回 `/:dir/novel/:novelID`，丢弃了目标书已记忆的 `/session/:id`。切书瞬间旧书组件尚未卸载，`novelID` 已变为新书，触发旧书次要查询重取并冒泡全局 `<Suspense>` 把旧书列表清零；待目标书 `detail / volumes / chapters / session-bindings / session.list` 等首批请求返回后，才 `replace` 回跳到 `/session/:id`，再发起第二波 `chapter detail / versions / annotations / style-guide / writing-batch` 请求，造成「先回顶、等半天才切过去」。
-2. **次要查询冷挂载冒泡布局层全局 `<Suspense>`，反复清空整棵工作台**：`UpgradeBanner`（`status.data` / `progress.data`）与 `BatchRecoveryBanner`（`batch.data`）在查询未就绪时直接读取 `.data`，且外层没有局部 `<Suspense>` 截断。次要请求迟到返回前后，Solid 全局 `<Suspense>` 多次执行 `main.textContent = ""` 清空再插回工作台（节点身份不变、组件不卸载，但浏览器将 `chapter-list-scroll.scrollTop` 清零）。此外，`outlineQuery` / `worldQuery` / `charactersQuery` 以 `data.novel != null` 作为 `enabled`，切书瞬间会读到旧书详情而对旧书多发一轮请求。
+2. **次要查询冷挂载冒泡布局层全局 `<Suspense>`，反复清空整棵工作台**：`UpgradeBanner`（`status.data` / `progress.data`）、`BatchRecoveryBanner`（`batch.data`）、`NovelSessionSwitcher`（`sessions.data`）与 `novelActivity` 在查询未就绪时直接读取 `.data`（`NovelSessionSwitcher` 的挂起还会经 Kobalte `MenuTrigger` 冒泡），且外层没有局部 `<Suspense>` 截断。次要请求迟到返回前后，Solid 全局 `<Suspense>` 多次执行 `main.textContent = ""` 清空再插回工作台（节点身份不变、组件不卸载，但浏览器将 `chapter-list-scroll.scrollTop` 清零）。此外，`outlineQuery` / `worldQuery` / `charactersQuery` 以 `data.novel != null` 作为 `enabled`，切书瞬间会读到旧书详情而对旧书多发一轮请求。
 3. **选中行定位在首次就位一帧后过早断开监听**：`ChapterRow` 滚入视口后再确认一帧（约 16ms）未摘出即销毁 `MutationObserver`；随后几十至几百毫秒才发生的 Suspense 摘插把滚动偏移清零时，已无任何补定位机制，列表永久停在顶部。
 
 ## What Changes
 
 - **书籍标签切换直达目标书有效会话地址**：在标签导航层（点击标签、数字快捷键、关闭活跃标签落相邻书、重开已关闭标签、返回最近书籍及标签链接 `href`）同步解析目标书在当前运行期内的绑定会话缓存：优先取该书记忆会话（须在缓存会话树中仍有效），记忆缺失时取最近活跃主会话，直接导航到 `/:dir/novel/:novelID/session/:sessionID`，跳过无会话中间地址与二次回跳；无可用缓存或确认无绑定会话时保持既有工作台首帧回跳流程。会话记忆通过轻量内存镜像同步供导航层读取（兼容桌面端异步 IPC 持久化）。
-- **阻断次要查询冒泡全局 `<Suspense>`**：`UpgradeBanner` 与 `BatchRecoveryBanner` 在查询 `isPending` 时不读取 `.data`，并以局部 `<Suspense fallback={null}>` 截断；次要数据到达仅在宿主内就地更新，不再摘插整棵工作台。`outline` / `world-entries` / `characters` 的启用条件改为按当前 `(directory, novelID)` 的详情缓存判定，避免切书瞬间对旧书误发请求。
+- **阻断次要查询冒泡全局 `<Suspense>`**：`UpgradeBanner`、`BatchRecoveryBanner` 与 `NovelSessionSwitcher` 在查询 `isPending` 时不读取 `.data`，并以局部 `<Suspense fallback={null}>` 截断；`novelActivity` 同样在 `isPending` 时按空列表处理。次要数据到达仅在宿主内就地更新，不再摘插整棵工作台。`outline` / `world-entries` / `characters` 的启用条件改为校验当前详情归属（`data.novel?.id === novelID()`），避免切书瞬间对旧书误发请求。标签栏通过直接订阅 `QueryCache` 读取绑定会话快照（不创建同 key 占位查询，避免覆盖共享 `Query.options.queryFn`）。
 - **选中行定位对迟到摘插持续自愈**：`ChapterRow` 首次定位完成后保留轻量摘出监听（仅选中行一份），一旦因上层边界摘出再插回导致滚动偏移丢失，在重挂后重新执行最小距离定位；用户手动滚动不触发拉回，组件卸载、切换选中或离开章节分段时才终止监听。
 - **补充回归测试**：新增单元测试覆盖标签直达地址解析（记忆命中、记忆失效回落最近主会话、无缓存回退基础地址、已归档会话不直达），新增/扩展 e2e 覆盖「带网络延迟下标签 A→B→A 往返切换直达会话地址、无二次回跳、左侧最终定位到记忆章节且不被迟到次要查询清零」以及「无绑定会话书籍在次要查询迟到后不丢失视口定位」。
 
