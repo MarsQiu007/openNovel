@@ -7,6 +7,7 @@ import { useLanguage } from "@/context/language"
 import { useServerSync } from "@/context/server-sync"
 import type { ExportFormat } from "@opennovel-ai/schema/novel"
 import { useNovel } from "@/context/novel"
+import { useServer } from "@/context/server"
 import { useSDK } from "@/context/sdk"
 import { Persist, persisted } from "@/utils/persist"
 import { showToast } from "@/utils/toast"
@@ -77,6 +78,7 @@ import {
   resolvePaneWidth,
 } from "./workspace-pane-width"
 import { settleWorkspaceSessionMemory } from "./workspace-session-memory"
+import { hydrateBookSessionMemory, rememberBookSession } from "./book-session-memory"
 
 const exportFormatItems = [
   { value: "markdown", label: "Markdown" },
@@ -144,6 +146,7 @@ export default function NovelWorkspaceFrame() {
   const params = useParams()
   const language = useLanguage()
   const novel = useNovel()
+  const server = useServer()
   const navigate = useNavigate()
   const location = useLocation()
   // 在途导航标记（回跳定址专用）：go effect 发起 replace 定址前置位，首帧门保持关闭，
@@ -251,10 +254,13 @@ export default function NovelWorkspaceFrame() {
     setSettingsCollapsed(next)
     setPerBookState(novelID(), { settingsCollapsed: [...next] })
   }
-  // 恢复校验的数据源：与各子组件同 queryKey，tanstack query 缓存共享，无重复请求
-  const outlineQuery = useOutline(novelID, () => data.novel != null)
-  const worldQuery = useWorldEntries(novelID, () => data.novel != null)
-  const charactersQuery = useCharacters(novelID, () => data.novel != null)
+  // 恢复校验的数据源：与各子组件同 queryKey，tanstack query 缓存共享，无重复请求。
+  // 校验详情归属当前书（data.novel?.id === novelID()）：切书瞬间 queryClient 尚未应用新书 key 时，
+  // data.novel 仍是旧书详情，直接判非空会对旧书误发一轮次要请求并冒泡全局 Suspense 清零列表。
+  const currentNovelReady = createMemo(() => data.novel?.id === novelID())
+  const outlineQuery = useOutline(novelID, currentNovelReady)
+  const worldQuery = useWorldEntries(novelID, currentNovelReady)
+  const charactersQuery = useCharacters(novelID, currentNovelReady)
   const zeroSettings = createMemo(
     () =>
       charactersQuery.isSuccess &&
@@ -267,11 +273,17 @@ export default function NovelWorkspaceFrame() {
 
   // —— 会话自动回跳（design D5）：路由会话段可选，打开任何书都处于"未选中"初始态 ——
   const boundSessions = useBoundNovelSessions(novelID)
-  // 会话记忆写入：会话段变化即视为用户显式切换/新建，写入该书存档（与左栏选择同机制）
+  // 会话记忆写入：会话段变化即视为用户显式切换/新建，写入该书存档（与左栏选择同机制），
+  // 并同步到运行期内存镜像供标题栏标签导航同步直达（兼容桌面端异步 IPC 存档）
   createEffect(() => {
     if (!perBookStateReady()) return
+    hydrateBookSessionMemory({ server: server.key, directory: sdk().directory }, perBookState)
+  })
+  createEffect(() => {
     const sessionID = params.id
     if (!sessionID || !novelID()) return
+    rememberBookSession({ server: server.key, dir: params.dir!, novelID: novelID() }, sessionID)
+    if (!perBookStateReady()) return
     setPerBookState(novelID(), { sessionId: sessionID })
   })
   // 会话自动回跳（决策 + 定址执行）移至下方「首帧收敛」区块：决策落定前门保持关闭，定址一律 replace
@@ -768,7 +780,9 @@ export default function NovelWorkspaceFrame() {
   // Session activity & approval state
   const sync = useSync()
   const novelActivity = useNovelActivity(() =>
-    flattenNovelSessionOptions(boundSessions.data ?? []).map((session) => session.sessionID),
+    flattenNovelSessionOptions(boundSessions.isPending ? [] : (boundSessions.data ?? [])).map(
+      (session) => session.sessionID,
+    ),
   )
   const pendingCount = createMemo(() => usePendingApprovalCount(data.chapters))
   const [isCancelling, setIsCancelling] = createSignal(false)

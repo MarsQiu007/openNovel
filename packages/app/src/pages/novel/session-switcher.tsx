@@ -6,7 +6,7 @@
  * 无论是否存在绑定会话都渲染（0 会话时下拉触发器显示占位并禁用，"+"号新建
  * 入口始终可用，空态引导见 workspace-frame）。
  */
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, Suspense, createSignal } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useQueryClient } from "@tanstack/solid-query"
 import type { Session } from "@opennovel-ai/sdk/v2/client"
@@ -55,12 +55,15 @@ export function NovelSessionSwitcher(props: { dir: string; novelID: string }) {
   // 运行指示与活跃横条同源：全局同步 store 的会话运行状态（busy/retry）
   const isWorking = (sessionID: string) => sync().data.session_working(sessionID)
 
+  // 冷查询（isPending）不读 .data：函数实参会立即求值，直接读 sessions.data 会经 Kobalte MenuTrigger
+  // 冒泡到布局层全局 Suspense 摘插整棵工作台；待数据就绪后再在切换器内部就地呈现。
+  const sessionList = () => (sessions.isPending ? [] : (sessions.data ?? []))
   const trigger = () =>
     sessionSwitcherTrigger({
       status: sessions.isPending ? "pending" : sessions.isError ? "error" : "ready",
       // 递归拍平嵌套列表供当前会话命中查找：任意层级子会话都是合法打开目标
       // （params.id），顶层/单层查找落空会把触发器标签错误回退成面板名
-      sessions: flattenNovelSessionOptions(sessions.data ?? []),
+      sessions: flattenNovelSessionOptions(sessionList()),
       paramsID: params.id,
       fallbackLabel: language.t("novel.workspace.chat"),
       emptyLabel: language.t("novel.workspace.sessionEmpty"),
@@ -152,43 +155,44 @@ export function NovelSessionSwitcher(props: { dir: string; novelID: string }) {
   }
 
   return (
-    <div class="flex items-center gap-0.5 px-2 py-1 border-b border-v2-border-border-base shrink-0">
-      <MenuV2 gutter={4} placement="bottom-start" modal={false}>
-        <MenuV2.Trigger
-          class="flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-v2-text-text-secondary hover:bg-v2-background-bg-layer-02 hover:text-v2-text-text-primary disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
-          aria-label={language.t("novel.workspace.sessionSwitcher")}
-          disabled={trigger().disabled}
-        >
-          <span class="truncate">{trigger().label}</span>
-          <Icon name="chevron-down" size="small" class="shrink-0 text-icon-weak" />
-        </MenuV2.Trigger>
-        <Show when={(sessions.data?.length ?? 0) > 0}>
-          <MenuV2.Portal>
-            <MenuV2.Content class="min-w-48 max-w-72">
-              <MenuV2.Group>
-                <MenuV2.GroupLabel>{language.t("novel.workspace.sessionSwitcher")}</MenuV2.GroupLabel>
-                <MenuV2.RadioGroup value={params.id} onChange={(value) => switchTo(value)}>
-                  <For each={sessions.data ?? []}>
-                    {(option) => (
-                      <SwitcherSessionEntry
-                        option={option}
-                        depth={0}
-                        activeSessionID={params.id}
-                        isCollapsed={(sessionID) => childrenCollapsed()[sessionID] ?? false}
-                        onToggleChildren={(sessionID) =>
-                          setChildrenCollapsed((prev) => ({ ...prev, [sessionID]: !prev[sessionID] }))
-                        }
-                        isWorking={isWorking}
-                        actions={{ archive: archiveSession, export: exportSession }}
-                      />
-                    )}
-                  </For>
-                </MenuV2.RadioGroup>
-              </MenuV2.Group>
-            </MenuV2.Content>
-          </MenuV2.Portal>
-        </Show>
-      </MenuV2>
+    <Suspense fallback={null}>
+      <div class="flex items-center gap-0.5 px-2 py-1 border-b border-v2-border-border-base shrink-0">
+        <MenuV2 gutter={4} placement="bottom-start" modal={false}>
+          <MenuV2.Trigger
+            class="flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-v2-text-text-secondary hover:bg-v2-background-bg-layer-02 hover:text-v2-text-text-primary disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+            aria-label={language.t("novel.workspace.sessionSwitcher")}
+            disabled={trigger().disabled}
+          >
+            <span class="truncate">{trigger().label}</span>
+            <Icon name="chevron-down" size="small" class="shrink-0 text-icon-weak" />
+          </MenuV2.Trigger>
+          <Show when={sessionList().length > 0}>
+            <MenuV2.Portal>
+              <MenuV2.Content class="min-w-48 max-w-72">
+                <MenuV2.Group>
+                  <MenuV2.GroupLabel>{language.t("novel.workspace.sessionSwitcher")}</MenuV2.GroupLabel>
+                  <MenuV2.RadioGroup value={params.id} onChange={(value) => switchTo(value)}>
+                    <For each={sessionList()}>
+                      {(option) => (
+                        <SwitcherSessionEntry
+                          option={option}
+                          depth={0}
+                          activeSessionID={params.id}
+                          isCollapsed={(sessionID) => childrenCollapsed()[sessionID] ?? false}
+                          onToggleChildren={(sessionID) =>
+                            setChildrenCollapsed((prev) => ({ ...prev, [sessionID]: !prev[sessionID] }))
+                          }
+                          isWorking={isWorking}
+                          actions={{ archive: archiveSession, export: exportSession }}
+                        />
+                      )}
+                    </For>
+                  </MenuV2.RadioGroup>
+                </MenuV2.Group>
+              </MenuV2.Content>
+            </MenuV2.Portal>
+          </Show>
+        </MenuV2>
       <Show when={trigger().showRetry}>
         <ButtonV2 size="small" variant="ghost-muted" onClick={() => void sessions.refetch()}>
           重试
@@ -204,7 +208,8 @@ export function NovelSessionSwitcher(props: { dir: string; novelID: string }) {
           onClick={() => void createLightSession()}
         />
       </TooltipV2>
-    </div>
+      </div>
+    </Suspense>
   )
 }
 

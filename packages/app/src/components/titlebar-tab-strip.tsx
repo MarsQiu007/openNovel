@@ -1,13 +1,13 @@
-import { createEffect, createMemo, For, onCleanup, onMount } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount } from "solid-js"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
-import { createQuery } from "@tanstack/solid-query"
+import { createQuery, useQueryClient } from "@tanstack/solid-query"
 import { DragDropProvider, PointerSensor } from "@dnd-kit/solid"
 import { isSortable, useSortable } from "@dnd-kit/solid/sortable"
 import { Accessibility, AutoScroller, Feedback, PointerActivationConstraints } from "@dnd-kit/dom"
 import { RestrictToHorizontalAxis } from "@dnd-kit/abstract/modifiers"
 import { RestrictToElement } from "@dnd-kit/dom/modifiers"
 import { arrayMove } from "@dnd-kit/helpers"
-import { tabHref, tabKey, type NovelTab, type Tab } from "@/context/tabs"
+import { tabKey, type NovelTab, type Tab } from "@/context/tabs"
 import { ServerConnection } from "@/context/server"
 import { Icon as IconV2 } from "@opennovel-ai/ui/v2/icon"
 import { isNovelNotFoundError } from "@/utils/server-errors"
@@ -18,6 +18,13 @@ import { useCommand } from "@/context/command"
 import { useTabs } from "@/context/tabs"
 import { novelClientFor, novelKeys } from "@/context/novel-queries"
 import { novelTabTitle } from "@/context/tab-route"
+import { type NovelSessionOption } from "@/context/novel-queries"
+import {
+  bookSessionMemoryVersion,
+  recallBookSession,
+  resolveBookTabHref,
+  subscribeBookBoundSessions,
+} from "@/pages/novel/book-session-memory"
 import { decode64 } from "@/utils/base64"
 import { canStartTabDrag, isTabCloseTarget } from "./titlebar-tab-gesture"
 import { shouldRetryNovelDetail } from "./titlebar-tab-retry"
@@ -66,6 +73,23 @@ function NovelTabSlot(props: {
     retry: shouldRetryNovelDetail,
   }))
 
+  // 直接订阅绑定会话的 QueryCache 快照（不建同 key observer，避免覆盖共享 Query.options.queryFn）：
+  // 缓存或会话记忆就绪后，标签 href 与左键导航一致直达有效会话
+  const queryClient = useQueryClient()
+  const [boundSessions, setBoundSessions] = createSignal<NovelSessionOption[] | undefined>(undefined)
+  createEffect(() => {
+    if (!directory()) {
+      setBoundSessions(undefined)
+      return
+    }
+    const unsubscribe = subscribeBookBoundSessions(queryClient, props.tab, setBoundSessions)
+    onCleanup(unsubscribe)
+  })
+  const href = createMemo(() => {
+    bookSessionMemoryVersion()
+    return resolveBookTabHref(props.tab, boundSessions(), recallBookSession(props.tab))
+  })
+
   createEffect(() => {
     const title = novel.data?.title
     if (!title) return
@@ -95,7 +119,7 @@ function NovelTabSlot(props: {
         ref={(el) => {
           ref = el
         }}
-        href={tabHref(props.tab)}
+        href={href()}
         server={props.tab.server}
         session={() => undefined}
         icon={<IconV2 name="book" />}

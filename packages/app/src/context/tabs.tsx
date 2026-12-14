@@ -7,6 +7,7 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { usePlatform } from "./platform"
 import { nextTabAfterClose, pushClosedTab, takeClosedTab, type ClosedTab } from "./closed-tabs"
 import { migrateTabs, tabHref, tabKey, type NovelTab, type Tab } from "./tab-route"
+import { resolveBookTabNavigation } from "@/pages/novel/book-session-memory"
 
 export type { NovelTab, Tab } from "./tab-route"
 export { migrateTabs, novelHref, tabHref, tabKey } from "./tab-route"
@@ -105,7 +106,8 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     })
 
     const navigateTab = (tab: Tab) => {
-      const href = tabHref(tab)
+      // 已有运行期绑定缓存时直达目标书有效会话，避免先落无会话基础地址再二次回跳
+      const href = resolveBookTabNavigation(tab)
       setRecentKey(tabKey(tab))
       navigate(href)
     }

@@ -520,6 +520,28 @@ test("selected row re-settles when the workspace is detached and reinserted righ
   expect(await stableScrollTop(page)).toBeGreaterThan(0)
 })
 
+test("selected row re-settles after a late detach following the settle confirmation window", async ({ page }) => {
+  await setup(page)
+  await openWorkspace(page, "ch-e2e-055")
+  await expectRowVisibleInList(page, "ch-e2e-055")
+
+  // 越过首次定位后的确认帧窗口（定位器进入空闲待命态），再模拟迟到次要查询引发上层 Suspense
+  // 以 textContent="" 清空 <main> 再插回（浏览器清零 scrollTop 且不触发 IO）。
+  await page.waitForTimeout(150)
+  await page.evaluate(() => {
+    const main = document.querySelector("main")
+    if (!main) return
+    const saved = Array.from(main.childNodes)
+    main.textContent = ""
+    for (const node of saved) main.appendChild(node)
+  })
+
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  await waitFrames(page, 5)
+  await expectRowVisibleInList(page, "ch-e2e-055")
+  expect(await stableScrollTop(page)).toBeGreaterThan(0)
+})
+
 test("selected row settles when row layout becomes non-zero after the legacy 30-frame window", async ({ page }) => {
   await setup(page)
   await page.addInitScript(installRowLayoutGateHook, false)

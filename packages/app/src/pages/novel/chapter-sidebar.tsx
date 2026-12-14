@@ -565,7 +565,9 @@ function ChapterRow(props: {
       if (listRect && listRect.height > 0 && listRect.width > 0 && rowRect.height > 0 && rowRect.width > 0) {
         if (rowRect.bottom > listRect.top && rowRect.top < listRect.bottom) {
           if (confirmed && !detached) {
-            cleanup()
+            // 视口已就位：停止逐帧轮询但保留 MutationObserver 待命——切书后次要查询迟到返回
+            // 仍可能触发上层 Suspense 摘出再插回（scrollTop 被清零且不触发 IO），届时由 observer 唤醒补定位；
+            // 用户手动滚动不产生节点移除记录，不会被打断。卸载/切章/不可见时由 onCleanup 彻底断开。
             return
           }
           detached = false

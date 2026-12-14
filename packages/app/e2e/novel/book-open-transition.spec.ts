@@ -37,7 +37,14 @@ const bookB = {
 // 无绑定会话的书：隔离「恢复现场」与「张力按需加载」断言（会话模式会强制右栏回对话）
 const soloBook = { novelID: "novel-e2e-transition-solo", title: "无会话验证书" }
 
-type BookSpec = { novelID: string; title: string; boundID?: string; boundTitle?: string; extraBoundIDs?: string[] }
+type BookSpec = {
+  novelID: string
+  title: string
+  boundID?: string
+  boundTitle?: string
+  extraBoundIDs?: string[]
+  chapterCount?: number
+}
 
 const slotLoading = "novel-workspace-loading"
 const slotContent = "novel-workspace-content"
@@ -174,6 +181,129 @@ test("tab switch and tab close land on the adjacent book's session view directly
   expect(phase2.filter((event) => event.slot === slotChatEmpty)).toHaveLength(0)
 })
 
+test("warm tab round-trip lands on remembered session directly and keeps sidebar viewport across late queries", async ({
+  page,
+}) => {
+  const longA = { ...bookA, chapterCount: 60 }
+  const longB = { ...bookB, chapterCount: 60 }
+  const soloLong = { ...soloBook, chapterCount: 60 }
+  await setup(page, [longA, longB, soloLong])
+  // 多书 mock 默认只回最后一本列表，这里合并返回三本书供书架内应用内跳转（不整页刷新）
+  await page.route(
+    (url) => url.pathname === "/api/novel",
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(
+          [longA, longB, soloLong].map((book) => ({
+            id: book.novelID,
+            title: book.title,
+            genre: "玄幻",
+            synopsis: "book-open-transition",
+            status: "draft",
+            createdAt: 1700000000000,
+            updatedAt: 1700000000000,
+            styleGuide: {
+              id: `sg-${book.novelID}`,
+              novelId: book.novelID,
+              rules: {},
+              tone: "neutral",
+              pov: "third",
+              tense: "past",
+            },
+            stats: { chapterCount: 60, volumeCount: 0, characterCount: 0, wordCount: 0 },
+          })),
+        ),
+      }),
+  )
+  // 给次要查询与会话绑定查询加延迟，撑开「首帧已呈现、次要查询未返回」的竞态窗口
+  await page.route(/\/api\/(novel\/(session-bindings|novel-[^/]+\/(upgrade\/(status|progress)|writing-batch))|session\?)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    await route.fallback()
+  })
+  await page.addInitScript(
+    ({ progress }) => {
+      localStorage.setItem("opennovel.global.dat:novel.reading-progress", JSON.stringify(progress))
+    },
+    {
+      progress: {
+        [longA.novelID]: "ch-e2e-055",
+        [longB.novelID]: "ch-e2e-040",
+        [soloLong.novelID]: "ch-e2e-050",
+      },
+    },
+  )
+  await observeSlots(page)
+
+  const openFromBookshelf = async (title: string, expectedChapter: string) => {
+    await page.getByRole("button", { name: "Bookshelf", exact: true }).click()
+    await page.getByRole("menuitem").first().click()
+    await page.locator('[data-component="home-book-card"]', { hasText: title }).click()
+    await expectAppVisible(page.locator(`[data-testid="chapter-row-${expectedChapter}"]`))
+    await expectSidebarSettledOn(page, expectedChapter)
+  }
+
+  // 阶段一：直接打开 A，再经书架在应用内打开 B（A/B 绑定会话缓存同时在内存中保持热态）
+  await page.goto(novelWorkspaceURL(directory, longA.novelID))
+  await expect(page).toHaveURL((url) => url.pathname === sessionPath(longA), { timeout: 15_000 })
+  await expectSidebarSettledOn(page, "ch-e2e-055")
+  await openFromBookshelf(longB.title, "ch-e2e-040")
+
+  const tabA = page.locator(`[data-titlebar-tab-slot][data-tab-key*="${longA.novelID}"] a[data-titlebar-tab-link]`)
+  const tabB = page.locator(`[data-titlebar-tab-slot][data-tab-key*="${longB.novelID}"] a[data-titlebar-tab-link]`)
+
+  // 阶段二：热缓存标签往返切换——直接定址记忆会话，不经无会话基础地址，侧栏稳定落在记忆章节
+  for (const [tab, book, chapter] of [
+    [tabA, longA, "ch-e2e-055"],
+    [tabB, longB, "ch-e2e-040"],
+    [tabA, longA, "ch-e2e-055"],
+  ] as const) {
+    const seenPaths: string[] = []
+    const onFrame = (frame: import("@playwright/test").Frame) => {
+      if (frame === page.mainFrame()) seenPaths.push(new URL(frame.url()).pathname)
+    }
+    page.on("framenavigated", onFrame)
+    await tab.click()
+    await expect(page).toHaveURL((url) => url.pathname === sessionPath(book), { timeout: 15_000 })
+    await expectSidebarSettledOn(page, chapter)
+    // 等过延迟次要查询返回窗口，确认视口不被迟到摘插清零
+    await page.waitForTimeout(500)
+    await expectSidebarSettledOn(page, chapter)
+    page.off("framenavigated", onFrame)
+    expect(seenPaths).not.toContain(bookPath(book.novelID))
+  }
+
+  // 阶段三：无绑定会话的书在次要查询迟到返回后同样不把视口重置到顶部
+  await openFromBookshelf(soloLong.title, "ch-e2e-050")
+  await page.waitForTimeout(500)
+  await expectSidebarSettledOn(page, "ch-e2e-050")
+
+  // 热切换后内容帧若被全局 Suspense 摘出再插回会记为 reattach；迟到次要查询不得引发任何摘插
+  const events = await readSlotEvents(page)
+  const lastSoloAppear = events.findLastIndex((event) => event.slot === slotContent && event.appear && !event.reattach)
+  const lateEvents = events.slice(lastSoloAppear + 1).filter((event) => event.slot === slotContent && !event.appear)
+  expect(lateEvents).toHaveLength(0)
+})
+
+async function expectSidebarSettledOn(page: Page, chapterID: string) {
+  const list = page.locator('[data-testid="chapter-list-scroll"]')
+  const row = page.locator(`[data-testid="chapter-row-${chapterID}"]`)
+  await expect(row).toHaveClass(/border-v2-background-bg-accent/)
+  await expect
+    .poll(async () => {
+      const listRect = await list.boundingBox()
+      const rowRect = await row.boundingBox()
+      return !!(
+        listRect &&
+        rowRect &&
+        rowRect.y + rowRect.height > listRect.y &&
+        rowRect.y < listRect.y + listRect.height
+      )
+    })
+    .toBe(true)
+}
+
 test("bindings failure keeps the lazy empty state away and recovers by retry", async ({ page }) => {
   await setup(page, [bookA])
   let failBindings = true
@@ -262,7 +392,7 @@ async function setup(page: Page, books: BookSpec[]) {
       novelID: book.novelID,
       novelTitle: book.title,
       boundSessionIDs: [book.boundID, ...(book.extraBoundIDs ?? [])].filter((id): id is string => !!id),
-      chapterCount: 2,
+      chapterCount: book.chapterCount ?? 2,
     })
   }
   if (books.length > 1) {
@@ -293,31 +423,45 @@ async function setup(page: Page, books: BookSpec[]) {
 async function observeSlots(page: Page) {
   await page.addInitScript((slots: string[]) => {
     const timeline: SlotEvent[] = []
-    const present: Record<string, boolean> = {}
+    const presentNode: Record<string, Element | null> = {}
     // DOM 身份追踪：同一节点消失后重现 = Suspense 边界的摘插回归（组件未卸载），
-    // 标记 reattach；只有全新节点才计为一次内容帧挂载
+    // 标记 reattach；只有全新节点才计为一次内容帧挂载。
+    // 必须按节点身份比对而非布尔存在性：同步任务内「旧节点移除 + 新节点插入」时，
+    // MutationObserver 微任务回调看到的存在性始终为 true，布尔比对会漏记新内容帧。
     const seen = new WeakSet<Element>()
     const scan = () => {
       for (const slot of slots) {
         const el = document.querySelector(`[data-slot="${slot}"]`)
-        const hit = !!el
-        if (hit === (present[slot] ?? false)) continue
-        present[slot] = hit
-        const reattach = hit && seen.has(el!)
-        if (hit) seen.add(el!)
-        timeline.push({
-          slot,
-          appear: hit,
-          reattach: reattach || undefined,
-          url: location.href,
-          snapshot:
-            hit && slot === "novel-workspace-content"
-              ? {
-                  settingsTree: !!document.querySelector('[data-slot="settings-tree"]'),
-                  structurePanel: !!document.querySelector('[data-slot="structure-panel"]'),
-                }
-              : undefined,
-        })
+        const prev = presentNode[slot] ?? null
+        if (el === prev) continue
+        if (prev) {
+          timeline.push({ slot, appear: false, url: location.href })
+        }
+        presentNode[slot] = el
+        if (el) {
+          const reattach = seen.has(el)
+          seen.add(el)
+          const event: SlotEvent = {
+            slot,
+            appear: true,
+            reattach: reattach || undefined,
+            url: location.href,
+            snapshot:
+              slot === "novel-workspace-content"
+                ? {
+                    settingsTree: !!document.querySelector('[data-slot="settings-tree"]'),
+                    structurePanel: !!document.querySelector('[data-slot="structure-panel"]'),
+                  }
+                : undefined,
+          }
+          timeline.push(event)
+          // 地址在绘制帧落戳：Solid Router 的 startTransition 在 .finally()（微任务）才提交
+          // history.pushState，缓存全热时目标 CONTENT 会在 transition 内同步渲染，MutationObserver
+          // 微任务读到的仍是旧地址；rAF 在 transition 提交后、浏览器绘制前执行，记录用户实际所见地址。
+          requestAnimationFrame(() => {
+            event.url = location.href
+          })
+        }
       }
     }
     ;(window as unknown as { __slotTimeline: SlotEvent[] }).__slotTimeline = timeline

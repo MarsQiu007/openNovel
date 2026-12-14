@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, mock, test } from "bun:test"
+import * as realSolidQuery from "@tanstack/solid-query"
 import { createRoot, getOwner, type Owner } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { NormalizedProviderListResponse } from "@opennovel-ai/session-ui/context"
@@ -52,6 +53,8 @@ function createOwner(callback: (owner: Owner) => void) {
 
 beforeAll(async () => {
   mock.module("@tanstack/solid-query", () => ({
+    // 保留真实导出，避免同进程后续加载的测试文件拿不到 QueryClient / queryOptions 等导出
+    ...realSolidQuery,
     useQuery: (options: () => { queryKey?: unknown[]; enabled?: boolean }) => {
       querySingles.push(options)
       return {

@@ -1,6 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import { createStore } from "solid-js/store"
-import { base64Encode } from "@opennovel-ai/core/util/encode"
 import type { Prompt, PromptStore } from "@/context/prompt"
 import type { ModelSelection } from "@/context/local"
 
@@ -117,10 +116,6 @@ beforeAll(async () => {
   mock.module("@opennovel-ai/ui/toast", () => ({
     Toast: { Region: () => null },
     showToast: () => 0,
-  }))
-
-  mock.module("@opennovel-ai/core/util/encode", () => ({
-    base64Encode: (value: string) => value,
   }))
 
   mock.module("@/context/local", () => ({

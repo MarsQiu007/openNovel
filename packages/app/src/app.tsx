@@ -19,6 +19,7 @@ import {
   useParams,
 } from "@solidjs/router"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
+import { registerWorkspaceQueryClient } from "@/pages/novel/book-session-memory"
 import { Effect } from "effect"
 import { base64Decode, base64Encode } from "@opennovel-ai/core/util/encode"
 import {
@@ -215,6 +216,8 @@ function QueryProvider(props: ParentProps) {
       },
     },
   })
+  // TabsProvider 位于 QueryClientProvider 外层：注册当前 QueryClient 供标签导航同步读取书籍会话缓存
+  onCleanup(registerWorkspaceQueryClient(client))
   return <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
 }
 

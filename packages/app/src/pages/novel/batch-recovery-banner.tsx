@@ -7,7 +7,7 @@
  * 放弃 = cancel 写面置 cancelled。interrupted 由服务端查询期派生，横幅轮询
  * 与会话活性对账，续跑后轮询到活跃即自动消失。
  */
-import { Show, createSignal } from "solid-js"
+import { Show, Suspense, createSignal } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import { useMutation, useQueryClient } from "@tanstack/solid-query"
 import { ButtonV2 } from "@opennovel-ai/ui/v2/button-v2"
@@ -59,35 +59,40 @@ export default function BatchRecoveryBanner(props: { dir: string; novelID: strin
     )
   }
 
+  // 冷查询不读 .data，避免冒泡全局 Suspense 摘插整棵工作台（与 UpgradeBanner 同纪律）
+  const batchData = () => (batch.isPending ? undefined : batch.data)
+
   return (
-    <Show when={resolveBatchBannerState(batch.data) === "interrupted" && batch.data}>
-      {(data) => (
-        <div class="px-5 pt-3" data-slot="batch-recovery-banner">
-          <div class="flex items-center justify-between gap-4 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01 px-4 py-3">
-            <span class="text-sm text-v2-text-text-base">
-              {language.t("novel.batchRecovery.title")}：
-              {language.t("novel.batchRecovery.progress", {
-                completed: data().completed,
-                total: data().total,
-                start: data().startChapter,
-              })}
-            </span>
-            <div class="flex items-center gap-2 shrink-0">
-              <ButtonV2
-                variant="contrast"
-                size="small"
-                disabled={resume.isPending}
-                onClick={() => resume.mutate({ sessionID: data().sessionId })}
-              >
-                {language.t("novel.batchRecovery.resume")}
-              </ButtonV2>
-              <ButtonV2 variant="ghost-muted" size="small" disabled={abandoning()} onClick={abandon}>
-                {language.t("novel.batchRecovery.abandon")}
-              </ButtonV2>
+    <Suspense fallback={null}>
+      <Show when={resolveBatchBannerState(batchData()) === "interrupted" && batchData()}>
+        {(data) => (
+          <div class="px-5 pt-3" data-slot="batch-recovery-banner">
+            <div class="flex items-center justify-between gap-4 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01 px-4 py-3">
+              <span class="text-sm text-v2-text-text-base">
+                {language.t("novel.batchRecovery.title")}：
+                {language.t("novel.batchRecovery.progress", {
+                  completed: data().completed,
+                  total: data().total,
+                  start: data().startChapter,
+                })}
+              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <ButtonV2
+                  variant="contrast"
+                  size="small"
+                  disabled={resume.isPending}
+                  onClick={() => resume.mutate({ sessionID: data().sessionId })}
+                >
+                  {language.t("novel.batchRecovery.resume")}
+                </ButtonV2>
+                <ButtonV2 variant="ghost-muted" size="small" disabled={abandoning()} onClick={abandon}>
+                  {language.t("novel.batchRecovery.abandon")}
+                </ButtonV2>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </Show>
+        )}
+      </Show>
+    </Suspense>
   )
 }
