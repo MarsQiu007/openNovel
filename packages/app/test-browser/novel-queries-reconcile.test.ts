@@ -2,17 +2,24 @@ import { describe, expect, mock, test } from "bun:test"
 import { createComponent, createRoot } from "solid-js"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { ServerNovelChaptersOutput, ServerNovelVolumesOutput } from "@opennovel-ai/client"
+import * as realSdkContext from "@/context/sdk"
+import * as realServerSdkContext from "@/context/server-sdk"
+import * as realNovelClient from "@opennovel-ai/client"
 
 let chaptersPayload: ServerNovelChaptersOutput = []
 let volumesPayload: ServerNovelVolumesOutput = []
 
+// 展开原始模块导出，仅覆盖测试所需字段，避免同进程后续加载的测试文件链接缺失导出
 mock.module("@/context/sdk", () => ({
+  ...realSdkContext,
   useSDK: () => () => ({ directory: "/test/dir" }),
 }))
 mock.module("@/context/server-sdk", () => ({
+  ...realServerSdkContext,
   useServerSDK: () => () => ({ url: "http://127.0.0.1:4096", server: { http: {} } }),
 }))
 mock.module("@opennovel-ai/client", () => ({
+  ...realNovelClient,
   OpenNovel: {
     make: () => ({
       "server.novel": {
