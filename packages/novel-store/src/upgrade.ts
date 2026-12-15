@@ -9,7 +9,7 @@
  * 本模块不得把未重建的旧数据直接标记为最新。
  */
 
-import { and, eq, isNull, sql } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm"
 import {
   getDb,
   ChapterTable,
@@ -18,6 +18,7 @@ import {
   NovelTable,
   SegmentSummaryTable,
   StorySpineEntryTable,
+  TechniqueTable,
   UpgradeStateTable,
   UpgradeRunTable,
   UpgradeRunChapterTable,
@@ -38,6 +39,8 @@ export type UpgradeTaskTarget =
   | "entity_refs"
   | "spine_entries"
   | "chapter_summaries"
+  | "continuation_baseline"
+  | "technique_scope"
 
 /** 注册表任务定义：appliesTo 返回 true 表示该小说需要执行（幂等判定）。 */
 export interface UpgradeTaskDef {
@@ -62,7 +65,16 @@ export interface UpgradeCostEstimate {
   deterministicTasks: number
   /** AI 重建覆盖的章节数（每次调用重建一章的摘要/引用/段摘要/主轴条目）。 */
   aiChapters: number
+  /** 全书续写基线蒸馏调用次数（0 或 1）。 */
+  aiBaselineCalls: number
+  /** 存量技法内容性质重判批次数（每批 10 条）。 */
+  aiTechniqueBatches: number
 }
+
+/** 续写基线蒸馏版本标识。 */
+export const CONTINUATION_BASELINE_VERSION = "import-continuation-consistency"
+/** 技法性质重判单批条数。 */
+export const TECHNIQUE_RESCORE_BATCH_SIZE = 10
 
 /** 当前回填需求全部由 derived-data-upgrade 能力引入。 */
 const TASK_VERSION = "derived-data-upgrade"
@@ -151,10 +163,16 @@ export const UPGRADE_TASKS: UpgradeTaskDef[] = [
     target: "chapter_summaries",
     appliesTo: async (db, novelId) =>
       db
-        .select({ id: ChapterSummaryTable.id })
-        .from(ChapterSummaryTable)
-        .innerJoin(ChapterTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
-        .where(and(eq(ChapterTable.novel_id, novelId), isNull(ChapterSummaryTable.source_fingerprint)))
+        .select({ id: ChapterTable.id })
+        .from(ChapterTable)
+        .leftJoin(ChapterSummaryTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
+        .where(
+          and(
+            eq(ChapterTable.novel_id, novelId),
+            or(ne(ChapterTable.content, ""), isNotNull(ChapterSummaryTable.id)),
+            or(isNull(ChapterSummaryTable.id), isNull(ChapterSummaryTable.source_fingerprint)),
+          ),
+        )
         .all().length > 0,
   },
   {
@@ -169,7 +187,49 @@ export const UPGRADE_TASKS: UpgradeTaskDef[] = [
         .where(and(eq(StorySpineEntryTable.novel_id, novelId), eq(StorySpineEntryTable.status, "legacy")))
         .all().length > 0,
   },
+  {
+    id: "continuation-baseline",
+    version: CONTINUATION_BASELINE_VERSION,
+    kind: "ai",
+    target: "continuation_baseline",
+    appliesTo: async (db, novelId) => {
+      const novel = db.select().from(NovelTable).where(eq(NovelTable.id, novelId)).get()
+      if (!novel || novel.continuation_baseline_at !== null) return false
+      return chapterCountWithContent(db, novelId) > 0
+    },
+  },
+  {
+    id: "technique-scope-rescue",
+    version: CONTINUATION_BASELINE_VERSION,
+    kind: "ai",
+    target: "technique_scope",
+    appliesTo: async (db, novelId) => countUnreviewedAdultTechniques(db, novelId) > 0,
+  },
 ]
+
+/** 统计有非空正文的章节数（空 outline 占位章不参与 AI 重建）。 */
+function chapterCountWithContent(db: Db, novelId: string): number {
+  return db
+    .select({ id: ChapterTable.id })
+    .from(ChapterTable)
+    .where(and(eq(ChapterTable.novel_id, novelId), ne(ChapterTable.content, "")))
+    .all().length
+}
+
+/** 统计待重判内容性质的 adult 技法数（已重判确认的 adult 专用技法不重复触发）。 */
+function countUnreviewedAdultTechniques(db: Db, novelId: string): number {
+  return db
+    .select({ id: TechniqueTable.id })
+    .from(TechniqueTable)
+    .where(
+      and(
+        eq(TechniqueTable.novel_id, novelId),
+        eq(TechniqueTable.scope, "adult"),
+        isNull(TechniqueTable.scope_reviewed_at),
+      ),
+    )
+    .all().length
+}
 
 /** 查询某本小说未执行的升级任务（按注册表顺序）。 */
 export async function listPendingUpgradeTasks(db: Db, novelId: string): Promise<PendingUpgradeTask[]> {
@@ -187,12 +247,21 @@ export async function estimateUpgradeCost(db: Db, novelId: string): Promise<Upgr
   const pending = await listPendingUpgradeTasks(db, novelId)
   const deterministicTasks = pending.filter((t) => t.kind === "deterministic").length
   const staleSummaryCount = db
-    .select({ id: ChapterSummaryTable.id })
-    .from(ChapterSummaryTable)
-    .innerJoin(ChapterTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
-    .where(and(eq(ChapterTable.novel_id, novelId), isNull(ChapterSummaryTable.source_fingerprint)))
+    .select({ id: ChapterTable.id })
+    .from(ChapterTable)
+    .leftJoin(ChapterSummaryTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
+    .where(
+      and(
+        eq(ChapterTable.novel_id, novelId),
+        or(ne(ChapterTable.content, ""), isNotNull(ChapterSummaryTable.id)),
+        or(isNull(ChapterSummaryTable.id), isNull(ChapterSummaryTable.source_fingerprint)),
+      ),
+    )
     .all().length
-  return { deterministicTasks, aiChapters: staleSummaryCount }
+  const aiBaselineCalls = pending.some((t) => t.target === "continuation_baseline") ? 1 : 0
+  const unreviewedAdult = countUnreviewedAdultTechniques(db, novelId)
+  const aiTechniqueBatches = Math.ceil(unreviewedAdult / TECHNIQUE_RESCORE_BATCH_SIZE)
+  return { deterministicTasks, aiChapters: staleSummaryCount, aiBaselineCalls, aiTechniqueBatches }
 }
 
 /**

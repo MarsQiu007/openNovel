@@ -132,6 +132,7 @@ describe("全局库 novels 表结构一致性", () => {
     const added = [
       ...parseAddColumns(readCore("database/migration/20261010032350_global_novels_columns.ts")),
       ...parseAddColumns(readCore("database/migration/20261126103321_global_novels_split_mode.ts")),
+      ...parseAddColumns(readCore("database/migration/20261215060041_global_novels_continuation_baseline.ts")),
     ]
     const oldNames = new Set(
       parseCreateTable(readCore("database/migration/20260721152252_novel_writing_tables.ts"), "novels").map(
@@ -141,7 +142,7 @@ describe("全局库 novels 表结构一致性", () => {
     const expectedNames = new Set(baseline.map((column) => column.name).filter((name) => !oldNames.has(name)))
     const addedNames = new Set(added.map((column) => column.name))
     expect(addedNames).toEqual(expectedNames)
-    expect(addedNames).toEqual(new Set(["master_outline", "story_spine", "content_nature", "split_mode"]))
+    expect(addedNames).toEqual(new Set(["master_outline", "story_spine", "content_nature", "split_mode", "continuation_baseline_at"]))
     expect(describeMismatch("补列迁移", baseline.filter((column) => addedNames.has(column.name)), added)).toBeNull()
   })
 

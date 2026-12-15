@@ -15,6 +15,8 @@ import {
   ManualEditSyncQueueTable,
   SegmentSummaryTable,
   StorySpineEntryTable,
+  StyleGuideTable,
+  TechniqueTable,
   computeFingerprint,
 } from "../src/index.js"
 import {
@@ -341,5 +343,79 @@ describe("诚实性约束", () => {
       .where(isNull(ChapterSummaryTable.source_fingerprint))
       .all()
     expect(stale).toHaveLength(1)
+  })
+})
+
+describe("续写基线升级检出与迁移（import-continuation-consistency）", () => {
+  test("旧库缺列经迁移自动补齐且保留既有数据", async () => {
+    const novelId = await seedNovel()
+    const db = getDb(projectDir)
+    db.insert(StyleGuideTable).values({ id: crypto.randomUUID(), novel_id: novelId, tone: "冷峻" }).run()
+    // 模拟旧库缺列后重开连接执行迁移
+    const { closeDb: close, getDb: open } = await import("../src/index.js")
+    const sqlite = db.$client
+    sqlite.exec("ALTER TABLE style_guide DROP COLUMN anchors")
+    sqlite.exec("ALTER TABLE novels DROP COLUMN continuation_baseline_at")
+    close(projectDir)
+    const reopened = open(projectDir)
+    const style = reopened.select().from(StyleGuideTable).where(eq(StyleGuideTable.novel_id, novelId)).get()
+    expect(style?.tone).toBe("冷峻")
+    expect(style?.anchors).toBeNull()
+    const novel = reopened.select().from(NovelTable).where(eq(NovelTable.id, novelId)).get()
+    expect(novel?.continuation_baseline_at).toBeNull()
+  })
+
+  test("零摘要非空正文章节检出摘要重建与续写基线，空占位章不检出", async () => {
+    const novelId = await seedNovel()
+    await createChapter(novelId, "空占位章", 1, null, projectDir)
+    const ch2 = await createChapter(novelId, "正文第二章", 2, null, projectDir)
+    const db = getDb(projectDir)
+    db.update(ChapterTable).set({ content: "主角推门而入，屋内灯火已熄。" }).where(eq(ChapterTable.id, ch2.id)).run()
+
+    const pending = await listPendingUpgradeTasks(db, novelId)
+    const ids = pending.map((task) => task.id)
+    expect(ids).toContain("chapter-summaries")
+    expect(ids).toContain("continuation-baseline")
+    expect(ids).not.toContain("technique-scope-rescue")
+
+    const cost = await estimateUpgradeCost(db, novelId)
+    expect(cost.aiChapters).toBe(1)
+    expect(cost.aiBaselineCalls).toBe(1)
+    expect(cost.aiTechniqueBatches).toBe(0)
+
+    // 基线完成后不再触发
+    db.update(NovelTable).set({ continuation_baseline_at: Date.now() }).where(eq(NovelTable.id, novelId)).run()
+    const after = await listPendingUpgradeTasks(db, novelId)
+    expect(after.map((task) => task.id)).not.toContain("continuation-baseline")
+  })
+
+  test("未重判 adult 技法按批计入成本，重判后不重复触发", async () => {
+    const novelId = await seedNovel()
+    const db = getDb(projectDir)
+    const now = Date.now()
+    for (let i = 0; i < 11; i++) {
+      db.insert(TechniqueTable)
+        .values({
+          id: crypto.randomUUID(),
+          novel_id: novelId,
+          name: `技法${i}`,
+          principle: "原理",
+          instruction: "指令",
+          level: "paragraph",
+          scope: i < 10 ? "adult" : "general",
+          created_at: now,
+          updated_at: now,
+        })
+        .run()
+    }
+    const cost = await estimateUpgradeCost(db, novelId)
+    expect(cost.aiTechniqueBatches).toBe(1)
+    expect((await listPendingUpgradeTasks(db, novelId)).map((task) => task.id)).toContain("technique-scope-rescue")
+
+    db.update(TechniqueTable)
+      .set({ scope_reviewed_at: now })
+      .where(eq(TechniqueTable.novel_id, novelId))
+      .run()
+    expect((await listPendingUpgradeTasks(db, novelId)).map((task) => task.id)).not.toContain("technique-scope-rescue")
   })
 })

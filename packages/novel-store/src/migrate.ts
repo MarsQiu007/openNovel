@@ -98,6 +98,34 @@ export function runMigrations(exec: ExecFn, query: QueryFn): void {
   migrateCharacterProfile(exec, query)
   migrateArchiveTextHash(exec, query)
   migrateChapterSplitCleaningPending(exec, query)
+  migrateContinuationBaselineColumns(exec, query)
+}
+
+/**
+ * 续写基线列（import-continuation-consistency，幂等）。
+ *
+ * 全部为可空列，存量行保持 NULL（待蒸馏/无锚点），不影响既有读取；
+ * 纯加列不注册 derived-data-upgrade 任务，需要回填的派生语义由升级注册表单独声明。
+ */
+export function migrateContinuationBaselineColumns(exec: ExecFn, query: QueryFn): void {
+  const targets: Array<{ table: string; column: string; ddl: string }> = [
+    { table: "novels", column: "continuation_baseline_at", ddl: "ALTER TABLE novels ADD COLUMN continuation_baseline_at integer" },
+    { table: "style_guide", column: "anchors", ddl: "ALTER TABLE style_guide ADD COLUMN anchors text" },
+    { table: "style_guide", column: "baseline_meta", ddl: "ALTER TABLE style_guide ADD COLUMN baseline_meta text" },
+    { table: "chapter_summaries", column: "baseline_clues", ddl: "ALTER TABLE chapter_summaries ADD COLUMN baseline_clues text" },
+    { table: "techniques", column: "scope_reviewed_at", ddl: "ALTER TABLE techniques ADD COLUMN scope_reviewed_at integer" },
+  ]
+  for (const { table, column, ddl } of targets) {
+    try {
+      const result = query(`PRAGMA table_info(${table})`)
+      const cols = Array.isArray(result) ? (result as Array<Record<string, unknown>>) : []
+      if (cols.length > 0 && !cols.some((c) => c.name === column)) {
+        exec(ddl)
+      }
+    } catch {
+      // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带该列创建
+    }
+  }
 }
 
 /**
