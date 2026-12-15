@@ -424,6 +424,8 @@ import type {
   ServerTechniqueConfigOutput,
   ServerTechniqueSetConfigInput,
   ServerTechniqueSetConfigOutput,
+  ServerTechniqueRescopeInput,
+  ServerTechniqueRescopeOutput,
   ServerTechniqueDetailInput,
   ServerTechniqueDetailOutput,
   ServerTechniqueUpdateInput,
@@ -3452,6 +3454,18 @@ export function make(options: ClientOptions) {
             path: `/api/techniques/config`,
             query: { location: input["location"] },
             body: { enabled: input["enabled"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      rescope: (input?: ServerTechniqueRescopeInput, requestOptions?: RequestOptions) =>
+        request<ServerTechniqueRescopeOutput>(
+          {
+            method: "POST",
+            path: `/api/techniques/rescope`,
+            query: { location: input?.["location"] },
             successStatus: 200,
             declaredStatuses: [400, 401],
             empty: false,

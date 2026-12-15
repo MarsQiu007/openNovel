@@ -3045,32 +3045,37 @@ const Endpoint20_3 = (raw: RawClient["server.technique"]) => (input: Endpoint20_
     Effect.mapError(mapClientError),
   )
 
-type Endpoint20_4Request = Parameters<RawClient["server.technique"]["technique.detail"]>[0]
-type Endpoint20_4Input = {
-  readonly techniqueID: Endpoint20_4Request["params"]["techniqueID"]
-  readonly location?: Endpoint20_4Request["query"]["location"]
+type Endpoint20_4Request = Parameters<RawClient["server.technique"]["technique.rescope"]>[0]
+type Endpoint20_4Input = { readonly location?: Endpoint20_4Request["query"]["location"] }
+const Endpoint20_4 = (raw: RawClient["server.technique"]) => (input?: Endpoint20_4Input) =>
+  raw["technique.rescope"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError))
+
+type Endpoint20_5Request = Parameters<RawClient["server.technique"]["technique.detail"]>[0]
+type Endpoint20_5Input = {
+  readonly techniqueID: Endpoint20_5Request["params"]["techniqueID"]
+  readonly location?: Endpoint20_5Request["query"]["location"]
 }
-const Endpoint20_4 = (raw: RawClient["server.technique"]) => (input: Endpoint20_4Input) =>
+const Endpoint20_5 = (raw: RawClient["server.technique"]) => (input: Endpoint20_5Input) =>
   raw["technique.detail"]({
     params: { techniqueID: input["techniqueID"] },
     query: { location: input["location"] },
   }).pipe(Effect.mapError(mapClientError))
 
-type Endpoint20_5Request = Parameters<RawClient["server.technique"]["technique.update"]>[0]
-type Endpoint20_5Input = {
-  readonly techniqueID: Endpoint20_5Request["params"]["techniqueID"]
-  readonly location?: Endpoint20_5Request["query"]["location"]
-  readonly name?: Endpoint20_5Request["payload"]["name"]
-  readonly principle?: Endpoint20_5Request["payload"]["principle"]
-  readonly instruction?: Endpoint20_5Request["payload"]["instruction"]
-  readonly sceneTypes?: Endpoint20_5Request["payload"]["sceneTypes"]
-  readonly level?: Endpoint20_5Request["payload"]["level"]
-  readonly evidence?: Endpoint20_5Request["payload"]["evidence"]
-  readonly commonMisuse?: Endpoint20_5Request["payload"]["commonMisuse"]
-  readonly status?: Endpoint20_5Request["payload"]["status"]
-  readonly scope?: Endpoint20_5Request["payload"]["scope"]
+type Endpoint20_6Request = Parameters<RawClient["server.technique"]["technique.update"]>[0]
+type Endpoint20_6Input = {
+  readonly techniqueID: Endpoint20_6Request["params"]["techniqueID"]
+  readonly location?: Endpoint20_6Request["query"]["location"]
+  readonly name?: Endpoint20_6Request["payload"]["name"]
+  readonly principle?: Endpoint20_6Request["payload"]["principle"]
+  readonly instruction?: Endpoint20_6Request["payload"]["instruction"]
+  readonly sceneTypes?: Endpoint20_6Request["payload"]["sceneTypes"]
+  readonly level?: Endpoint20_6Request["payload"]["level"]
+  readonly evidence?: Endpoint20_6Request["payload"]["evidence"]
+  readonly commonMisuse?: Endpoint20_6Request["payload"]["commonMisuse"]
+  readonly status?: Endpoint20_6Request["payload"]["status"]
+  readonly scope?: Endpoint20_6Request["payload"]["scope"]
 }
-const Endpoint20_5 = (raw: RawClient["server.technique"]) => (input: Endpoint20_5Input) =>
+const Endpoint20_6 = (raw: RawClient["server.technique"]) => (input: Endpoint20_6Input) =>
   raw["technique.update"]({
     params: { techniqueID: input["techniqueID"] },
     query: { location: input["location"] },
@@ -3087,12 +3092,12 @@ const Endpoint20_5 = (raw: RawClient["server.technique"]) => (input: Endpoint20_
     },
   }).pipe(Effect.mapError(mapClientError))
 
-type Endpoint20_6Request = Parameters<RawClient["server.technique"]["technique.delete"]>[0]
-type Endpoint20_6Input = {
-  readonly techniqueID: Endpoint20_6Request["params"]["techniqueID"]
-  readonly location?: Endpoint20_6Request["query"]["location"]
+type Endpoint20_7Request = Parameters<RawClient["server.technique"]["technique.delete"]>[0]
+type Endpoint20_7Input = {
+  readonly techniqueID: Endpoint20_7Request["params"]["techniqueID"]
+  readonly location?: Endpoint20_7Request["query"]["location"]
 }
-const Endpoint20_6 = (raw: RawClient["server.technique"]) => (input: Endpoint20_6Input) =>
+const Endpoint20_7 = (raw: RawClient["server.technique"]) => (input: Endpoint20_7Input) =>
   raw["technique.delete"]({
     params: { techniqueID: input["techniqueID"] },
     query: { location: input["location"] },
@@ -3103,9 +3108,10 @@ const adaptGroup20 = (raw: RawClient["server.technique"]) => ({
   create: Endpoint20_1(raw),
   config: Endpoint20_2(raw),
   "set-config": Endpoint20_3(raw),
-  detail: Endpoint20_4(raw),
-  update: Endpoint20_5(raw),
-  delete: Endpoint20_6(raw),
+  rescope: Endpoint20_4(raw),
+  detail: Endpoint20_5(raw),
+  update: Endpoint20_6(raw),
+  delete: Endpoint20_7(raw),
 })
 
 const Endpoint21_0 = (raw: RawClient["server.sync"]) => () =>

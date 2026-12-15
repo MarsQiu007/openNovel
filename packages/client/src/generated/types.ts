@@ -7981,9 +7981,21 @@ export type ServerNovelUpgradeStatusOutput = {
     readonly id: string
     readonly version: string
     readonly kind: "deterministic" | "ai"
-    readonly target: "fingerprints" | "segment_summaries" | "entity_refs" | "spine_entries" | "chapter_summaries"
+    readonly target:
+      | "fingerprints"
+      | "segment_summaries"
+      | "entity_refs"
+      | "spine_entries"
+      | "chapter_summaries"
+      | "continuation_baseline"
+      | "technique_scope"
   }>
-  readonly estimate: { readonly deterministicTasks: number; readonly aiChapters: number }
+  readonly estimate: {
+    readonly deterministicTasks: number
+    readonly aiChapters: number
+    readonly aiBaselineCalls: number
+    readonly aiTechniqueBatches: number
+  }
   readonly gate: "open" | "paused"
 }
 
@@ -8002,6 +8014,7 @@ export type ServerNovelUpgradeStartOutput = {
     readonly spineEntries: number
   }
   readonly queuedChapters: number
+  readonly queuedBaseline: boolean
 }
 
 export type ServerNovelUpgradeProgressInput = {
@@ -8032,6 +8045,7 @@ export type ServerNovelUpgradeProgressOutput = {
   readonly waitingRetryList?: ReadonlyArray<{ readonly chapterId: string; readonly resumeAt: number }>
   readonly running?: number
   readonly waitingRetry?: number
+  readonly baselinePending?: boolean
 }
 
 export type ServerNovelUpgradePauseInput = {
@@ -8479,6 +8493,14 @@ export type ServerTechniqueSetConfigInput = {
 }
 
 export type ServerTechniqueSetConfigOutput = { readonly enabled: boolean }
+
+export type ServerTechniqueRescopeInput = {
+  readonly location?: {
+    readonly location?: { readonly directory?: string | undefined; readonly workspace?: string | undefined } | undefined
+  }["location"]
+}
+
+export type ServerTechniqueRescopeOutput = { readonly queued: boolean; readonly pendingCount: number }
 
 export type ServerTechniqueDetailInput = {
   readonly techniqueID: { readonly techniqueID: string }["techniqueID"]
