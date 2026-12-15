@@ -1,22 +1,18 @@
 /**
  * 章节派生数据重建 — 手动编辑同步 worker 的 observer 消费实现。
  *
- * 一次调用完成章节摘要、结构化主轴、实体引用、段摘要与 FTS 的整体刷新；
+ * 一次调用完成章节摘要、结构化主轴、角色状态、档案/文风线索、实体引用、段摘要与 FTS 的整体刷新；
  * LLM 输出先解析校验，数据库写入使用统一事务入口 withTransaction，失败不留下半更新状态。
  */
-import { and, eq } from "drizzle-orm"
+import { eq } from "drizzle-orm"
 import {
-  ChapterSummaryTable,
   ChapterTable,
   NovelTable,
-  StorySpineEntryTable,
   StyleGuideTable,
-  ensureSegmentSummaries,
-  scanEntityReferencesTx,
   withTransaction,
   type Db,
 } from "@opennovel-ai/novel-store"
-import { syncChapterSummaryFts } from "./state-commit.js"
+import { normalizeChapterMemory, persistChapterMemoryTx } from "./chapter-memory.js"
 
 export type ChapterRebuildLlm = (prompt: string) => Promise<string>
 
@@ -25,6 +21,9 @@ export interface RebuiltChapterDerivedData {
   key_events: string[]
   char_changes: string[]
   spine: Array<{ content: string; kind: string }>
+  character_states?: unknown
+  profile_clues?: unknown
+  style_clues?: unknown
 }
 
 export function parseRebuiltChapterDerivedData(output: string): RebuiltChapterDerivedData {
@@ -44,6 +43,9 @@ export function parseRebuiltChapterDerivedData(output: string): RebuiltChapterDe
     key_events: requireStringArray(record.key_events, "key_events"),
     char_changes: requireStringArray(record.char_changes, "char_changes"),
     spine: requireSpine(record.spine),
+    ...(record.character_states !== undefined ? { character_states: record.character_states } : {}),
+    ...(record.profile_clues !== undefined ? { profile_clues: record.profile_clues } : {}),
+    ...(record.style_clues !== undefined ? { style_clues: record.style_clues } : {}),
   }
 }
 
@@ -61,52 +63,18 @@ export async function rebuildChapterDerivedData(
   const styleGuide = db.select().from(StyleGuideTable).where(eq(StyleGuideTable.novel_id, novelId)).get() ?? null
 
   const rebuilt = parseRebuiltChapterDerivedData(await llm(buildObserverPrompt(novel.genre, styleGuide, chapter)))
+  const memory = normalizeChapterMemory(rebuilt, chapter.content)
+  if (memory === null) throw new Error("章节重建输出缺少或形状不符：summary")
 
   withTransaction(db, (tx) => {
-    const summaries = tx
-      .select({ id: ChapterSummaryTable.id })
-      .from(ChapterSummaryTable)
-      .where(eq(ChapterSummaryTable.chapter_id, chapterId))
-      .all()
-    const summary = {
-      summary: rebuilt.summary,
-      key_events: rebuilt.key_events,
-      char_changes: rebuilt.char_changes,
-      source_fingerprint: fingerprint,
-    }
-    if (summaries.length === 1) {
-      tx.update(ChapterSummaryTable).set(summary).where(eq(ChapterSummaryTable.id, summaries[0].id)).run()
-    } else {
-      tx.delete(ChapterSummaryTable).where(eq(ChapterSummaryTable.chapter_id, chapterId)).run()
-      tx.insert(ChapterSummaryTable)
-        .values({ id: crypto.randomUUID(), chapter_id: chapterId, ...summary })
-        .run()
-    }
-
-    tx.delete(StorySpineEntryTable)
-      .where(and(eq(StorySpineEntryTable.novel_id, novelId), eq(StorySpineEntryTable.chapter_id, chapterId)))
-      .run()
-    const now = Date.now()
-    for (const entry of rebuilt.spine) {
-      tx.insert(StorySpineEntryTable)
-        .values({
-          id: crypto.randomUUID(),
-          novel_id: novelId,
-          chapter_id: chapterId,
-          chapter_order: chapter.order,
-          content: entry.content,
-          kind: entry.kind,
-          source_fingerprint: fingerprint,
-          status: "synced",
-          created_at: now,
-          updated_at: now,
-        })
-        .run()
-    }
-
-    scanEntityReferencesTx(tx, novelId, "chapter", chapterId, "content", chapter.content)
-    ensureSegmentSummaries(tx, novelId, chapter.order)
-    syncChapterSummaryFts(tx, novelId, chapterId)
+    persistChapterMemoryTx(tx, {
+      novelId,
+      chapterId,
+      chapterOrder: chapter.order,
+      chapterContent: chapter.content,
+      memory,
+      fingerprint,
+    })
   })
 }
 
@@ -132,6 +100,7 @@ function buildObserverPrompt(
     chapter.content,
     "",
     "请只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。",
+    "要求：summary 不超过 300 字；key_events 最多 6 条；char_changes 最多 8 条；spine 最多 4 条（kind 取 chapter/main/subplot/character/foreshadow，不含「第N章」控制层坐标）；character_states 记录本章末主要角色位置、情绪与状态（最多 8 人）；profile_clues 记录本章有文本依据的角色五维线索，quote 必须逐字摘自本章正文（最多 8 人）；style_clues 记录本章句式、节奏、视角、对话密度与收尾习惯（最多 6 条）。",
     "JSON 形状：",
     JSON.stringify(
       {
@@ -139,6 +108,9 @@ function buildObserverPrompt(
         key_events: ["关键事件 1", "关键事件 2"],
         char_changes: ["角色变化 1"],
         spine: [{ content: "本章主轴条目", kind: "chapter" }],
+        character_states: [{ name: "角色名", location: "当前位置", mood: "当前情绪", summary: "章末处境与目标", active: true }],
+        profile_clues: [{ name: "角色名", speech: "说话习惯", tone: "语气", personality: "个性", mannerism: "习惯动作", quote: "本章原文台词" }],
+        style_clues: ["第三人称限知，短句为主"],
       },
       null,
       2,
@@ -175,6 +147,8 @@ function requireSpine(value: unknown): Array<{ content: string; kind: string }> 
 
 function toRecord(value: object): Record<string, unknown> {
   const record: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) record[key] = item
+  for (const [key, entry] of Object.entries(value)) {
+    record[key] = entry
+  }
   return record
 }

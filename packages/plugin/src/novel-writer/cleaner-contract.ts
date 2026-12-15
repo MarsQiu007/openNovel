@@ -7,6 +7,7 @@
  * 设定产出口径对齐 save_novel_settings（type/data），技法产出口径对齐 save_chapter_techniques（来源由系统按章节补齐）。
  */
 import { countWords } from "@opennovel-ai/schema/schema"
+import { normalizeChapterMemory, type ChapterMemory } from "./chapter-memory.js"
 
 /** 修复后章字数与原章偏差硬上限（design D4）：超限拒绝本次修复，降级结构清洗。 */
 export const CLEAN_WORD_DEVIATION = 0.1
@@ -53,6 +54,8 @@ export interface CleanerOutput {
   readonly structureOnly: boolean
   readonly settings: readonly CleanerSetting[]
   readonly techniques: readonly CleanerTechnique[]
+  /** 单章派生记忆：缺失或非法时为 null（不阻塞清洗落章，留待升级补建） */
+  readonly chapterMemory: ChapterMemory | null
   readonly reason: string
 }
 
@@ -158,5 +161,6 @@ export function parseCleanerOutput(raw: string, input: CleanerParseInput): Clean
     return { name, principle, instruction, sceneTypes, level, evidence, commonMisuse, scope }
   })
   const reason = parsed.reason === undefined ? "" : requireString(parsed.reason, "reason", true)
-  return { fixedText, fixes, structureOnly, settings, techniques, reason }
+  const chapterMemory = normalizeChapterMemory(parsed.chapter_memory, fixedText)
+  return { fixedText, fixes, structureOnly, settings, techniques, chapterMemory, reason }
 }

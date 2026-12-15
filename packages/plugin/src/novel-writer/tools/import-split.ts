@@ -18,6 +18,7 @@ import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
 import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
+import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } from "../chapter-memory.js"
 import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
@@ -837,6 +838,9 @@ export const importSplitTools = {
       draft_id: Schema.String.annotate({ description: "import_split_extract 返回的草稿句柄" }),
       title: Schema.String.annotate({ description: "章题：存档章题书以存档章题为准；拟题书或超长章延续段只传 4-12 字名字部分，序号与同名（k）编号由执行器统一编排" }),
       content: Schema.String.annotate({ description: "cleaner 修复后的章正文（保留 extract 返回的段落结构）" }),
+      chapter_memory: Schema.optional(chapterMemorySchema).annotate({
+        description: "cleaner 同次阅读产出的本章派生记忆（摘要/关键事件/主轴/章末角色状态/档案与文风线索），随落章同事务写入",
+      }),
     }),
     execute: async (args, ctx) => {
       if (
@@ -880,6 +884,18 @@ export const importSplitTools = {
         const saved = db.select().from(ChapterTable).where(eq(ChapterTable.id, draft.chapter_id)).get()
         if (saved === undefined)
           throw toolFailure("state_conflict", "草稿已消费但对应章节不存在（可能已被删除），请从当前游标重新取窗。", { code: "draft_chapter_missing" })
+        const retryMemory = args.chapter_memory === undefined ? null : normalizeChapterMemory(args.chapter_memory, saved.content)
+        if (retryMemory !== null) {
+          withTransaction(db, (tx) => {
+            persistChapterMemoryTx(tx, {
+              novelId: context.novelId,
+              chapterId: saved.id,
+              chapterOrder: saved.order,
+              chapterContent: saved.content,
+              memory: retryMemory,
+            })
+          })
+        }
         const remaining = context.prefix[context.text.length] - context.prefix[draft.end_offset]
         return {
           title: "import_split_commit",
@@ -893,6 +909,7 @@ export const importSplitTools = {
             split_cursor: context.cursor,
             remaining_word_count: remaining,
             clean_fallback: saved.split_cleaning_pending !== null,
+            memory_saved: retryMemory !== null,
             retried: true,
           },
         }
@@ -937,6 +954,7 @@ export const importSplitTools = {
       const chapterHeadingUnit = decisionStartsAtHeading(context, startIdx) ? titleBlock.chapterHeadingUnit : undefined
       const governingVolumeTitle = findGoverningVolumeTitle(context, draft.window_cursor)
 
+      let memorySaved = false
       const chapter = withTransaction(db, (tx) => {
         const lockedDraft = tx.select().from(NovelSplitDraftTable).where(eq(NovelSplitDraftTable.id, draft.id)).get()
         const lockedArchive = tx.select().from(NovelArchiveTable).where(eq(NovelArchiveTable.novel_id, context.novelId)).get()
@@ -982,6 +1000,17 @@ export const importSplitTools = {
             .where(eq(ChapterTable.id, previous.id))
             .run()
         const id = createChapterTx(tx, context.novelId, composed.title, nextOrder, volumeId, content, splitCleaningPending)
+        const memory = args.chapter_memory === undefined ? null : normalizeChapterMemory(args.chapter_memory, content)
+        if (memory !== null) {
+          persistChapterMemoryTx(tx, {
+            novelId: context.novelId,
+            chapterId: id,
+            chapterOrder: nextOrder,
+            chapterContent: content,
+            memory,
+          })
+          memorySaved = true
+        }
         importSplitCommitFault.current?.("after_chapter")
         importSplitCommitFault.current?.("before_draft_settle")
         tx.update(NovelSplitDraftTable)
@@ -1032,7 +1061,49 @@ export const importSplitTools = {
           quote_warning: quoteWarning,
           clean_fallback: fallback,
           split_cleaning_pending: splitCleaningPending !== null,
+          memory_saved: memorySaved,
           retried: false,
+        },
+      }
+    },
+  }),
+
+
+  save_chapter_memory: defineTool({
+    description:
+      "保存已存在章节的单章派生记忆（章节摘要、关键事件、结构化主轴、章末角色状态与角色/文风线索）。供快速拆章 AI 整理或拆章补建在单章阅读后调用；直接写入派生数据，不走设定审阅收件箱，重复调用按章幂等覆盖。",
+    args: Schema.Struct({
+      novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
+      chapter_id: Schema.String.annotate({ description: "目标章节 ID" }),
+      memory: chapterMemorySchema,
+    }),
+    execute: async (args, ctx) => {
+      const novelId = await resolveTargetNovelId(args.novel_id ?? "", ctx.directory, ctx.sessionID)
+      const db = getDb(ctx.directory)
+      const chapter = db.select().from(ChapterTable).where(eq(ChapterTable.id, args.chapter_id)).get()
+      if (chapter === undefined || chapter.novel_id !== novelId)
+        throw toolFailure("not_found", "章节不存在或不属于当前书籍：" + args.chapter_id, { code: "chapter_not_found" })
+      const memory = normalizeChapterMemory(args.memory, chapter.content)
+      if (memory === null)
+        throw toolFailure("param_error", "派生记忆摘要不能为空（summary 需为 1-300 字非空文本）。")
+      const result = withTransaction(db, (tx) =>
+        persistChapterMemoryTx(tx, {
+          novelId,
+          chapterId: chapter.id,
+          chapterOrder: chapter.order,
+          chapterContent: chapter.content,
+          memory,
+        }),
+      )
+      return {
+        title: "save_chapter_memory",
+        output:
+          "第 " + chapter.order + " 章派生记忆已保存：主轴 " + result.spineCount + " 条，角色状态 " + result.stateCount + " 条。",
+        metadata: {
+          novel_id: novelId,
+          chapter_id: chapter.id,
+          spine_count: result.spineCount,
+          state_count: result.stateCount,
         },
       }
     },

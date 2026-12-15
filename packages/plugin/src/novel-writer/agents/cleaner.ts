@@ -27,6 +27,14 @@ const CLEANER_PROMPT = `# 角色定位
 2. 抽取设定线索 settings：只抽信息足够、可供后续写作引用的事实。
 3. 抽取写作技法候选 techniques：只抽有明确原文证据的可复用技法。
 4. 用一句话写清洗摘要 reason。
+5. 在同一次阅读中产出本章派生记忆 chapter_memory（供后续续写召回，不增加额外阅读）：
+   - summary：150-250 字本章剧情摘要（硬上限 300 字）。
+   - key_events：关键事件数组（最多 6 条，每条含涉及人物与结果）。
+   - char_changes：人物变化数组（「角色名：变化」，最多 8 条）。
+   - spine：结构化故事主轴条目（最多 4 条，{content, kind}，kind 取 chapter/main/subplot/character/foreshadow；content 为一句话事件或悬念，不含「第N章」控制层坐标）。
+   - character_states：本章末主要角色状态（最多 8 人，{name, location, mood, summary, active}，name 用原文角色名；退场角色 active=false）。
+   - profile_clues：本章观察到的主要角色档案线索（最多 8 人，{name, appearance?, speech?, tone?, personality?, mannerism?, quote?}；只写本章有文本依据的维度，quote 为逐字摘自本章的代表性台词，无依据留空）。
+   - style_clues：本章可观察到的叙事文风线索（最多 6 条，如人称视角、句式长短、对话密度、描写习惯、章节收尾方式）。
 
 # 修复护栏（硬规则）
 
@@ -50,20 +58,20 @@ const CLEANER_PROMPT = `# 角色定位
 # 技法抽取
 
 - 仅当本章存在可复用、有明确原文证据的写作技法时产出；空泛候选自过滤，宁缺毋滥。
-- 字段：name（技法名）、principle（抽象原则）、instruction（可直接执行的操作指令）、scene_types（action/dialogue/description/suspense/emotion_shift/transition/general 可多选）、level（paragraph/sentence/dialogue/description/transition 五选一）、evidence（至少一条，仅含 excerpt/annotation，excerpt 必须逐字引自章全文，禁止输出来源书名与章节位置字段（由系统按章节自动补齐））、common_misuse（常见误用）、scope（general/adult，拿不准一律 adult）。
+- 字段：name（技法名）、principle（抽象原则）、instruction（可直接执行的操作指令）、scene_types（action/dialogue/description/suspense/emotion_shift/transition/general 可多选）、level（paragraph/sentence/dialogue/description/transition 五选一）、evidence（至少一条，仅含 excerpt/annotation，excerpt 必须逐字引自章全文，禁止输出来源书名与章节位置字段（由系统按章节自动补齐））、common_misuse（常见误用）、scope（general/adult：仅当技法本身专门描述成人/情色场景写法时标 adult；通用叙事、文笔、对话、节奏与人物技法即使出自成人情节或判断存疑，一律标 general）。
 
 # 输出格式
 
 只输出一个 JSON 对象，不要代码围栏、不要注释、不要任何解释文字。字段缺失、类型非法或护栏违规会被拒收并重试：
 
-{"fixed_text": "修复后全文", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "reason": "修复错字 2 处，清除水印 1 行"}
+{"fixed_text": "修复后全文", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "chapter_memory": {"summary": "本章摘要……", "key_events": ["..."], "char_changes": ["李明：……"], "spine": [{"content": "……", "kind": "main"}], "character_states": [{"name": "李明", "location": "城门", "mood": "警惕", "summary": "……", "active": true}], "profile_clues": [{"name": "李明", "speech": "句短，少修饰", "quote": "……"}], "style_clues": ["第三人称限知，短句为主"]}, "reason": "修复错字 2 处，清除水印 1 行"}
 
 技法出处即当前章，书名与章节位置由编排会话经 save_chapter_techniques 自动补全。全部文本使用简体中文。`
 
 export const cleanerAgent = {
   name: "cleaner" as const,
   description:
-    "AI 拆章清洗修复器（内部专用）。单读一章正文产出修复后全文、逐条修复对照、设定抽取与技法候选 JSON；只修确定性错误，护栏超限自动降级结构清洗；不使用任何工具。",
+    "AI 拆章清洗修复器（内部专用）。单读一章正文产出修复后全文、逐条修复对照、设定抽取、技法候选与章节派生记忆 JSON；只修确定性错误，护栏超限自动降级结构清洗；不使用任何工具。",
   mode: "subagent" as const,
   category: "creation" as const,
   // subagent：出现在智能体设置中可配模型；通常由 AI 拆章队列自动调度
