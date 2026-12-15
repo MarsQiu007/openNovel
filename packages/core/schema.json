@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "a2b69ecf-0a83-4783-9578-fa6896813065",
+  "id": "7200f18c-c5f9-4a85-8a2b-bf0784967598",
   "prevIds": [
-    "af91eef4-8327-47c0-a0af-f72f36fba82f"
+    "a2b69ecf-0a83-4783-9578-fa6896813065"
   ],
   "ddl": [
     {
@@ -1459,6 +1459,16 @@
       "default": "'fast'",
       "generated": null,
       "name": "split_mode",
+      "entityType": "columns",
+      "table": "novels"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "continuation_baseline_at",
       "entityType": "columns",
       "table": "novels"
     },

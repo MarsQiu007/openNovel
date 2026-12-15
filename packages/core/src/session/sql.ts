@@ -204,6 +204,8 @@ export const NovelTable = sqliteTable(
     content_nature: text().notNull().default("general"),
     /** 拆章方式（narrative-unit-split）：fast=快速拆章（脚本） | ai=AI 拆章 */
     split_mode: text().notNull().default("fast"),
+    /** 续写基线完成时间（import-continuation-consistency）：NULL=待蒸馏 */
+    continuation_baseline_at: integer(),
   },
   (table) => [index("novels_status_idx").on(table.status)],
 )

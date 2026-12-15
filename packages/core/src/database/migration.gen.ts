@@ -46,5 +46,6 @@ export const migrations = (
     import("./migration/20261027085759_memory_facts_writing_batch"),
     import("./migration/20261119000000_work_run_tables"),
     import("./migration/20261126103321_global_novels_split_mode"),
+    import("./migration/20261215060041_global_novels_continuation_baseline"),
   ])
 ).map((module) => module.default) satisfies DatabaseMigration.Migration[]

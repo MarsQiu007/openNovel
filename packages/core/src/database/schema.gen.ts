@@ -232,7 +232,8 @@ export default {
           \`status\` text DEFAULT 'draft' NOT NULL,
           \`story_spine\` text,
           \`content_nature\` text DEFAULT 'general' NOT NULL,
-          \`split_mode\` text DEFAULT 'fast' NOT NULL
+          \`split_mode\` text DEFAULT 'fast' NOT NULL,
+          \`continuation_baseline_at\` integer
         );
       `)
       yield* tx.run(`
