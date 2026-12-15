@@ -22,6 +22,7 @@
     "./novel-writer/session-store": "./src/novel-writer/session-store.ts",
     "./novel-writer/soul": "./src/novel-writer/soul.ts",
     "./novel-writer/chapter-rebuild": "./src/novel-writer/chapter-rebuild.ts",
+    "./novel-writer/baseline": "./src/novel-writer/baseline.ts",
     "./novel-writer/tools/index": "./src/novel-writer/tools/index.ts",
     "./novel-writer/setting-reorganization": "./src/novel-writer/setting-reorganization.ts",
     "./novel-writer/setting-review-whitelist": "./src/novel-writer/setting-review-whitelist.ts",

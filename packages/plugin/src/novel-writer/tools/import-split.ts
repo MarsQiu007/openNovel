@@ -13,7 +13,7 @@ import { createHash } from "crypto"
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { Schema } from "effect"
-import { and, desc, eq, lt } from "drizzle-orm"
+import { and, desc, eq, lt, ne } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
 import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
@@ -22,7 +22,7 @@ import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } f
 import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { ChapterTable, ChapterVersionTable, createChapterTx, createVolumeTx, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
+import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
 import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
@@ -1104,6 +1104,51 @@ export const importSplitTools = {
           chapter_id: chapter.id,
           spine_count: result.spineCount,
           state_count: result.stateCount,
+        },
+      }
+    },
+  }),
+
+
+  distill_continuation_baseline: defineTool({
+    description:
+      "触发全书续写基线蒸馏（导入拆章/整理收尾或存量书补建时调用）：后台异步从全书摘要与代表章节抽样中生成风格指南、原文文风锚点、主要角色五维档案与代表台词、末章角色状态；若本书存在未重判的 adult 技法将一并重判内容性质。只补空缺与未被人工修改的 AI 规则，不覆盖人工设定。",
+    args: Schema.Struct({
+      novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
+    }),
+    execute: async (args, ctx) => {
+      const novelId = await resolveTargetNovelId(args.novel_id ?? "", ctx.directory, ctx.sessionID)
+      const db = getDb(ctx.directory)
+      const chapters = db
+        .select({ id: ChapterTable.id, updated_at: ChapterTable.updated_at, word_count: ChapterTable.word_count })
+        .from(ChapterTable)
+        .where(and(eq(ChapterTable.novel_id, novelId), ne(ChapterTable.content, "")))
+        .all()
+      if (chapters.length === 0)
+        throw toolFailure("gate_blocked", "本书尚无正文章节，无法蒸馏续写基线。", { code: "no_content_chapters" })
+      const fingerprint = computeFingerprint(chapters.map((c) => c.id + ":" + c.updated_at + ":" + c.word_count).join("|"))
+      const result = await enqueueManualEditSync(
+        {
+          novelId,
+          entity: BOOK_BASELINE_ENTITY,
+          entityId: novelId,
+          field: BOOK_BASELINE_FIELD,
+          category: "creative_fact",
+          sourceFingerprint: fingerprint,
+          source: "manual",
+        },
+        ctx.directory,
+      )
+      return {
+        title: "distill_continuation_baseline",
+        output: result.queued
+          ? "全书续写基线蒸馏已加入后台同步队列（" + chapters.length + " 个正文章节）：将生成风格指南、原文文风锚点、主要角色五维档案与代表台词、末章角色状态，并重判误标 adult 的通用技法。可在工作台升级/同步进度中查看，人工已修改字段不会被覆盖。"
+          : "相同内容版本的续写基线蒸馏已在队列中，无需重复入队。",
+        metadata: {
+          novel_id: novelId,
+          chapter_count: chapters.length,
+          queued: result.queued,
+          deduped: result.deduped,
         },
       }
     },
