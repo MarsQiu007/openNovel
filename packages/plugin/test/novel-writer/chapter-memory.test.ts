@@ -156,6 +156,26 @@ describe("导入落章与整理落库派生记忆", () => {
     expect(db.select().from(ChapterSummaryTable).where(eq(ChapterSummaryTable.chapter_id, "ch-fast")).all()).toHaveLength(1)
     expect(db.select().from(StorySpineEntryTable).where(eq(StorySpineEntryTable.chapter_id, "ch-fast")).all()).toHaveLength(1)
     expect(db.select().from(CharacterStateTable).where(eq(CharacterStateTable.chapter_id, "ch-fast")).all()).toHaveLength(1)
+    const spineCache = db.select({ story_spine: NovelTable.story_spine }).from(NovelTable).where(eq(NovelTable.id, NOVEL_ID)).get()
+    expect(spineCache?.story_spine).toBe("第1章：陆沉深夜进入黑屋，发现屋内空无一人。\n")
+  })
+
+  test("story_spine 渲染缓存：保留手写前缀、同章幂等替换、乱序补写按章号归位", async () => {
+    const db = getDb(projectDir)
+    db.update(NovelTable).set({ story_spine: "整体主线：寻找失踪的师父\n第3章：旧第三版\n" }).where(eq(NovelTable.id, NOVEL_ID)).run()
+    db.insert(ChapterTable).values([
+      { id: "ch-o1", novel_id: NOVEL_ID, title: "第1章", order: 1, content: TEXT, word_count: 20 },
+      { id: "ch-o3", novel_id: NOVEL_ID, title: "第3章", order: 3, content: TEXT, word_count: 20 },
+    ]).run()
+    const ctx = createToolContext(projectDir)
+    const memory = { summary: "陆沉夜探黑屋", spine: [{ content: "夜探黑屋", kind: "main" }] }
+
+    await importSplitTools.save_chapter_memory.execute({ novel_id: NOVEL_ID, chapter_id: "ch-o3", memory }, ctx)
+    await importSplitTools.save_chapter_memory.execute({ novel_id: NOVEL_ID, chapter_id: "ch-o1", memory }, ctx)
+    await importSplitTools.save_chapter_memory.execute({ novel_id: NOVEL_ID, chapter_id: "ch-o3", memory: { ...memory, summary: "陆沉重回黑屋" } }, ctx)
+
+    const cached = db.select({ story_spine: NovelTable.story_spine }).from(NovelTable).where(eq(NovelTable.id, NOVEL_ID)).get()?.story_spine
+    expect(cached).toBe("整体主线：寻找失踪的师父\n第1章：陆沉夜探黑屋\n第3章：陆沉重回黑屋\n")
   })
 
   test("rebuildChapterDerivedData 同步补齐角色状态与档案线索", async () => {
