@@ -36,9 +36,9 @@
 
 ## 7. 公开契约、升级横幅与 SDK 同步（schema / protocol / server / client / app）
 
-- [ ] 7.1 同步升级状态/成本预估公开契约与 HttpApi（含 `aiBaselineCalls`、`aiTechniqueBatches` 与 Phase 3 进度），在 `packages/opennovel` 注册/更新 httpapi-exercise 场景；验证缺失目标场景断言 404 且不添加 `.mutating()`。
-- [ ] 7.2 在 `packages/client` 运行 `bun run generate` 并执行生成物一致性检查，确认未手改 `src/generated` 与 `src/generated-effect`。
-- [ ] 7.3 更新 `upgrade-banner.tsx` 展示续写基线蒸馏与技法重判预估及收尾阶段进度，新增用户可见文案遵循 app 目录约束使用内联简体中文、不修改 i18n locale 文件，运行 app 升级横幅与技法面板测试及 `bun typecheck`、oxlint。
+- [x] 7.1 同步升级状态/成本预估公开契约与 HttpApi（含 `aiBaselineCalls`、`aiTechniqueBatches` 与 Phase 3 进度），在 `packages/opennovel` 注册/更新 httpapi-exercise 场景；验证缺失目标场景断言 404 且不添加 `.mutating()`。
+- [x] 7.2 在 `packages/client` 运行 `bun run generate` 并执行生成物一致性检查，确认未手改 `src/generated` 与 `src/generated-effect`。
+- [x] 7.3 更新 `upgrade-banner.tsx` 展示续写基线蒸馏与技法重判预估及收尾阶段进度，新增用户可见文案遵循 app 目录约束使用内联简体中文、不修改 i18n locale 文件，运行 app 升级横幅与技法面板测试及 `bun typecheck`、oxlint。
 
 ## 8. 集成验收与推送前质量门
 
