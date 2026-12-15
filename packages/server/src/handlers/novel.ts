@@ -58,6 +58,8 @@ import {
   enqueueManualEditSync,
   enqueueManualEditSyncTx,
   ManualEditSyncQueueTable,
+  BOOK_BASELINE_ENTITY,
+  BOOK_BASELINE_FIELD,
   listPendingUpgradeTasks,
   estimateUpgradeCost,
   runDeterministicUpgrade,
@@ -207,7 +209,7 @@ import {
   rebuildNextChapterSnapshot,
 } from "@opennovel-ai/novel-store"
 import { SessionV2 } from "@opennovel-ai/core/session"
-import { and, eq, asc, desc, isNull, like, or, inArray, ne } from "drizzle-orm"
+import { and, eq, asc, desc, isNull, isNotNull, like, or, inArray, ne } from "drizzle-orm"
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "fs"
 import { rm } from "fs/promises"
 import { join, dirname } from "path"
@@ -3977,10 +3979,16 @@ export function upgradeStartEndpoint(novelID: string, directory: string) {
     const phase1 = yield* Effect.promise(() => Promise.resolve(runDeterministicUpgrade(db, novelID)))
     // Phase 2 目标章节：缺指纹摘要的章节 + 有归属章的 legacy 主轴条目
     const staleSummaries = db
-      .select({ chapter_id: ChapterSummaryTable.chapter_id })
-      .from(ChapterSummaryTable)
-      .innerJoin(ChapterTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
-      .where(and(eq(ChapterTable.novel_id, novelID), isNull(ChapterSummaryTable.source_fingerprint)))
+      .select({ chapter_id: ChapterTable.id })
+      .from(ChapterTable)
+      .leftJoin(ChapterSummaryTable, eq(ChapterTable.id, ChapterSummaryTable.chapter_id))
+      .where(
+        and(
+          eq(ChapterTable.novel_id, novelID),
+          or(ne(ChapterTable.content, ""), isNotNull(ChapterSummaryTable.id)),
+          or(isNull(ChapterSummaryTable.id), isNull(ChapterSummaryTable.source_fingerprint)),
+        ),
+      )
       .all()
     const legacyEntries = db
       .select({ chapter_id: StorySpineEntryTable.chapter_id })
@@ -4042,7 +4050,30 @@ export function upgradeStartEndpoint(novelID: string, directory: string) {
       )
       if (result.queued) queuedChapters++
     }
-    return { phase1, queuedChapters }
+    // Phase 3：章节入队后追加书籍级续写基线蒸馏与技法性质重判（按入队顺序最后消费）
+    const pendingTasks = yield* Effect.promise(() => listPendingUpgradeTasks(db, novelID))
+    const needsBaseline = pendingTasks.some((t) => t.target === "continuation_baseline" || t.target === "technique_scope")
+    let queuedBaseline = false
+    if (needsBaseline) {
+      const baselineResult = yield* Effect.promise(() =>
+        Promise.resolve(
+          enqueueManualEditSync(
+            {
+              novelId: novelID,
+              entity: BOOK_BASELINE_ENTITY,
+              entityId: novelID,
+              field: BOOK_BASELINE_FIELD,
+              category: "creative_fact",
+              sourceFingerprint: computeFingerprint(targetChapterIds.join("|") + ":" + Date.now()),
+              source: "upgrade",
+            },
+            directory,
+          ),
+        ),
+      )
+      queuedBaseline = baselineResult.queued
+    }
+    return { phase1, queuedChapters, queuedBaseline }
   })
 }
 
@@ -4127,7 +4158,42 @@ async function aggregateProgressFromRun(
     }
   }
 
-  const total = runChapters.length
+  // Phase 3 书籍级基线条目纳入进度：章节全部 synced 后若基线仍在途，横幅保持 running
+  const novelId = runChapters[0]?.chapter_id
+    ? db.select({ novel_id: ChapterTable.novel_id }).from(ChapterTable).where(eq(ChapterTable.id, runChapters[0].chapter_id)).get()?.novel_id
+    : db.select({ novel_id: UpgradeRunTable.novel_id }).from(UpgradeRunTable).where(eq(UpgradeRunTable.id, runId)).get()?.novel_id
+  const baselineEntry = novelId
+    ? db
+        .select()
+        .from(ManualEditSyncQueueTable)
+        .where(
+          and(
+            eq(ManualEditSyncQueueTable.novel_id, novelId),
+            eq(ManualEditSyncQueueTable.entity, BOOK_BASELINE_ENTITY),
+            eq(ManualEditSyncQueueTable.field, BOOK_BASELINE_FIELD),
+            eq(ManualEditSyncQueueTable.source, "upgrade"),
+            ne(ManualEditSyncQueueTable.status, "skipped"),
+          ),
+        )
+        .orderBy(desc(ManualEditSyncQueueTable.created_at))
+        .limit(1)
+        .get()
+    : undefined
+  const baselinePending = baselineEntry !== undefined && baselineEntry.status !== "synced"
+  if (baselineEntry && baselinePending) {
+    if (baselineEntry.status === "failed") {
+      failed++
+      failures.push({
+        entryId: baselineEntry.id,
+        chapterId: novelId ?? "",
+        reason: baselineEntry.failure_reason ?? "续写基线蒸馏失败",
+      })
+    } else {
+      pending++
+    }
+  }
+
+  const total = runChapters.length + (baselinePending ? 1 : 0)
   // ETA：按已同步速率推算剩余时间
   let etaMs: number | undefined
   const run = db.select().from(UpgradeRunTable).where(eq(UpgradeRunTable.id, runId)).get()
@@ -4154,6 +4220,7 @@ async function aggregateProgressFromRun(
     workerLastPollAt,
     etaMs,
     waitingRetryList,
+    baselinePending,
   }
 }
 

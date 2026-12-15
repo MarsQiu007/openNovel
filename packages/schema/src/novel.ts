@@ -1422,6 +1422,8 @@ export const UpgradeTaskTarget = Schema.Literals([
   "entity_refs",
   "spine_entries",
   "chapter_summaries",
+  "continuation_baseline",
+  "technique_scope",
 ])
 
 export const UpgradeTaskInfo = Schema.Struct({
@@ -1437,6 +1439,10 @@ export const UpgradeCostEstimate = Schema.Struct({
   deterministicTasks: Schema.Int,
   /** AI 重建覆盖章节数（每章一次 observer 调用）。 */
   aiChapters: Schema.Int,
+  /** 全书续写基线蒸馏调用次数（0 或 1）。 */
+  aiBaselineCalls: Schema.Int,
+  /** 存量技法内容性质重判批次数。 */
+  aiTechniqueBatches: Schema.Int,
 }).annotate({ identifier: "Novel.UpgradeCostEstimate" })
 export interface UpgradeCostEstimate extends Schema.Schema.Type<typeof UpgradeCostEstimate> {}
 
@@ -1459,6 +1465,8 @@ export const UpgradeStartResult = Schema.Struct({
     spineEntries: Schema.Int,
   }),
   queuedChapters: Schema.Int,
+  /** 是否已入队 Phase 3 全书续写基线蒸馏与技法重判。 */
+  queuedBaseline: Schema.Boolean,
 }).annotate({ identifier: "Novel.UpgradeStartResult" })
 export interface UpgradeStartResult extends Schema.Schema.Type<typeof UpgradeStartResult> {}
 
@@ -1501,6 +1509,8 @@ export const UpgradeProgressResult = Schema.Struct({
   running: optional(Schema.Int),
   /** 等待自动恢复的章节数。 */
   waitingRetry: optional(Schema.Int),
+  /** Phase 3 全书续写基线蒸馏/技法重判是否仍在途。 */
+  baselinePending: optional(Schema.Boolean),
 }).annotate({ identifier: "Novel.UpgradeProgressResult" })
 export interface UpgradeProgressResult extends Schema.Schema.Type<typeof UpgradeProgressResult> {}
 
