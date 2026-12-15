@@ -98,9 +98,12 @@ export function renderSnapshotSection(snapshot: WriterSnapshot): string {
     for (const c of snapshot.activeCharacters) {
       lines.push(`- ${c.name}（${c.role}）${c.description ? `：${c.description}` : ""}`)
       lines.push(...activeCharacterProfileLines(c))
-      if (c.location || c.mood || c.summary) {
-        lines.push(`  位置：${c.location} | 情绪：${c.mood} | 状态：${c.summary}`)
-      }
+      const stateParts = [
+        c.location ? `位置：${c.location}` : "",
+        c.mood ? `情绪：${c.mood}` : "",
+        c.summary ? `状态：${c.summary}` : "",
+      ].filter(Boolean)
+      if (stateParts.length > 0) lines.push(`  ${stateParts.join(" | ")}`)
     }
     lines.push("")
   }

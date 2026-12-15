@@ -52,7 +52,7 @@ export function parseStyleRules(rules: unknown): Record<string, string> {
 
 /** 风格规则被预算截断时的提示（快照工具输出与会话级注入共用）。 */
 export const STYLE_GUIDE_TRUNCATED_HINT =
-  '（风格规则超出快照预算，已截断；完整规则可通过 check_novel_settings(scope="style_guide") 查询）'
+  '（风格指南超出快照预算，已截断；完整规则与文风锚点可通过 check_novel_settings(scope="style_guide") 查询）'
 
 /** 分层写作规范被预算截断时的提示（快照工具输出与会话级注入共用）。 */
 export const INSTRUCTIONS_TRUNCATED_HINT =
@@ -80,6 +80,14 @@ export function instructionLines(instructions: InstructionLayer[], truncated: bo
  * 渲染风格规则行（含截断提示）：快照工具输出与会话级注入共用；
  * 规则为空时不产生规则段。
  */
+export const STYLE_ANCHOR_HEADER = "文风锚点（模仿句式与叙事腔调，禁止照抄原文情节）："
+
+/** 单条文风锚点的快照渲染行（预算估算与两个渲染面共用同一口径）。 */
+export function styleAnchorLine(anchor: StyleAnchor): string {
+  const orderLabel = anchor.chapter_order > 0 ? `第${anchor.chapter_order}章` : "原文"
+  return `- [${orderLabel}] ${anchor.excerpt}`
+}
+
 export function styleGuideRuleLines(styleGuide: StyleGuideInfo, truncated: boolean): string[] {
   const lines: string[] = []
   const entries = Object.entries(styleGuide.rules)
@@ -87,8 +95,47 @@ export function styleGuideRuleLines(styleGuide: StyleGuideInfo, truncated: boole
     lines.push("风格规则：")
     for (const [key, value] of entries) lines.push(`- ${key}: ${value}`)
   }
+  const anchors = styleGuide.anchors ?? []
+  if (anchors.length > 0) {
+    lines.push(STYLE_ANCHOR_HEADER)
+    for (const anchor of anchors) lines.push(styleAnchorLine(anchor))
+  }
   if (truncated) lines.push(STYLE_GUIDE_TRUNCATED_HINT)
   return lines
+}
+
+/**
+ * 解析 style_guide.anchors JSON 列（容错降级为空数组）。
+ * 仅保留 excerpt 非空的合法锚点，chapter_order 非正有限数时归一为 0（渲染为「原文」）。
+ */
+export function parseStyleAnchors(raw: string | null | undefined): StyleAnchor[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((item) => {
+      if (
+        typeof item !== "object" ||
+        item === null ||
+        !("excerpt" in item) ||
+        typeof item.excerpt !== "string" ||
+        item.excerpt.trim().length === 0
+      ) {
+        return []
+      }
+      const rawOrder = "chapter_order" in item && typeof item.chapter_order === "number" ? item.chapter_order : 0
+      const order = Number.isFinite(rawOrder) && rawOrder > 0 ? Math.floor(rawOrder) : 0
+      return [
+        {
+          chapter_id: "chapter_id" in item && typeof item.chapter_id === "string" ? item.chapter_id : "",
+          chapter_order: order,
+          excerpt: item.excerpt,
+        },
+      ]
+    })
+  } catch {
+    return []
+  }
 }
 
 // ─── 类型定义 ───
@@ -285,6 +332,16 @@ export function extractMoodShifts(keyEvents: string[]): string[] {
   return keyEvents.filter((e) => e.startsWith(MOOD_SHIFT_PREFIX)).map((e) => e.slice(MOOD_SHIFT_PREFIX.length))
 }
 
+/** 原文文风锚点（逐字摘自原作代表段落） */
+export type StyleAnchor = {
+  /** 来源章节 ID */
+  chapter_id: string
+  /** 来源章节序号（0 表示未知） */
+  chapter_order: number
+  /** 原文摘录 */
+  excerpt: string
+}
+
 /** 风格指南信息 */
 export type StyleGuideInfo = {
   /** 写作风格规则（扁平字符串映射） */
@@ -295,6 +352,8 @@ export type StyleGuideInfo = {
   pov: string
   /** 时态 */
   tense: string
+  /** 原文文风锚点（模仿句式与叙事腔调，禁止照抄原文情节） */
+  anchors?: StyleAnchor[]
 }
 
 /**
@@ -524,6 +583,83 @@ export async function loadActiveArcs(
  * @param chapterNumber 当前章节序号（用于定位和查找最近摘要）
  * @returns 结构化上下文快照，小说不存在时返回 null
  */
+/** 空状态回退纳入活跃角色的最大人数（另受 P1 1.5K token 预算约束）。 */
+export const FALLBACK_ACTIVE_CHARACTER_LIMIT = 8
+
+/** 主角定位识别：兼容中文「主角」与英文 protagonist（不区分大小写）。 */
+function isProtagonistRole(role: string): boolean {
+  return /主角|protagonist/i.test(role)
+}
+
+/** 角色档案完整度：核心四维 + 习惯动作 + 扩展项的非空字段计数。 */
+function characterProfileCompleteness(profile: CharacterProfile): number {
+  const core = [profile.appearance, profile.speech, profile.tone, profile.personality, profile.mannerism].filter(
+    (value) => typeof value === "string" && value.trim().length > 0,
+  ).length
+  const ext = Object.values(profile.extensions ?? {}).filter(
+    (value) => typeof value === "string" && value.trim().length > 0,
+  ).length
+  return core + ext
+}
+
+/** 回退角色的估算 token（与 budget.ts 的 1 token ≈ 1.5 中文字符口径一致）。 */
+function fallbackCharacterTokens(
+  char: (typeof CharacterTable.$inferSelect),
+  profile: CharacterProfile,
+): number {
+  const profileText = [
+    profile.appearance,
+    profile.speech,
+    profile.tone,
+    profile.personality,
+    profile.mannerism,
+    ...Object.values(profile.extensions ?? {}),
+  ]
+    .filter((value): value is string => typeof value === "string")
+    .join("")
+  return Math.ceil((char.name + char.role + char.description + profileText).length / 1.5)
+}
+
+/**
+ * 无活跃角色状态时的回退选取：排除退场角色，按「主角优先 → 档案完整度 → 创建时间 → ID」
+ * 稳定排序，在 8 人与 1.5K token 双重上限内纳入；首位角色自身超预算时仍保底保留。
+ */
+export function selectFallbackActiveCharacters(
+  characters: Array<(typeof CharacterTable.$inferSelect)>,
+): ActiveCharacter[] {
+  const P1_BUDGET = 1500
+  const ranked = characters
+    .filter((char) => char.status !== "departed")
+    .map((char) => ({ char, profile: parseCharacterProfile(char.profile) }))
+    .sort((a, b) => {
+      const protagonistDiff = Number(isProtagonistRole(b.char.role)) - Number(isProtagonistRole(a.char.role))
+      if (protagonistDiff !== 0) return protagonistDiff
+      const completenessDiff = characterProfileCompleteness(b.profile) - characterProfileCompleteness(a.profile)
+      if (completenessDiff !== 0) return completenessDiff
+      if (a.char.created_at !== b.char.created_at) return a.char.created_at - b.char.created_at
+      return a.char.id.localeCompare(b.char.id)
+    })
+
+  const selected: ActiveCharacter[] = []
+  let usedTokens = 0
+  for (const { char, profile } of ranked) {
+    if (selected.length >= FALLBACK_ACTIVE_CHARACTER_LIMIT) break
+    const tokens = fallbackCharacterTokens(char, profile)
+    if (selected.length > 0 && usedTokens + tokens > P1_BUDGET) continue
+    usedTokens += tokens
+    selected.push({
+      name: char.name,
+      role: char.role,
+      description: char.description,
+      profile,
+      location: "",
+      mood: "",
+      summary: "",
+    })
+  }
+  return selected
+}
+
 export async function assembleSnapshot(
   novelId: string,
   chapterNumber: number,
@@ -562,8 +698,8 @@ export async function assembleSnapshot(
 
   const activeCharacters: ActiveCharacter[] = []
   const departedCharacters: string[] = []
+  const presentCharacters: typeof characters = []
   if (characters.length > 0) {
-    const charIds = characters.map((c) => c.id)
     // 逐个查询每个角色的最新状态，过滤 active = 1
     for (const char of characters) {
       // 已退场角色不进活跃列表，但记录名字告知 director 不要再安排出场
@@ -571,6 +707,7 @@ export async function assembleSnapshot(
         departedCharacters.push(char.name)
         continue
       }
+      presentCharacters.push(char)
       const [latestState] = await db
         .select()
         .from(CharacterStateTable)
@@ -589,6 +726,11 @@ export async function assembleSnapshot(
           summary: latestState.summary,
         })
       }
+    }
+    // 导入书尚无状态行、或状态全部非活跃时：回退纳入主角与主要配角（含五维档案），
+    // 位置/情绪/状态摘要留空由渲染层省略空标签；一旦有 active=1 状态即恢复状态驱动。
+    if (activeCharacters.length === 0 && presentCharacters.length > 0) {
+      activeCharacters.push(...selectFallbackActiveCharacters(presentCharacters))
     }
   }
 
@@ -758,6 +900,7 @@ export async function assembleSnapshot(
           tone: styleGuideRow.tone,
           pov: styleGuideRow.pov,
           tense: styleGuideRow.tense,
+          anchors: parseStyleAnchors(styleGuideRow.anchors),
         }
       : null,
     genreRules,
@@ -854,7 +997,8 @@ export function formatSnapshotToolOutput(
     for (const c of snapshot.activeCharacters) {
       lines.push(`- ${c.name}（${c.role}）：${c.description}`)
       lines.push(...activeCharacterProfileLines(c))
-      if (c.location || c.mood) lines.push(`  位置：${c.location} | 情绪：${c.mood}`)
+      const stateParts = [c.location ? `位置：${c.location}` : "", c.mood ? `情绪：${c.mood}` : ""].filter(Boolean)
+      if (stateParts.length > 0) lines.push(`  ${stateParts.join(" | ")}`)
     }
   }
   if (snapshot.recentChapterSummaries.length > 0) {

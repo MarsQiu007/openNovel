@@ -8,6 +8,7 @@
  * - applyBudget(packet) — 对快照应用预算裁剪，返回裁剪后的 ContextPacket
  */
 
+import { STYLE_ANCHOR_HEADER, styleAnchorLine } from "./context.js"
 import type {
   ContextPacket,
   ActiveCharacter,
@@ -80,6 +81,12 @@ function styleGuideFixedTokens(sg: StyleGuideInfo): number {
 /** 估算单条风格规则行的 token 数量 */
 function styleRuleTokens(key: string, value: string): number {
   return estimateTokens(`- ${key}: ${value}`)
+}
+
+/** 估算文风锚点段（表头 + 逐条渲染行）的 token 数量 */
+function styleAnchorTokens(anchors: NonNullable<StyleGuideInfo["anchors"]>): number {
+  if (anchors.length === 0) return 0
+  return estimateTokens(STYLE_ANCHOR_HEADER) + anchors.reduce((sum, anchor) => sum + estimateTokens(styleAnchorLine(anchor)), 0)
 }
 
 /** 估算世界观条目的 token 数量 */
@@ -229,12 +236,12 @@ function applyP3Budget(packet: ContextPacket): void {
 }
 
 /**
- * P4 预算裁剪：基调、视角、时态固定行优先保留，风格规则按顺序逐条保留、
- * 超预算截断其余并标记；剩余额度再给 genreRules，确保不超过 1K tokens
+ * P4 预算裁剪：按「基调/视角/时态固定行 → 显式风格规则 → 原文文风锚点 → 题材规则」
+ * 依次分配 1K tokens；锚点独立上限 400 tokens 且在剩余额度内整条保留，放不下即截断。
  *
  * P4 字段：styleGuide, genreRules
- * 策略：固定行永不丢弃（规则超长不影响基调视角时态）；规则截断时置
- * styleGuideTruncated，渲染层据此提示查询完整规则。
+ * 策略：固定行永不丢弃；规则或锚点被截断时置 styleGuideTruncated，
+ * 渲染层据此提示通过 check_novel_settings(scope="style_guide") 查询完整风格指南。
  */
 /**
  * P4b 预算裁剪：分层写作规范共享 1K 预算，近层（章/卷）优先完整保留，
@@ -273,6 +280,7 @@ function applyInstructionsBudget(packet: ContextPacket): void {
 
 function applyP4Budget(packet: ContextPacket): void {
   const P4_BUDGET = 1000 // 1K tokens
+  const ANCHOR_BUDGET = 400 // 文风锚点独立上限 400 tokens
   packet.styleGuideTruncated = false
   let usedByStyleGuide = 0
   if (packet.styleGuide) {
@@ -289,11 +297,37 @@ function applyP4Budget(packet: ContextPacket): void {
       keptTokens += tokens
       keptRules[key] = value
     }
-    if (Object.keys(keptRules).length < ruleEntries.length) {
-      packet.styleGuide = { ...sg, rules: keptRules }
-      packet.styleGuideTruncated = true
+    let truncated = Object.keys(keptRules).length < ruleEntries.length
+
+    // 显式规则优先于文风锚点；锚点在独立上限与 P4 剩余额度内整条保留
+    const allAnchors = sg.anchors ?? []
+    const keptAnchors: NonNullable<StyleGuideInfo["anchors"]> = []
+    let keptAnchorTokens = 0
+    if (allAnchors.length > 0) {
+      const anchorHeaderTokens = estimateTokens(STYLE_ANCHOR_HEADER)
+      const remainingAfterRules = Math.max(0, P4_BUDGET - fixedTokens - headerTokens - keptTokens)
+      const anchorBodyBudget = Math.min(ANCHOR_BUDGET, Math.max(0, remainingAfterRules - anchorHeaderTokens))
+      let anchorBodyUsed = 0
+      if (remainingAfterRules >= anchorHeaderTokens) {
+        keptAnchorTokens = anchorHeaderTokens
+        for (const anchor of allAnchors) {
+          const tokens = estimateTokens(styleAnchorLine(anchor))
+          if (anchorBodyUsed + tokens > anchorBodyBudget) break
+          anchorBodyUsed += tokens
+          keptAnchorTokens += tokens
+          keptAnchors.push(anchor)
+        }
+      }
+      if (keptAnchors.length < allAnchors.length) truncated = true
     }
-    usedByStyleGuide = fixedTokens + headerTokens + keptTokens
+
+    packet.styleGuide = {
+      ...sg,
+      rules: keptRules,
+      anchors: sg.anchors ? keptAnchors : undefined,
+    }
+    packet.styleGuideTruncated = truncated
+    usedByStyleGuide = fixedTokens + headerTokens + keptTokens + keptAnchorTokens
   }
   const remaining = Math.max(0, P4_BUDGET - usedByStyleGuide)
   packet.genreRules = truncateArray(packet.genreRules, (r) => estimateTokens(r), remaining)
@@ -390,7 +424,8 @@ function levelTokens(packet: ContextPacket): Record<(typeof BUDGET_LEVELS)[numbe
     p4:
       (packet.styleGuide
         ? styleGuideFixedTokens(packet.styleGuide) +
-          Object.entries(packet.styleGuide.rules).reduce((sum, [key, value]) => sum + styleRuleTokens(key, value), 0)
+          Object.entries(packet.styleGuide.rules).reduce((sum, [key, value]) => sum + styleRuleTokens(key, value), 0) +
+          styleAnchorTokens(packet.styleGuide.anchors ?? [])
         : 0) + packet.genreRules.reduce((sum, rule) => sum + estimateTokens(rule), 0),
     p4b: (packet.instructions ?? []).reduce((sum, layer) => sum + estimateTokens(layer.path + layer.content), 0),
     p5:
@@ -440,7 +475,9 @@ export function applyBudget(packet: ContextPacket, metrics?: { directory: string
     volumeList: [...packet.volumeList],
     relationships: [...packet.relationships],
     protectedRelationships: [...(packet.protectedRelationships ?? [])],
-    styleGuide: packet.styleGuide ? { ...packet.styleGuide } : null,
+    styleGuide: packet.styleGuide
+      ? { ...packet.styleGuide, anchors: packet.styleGuide.anchors ? [...packet.styleGuide.anchors] : undefined }
+      : null,
     instructions: [...(packet.instructions ?? [])],
   }
 

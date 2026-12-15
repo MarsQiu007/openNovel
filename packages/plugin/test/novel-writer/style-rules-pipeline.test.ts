@@ -129,7 +129,7 @@ describe("端到端：嵌套规则保存、读取与快照渲染", () => {
     const { output } = formatSnapshotToolOutput(snapshot!, { hooks: [] })
     expect(output).toContain("- 规则0: ")
     expect(output).not.toContain("- 规则19: ")
-    expect(output).toContain("完整规则可通过 check_novel_settings")
+    expect(output).toContain("完整规则与文风锚点可通过 check_novel_settings")
   })
 
   test("无法归一化的 rules 被拒绝：库与快照保持旧值", async () => {

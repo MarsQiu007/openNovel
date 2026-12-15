@@ -85,6 +85,6 @@ describe("applyBudget P4 风格指南", () => {
     expect(output).toContain("- 首条: 保留")
     expect(output).toContain("- 规则0: ")
     expect(output).not.toContain("- 规则29: ")
-    expect(output).toContain("完整规则可通过 check_novel_settings")
+    expect(output).toContain("完整规则与文风锚点可通过 check_novel_settings")
   })
 })

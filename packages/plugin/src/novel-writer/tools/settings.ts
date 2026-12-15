@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, like, or } from "drizzle-orm"
 import { Schema } from "effect"
-import { parseStyleRules } from "../context.js"
+import { parseStyleRules, parseStyleAnchors, STYLE_ANCHOR_HEADER, styleAnchorLine } from "../context.js"
 import {
   getDb,
   CHARACTER_PROFILE_DIMENSIONS,
@@ -537,6 +537,11 @@ export const settingsTools = {
           if (sg.tense) lines.push(`- 时态：${sg.tense}`)
           for (const [key, value] of Object.entries(parseStyleRules(sg.rules))) {
             lines.push(`- ${key}: ${value}`)
+          }
+          const anchors = parseStyleAnchors(sg.anchors)
+          if (anchors.length > 0) {
+            lines.push(STYLE_ANCHOR_HEADER)
+            for (const anchor of anchors) lines.push(styleAnchorLine(anchor))
           }
           lines.push("")
         }
