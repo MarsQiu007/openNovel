@@ -48,8 +48,9 @@ function charTokens(char: ActiveCharacter): number {
         .filter((v): v is string => typeof v === "string")
         .join("")
     : ""
+  const aliasesText = (char.aliases ?? []).join("")
   return estimateTokens(
-    char.name + char.role + char.description + char.location + char.mood + char.summary + profileText,
+    char.name + char.role + char.description + char.location + char.mood + char.summary + profileText + aliasesText,
   )
 }
 

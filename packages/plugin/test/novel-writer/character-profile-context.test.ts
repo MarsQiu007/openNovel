@@ -9,7 +9,18 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { join } from "path"
 import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
-import { closeDb, CharacterStateTable, CharacterTable, ChapterTable, getDb, NovelTable } from "@opennovel-ai/novel-store"
+import { eq } from "drizzle-orm"
+import {
+  closeDb,
+  CharacterStateTable,
+  CharacterTable,
+  ChapterTable,
+  getDb,
+  mergeCharacterAliases,
+  NovelTable,
+  parseCharacterProfile,
+  serializeCharacterProfile,
+} from "@opennovel-ai/novel-store"
 import { assembleSnapshot, formatSnapshotToolOutput } from "../../src/novel-writer/context.js"
 import { renderSnapshotSection } from "../../src/novel-writer/tools/context-render.js"
 import { assembleWriterSnapshot } from "../../src/novel-writer/recall.js"
@@ -155,6 +166,72 @@ describe("renderSnapshotSection 档案渲染", () => {
   })
 })
 
+describe("活跃角色称谓别名渲染（9.4）", () => {
+  test("两个渲染面展示称谓行，别名计入 P1 预算", async () => {
+    await seedMixedCharacters()
+    const db = getDb(dir)
+    const withAliases = parseCharacterProfile(PROFILE_JSON)
+    const profileJson = serializeCharacterProfile(mergeCharacterAliases(withAliases, "林天", ["林老大", "天哥"]))
+    await db.update(CharacterTable).set({ profile: profileJson }).where(eq(CharacterTable.id, "char-with")).run()
+
+    const snapshot = await assembleSnapshot("novel-ctx", 0, dir)
+    expect(snapshot!.activeCharacters.find((c) => c.name === "林天")!.aliases).toEqual(["林老大", "天哥"])
+
+    const toolOutput = formatSnapshotToolOutput(snapshot!, { hooks: [] })
+    expect(charBlock(toolOutput.output, "林天")).toContain("  称谓：林老大、天哥（与正式名 林天 指向同一人物）")
+    const section = renderSnapshotSection(await assembleWriterSnapshot("novel-ctx", 0, dir))
+    expect(section).toContain("  称谓：林老大、天哥（与正式名 林天 指向同一人物）")
+  })
+
+  test("无别名角色不渲染称谓行", async () => {
+    await seedMixedCharacters()
+    const snapshot = await assembleSnapshot("novel-ctx", 0, dir)
+    const toolOutput = formatSnapshotToolOutput(snapshot!, { hooks: [] })
+    expect(charBlock(toolOutput.output, "苏瑶").some((line) => line.includes("称谓："))).toBe(false)
+  })
+
+  test("长别名计入 P1 token 预算，同规模保留数更少", () => {
+    const baseChar = {
+      role: "配角",
+      description: "一个角色".repeat(20),
+      location: "某地",
+      mood: "平静",
+      summary: "状态摘要",
+    }
+    function makePacket(overrides: Partial<ContextPacket> = {}): ContextPacket {
+      return {
+        novelTitle: "预算书",
+        genre: "玄幻",
+        synopsis: "一个预算测试故事".repeat(10),
+        activeCharacters: [],
+        departedCharacters: [],
+        volumeSummary: null,
+        recentChapterSummaries: [],
+        segmentSummaries: [],
+        plotThreads: [],
+        foreshadowing: [],
+        styleGuide: null,
+        genreRules: [],
+        worldEntries: [],
+        worldEntryIndex: [],
+        recalledHistory: [],
+        volumeList: [],
+        relationships: [],
+        chapterOutline: null,
+        prevChapterTail: null,
+        targetWordCount: 2500,
+        ...overrides,
+      }
+    }
+    const aliasy = Array.from({ length: 30 }, (_, i) => ({ name: `角色${i}`, ...baseChar, aliases: ["称谓体积填充".repeat(120)] }))
+    const plainPacket = makePacket({ activeCharacters: Array.from({ length: 30 }, (_, i) => ({ name: `角色${i}`, ...baseChar })) })
+    const aliasPacket = makePacket({ activeCharacters: aliasy })
+    const plainApplied = applyBudget(plainPacket)
+    const aliasApplied = applyBudget(aliasPacket)
+    expect(aliasApplied.activeCharacters.length).toBeLessThan(plainApplied.activeCharacters.length)
+    expect(aliasApplied.activeCharacters.every((c) => (c.aliases ?? []).length > 0)).toBe(true)
+  })
+})
 describe("applyBudget 档案计入角色 token", () => {
   function makePacket(overrides: Partial<ContextPacket> = {}): ContextPacket {
     return {

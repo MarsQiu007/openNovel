@@ -35,6 +35,7 @@ import {
   StoryArcTable,
   ArcBeatTable,
   normalizeStyleRules,
+  parseCharacterAliases,
   parseCharacterProfile,
   type CharacterProfile,
 } from "./session-store.js"
@@ -150,6 +151,8 @@ export type ActiveCharacter = {
   description: string
   /** 角色档案（character-profile）：容错解析后的结构，未建档为空对象/缺省 */
   profile?: CharacterProfile
+  /** 已登记称谓别名（如「大国母亲」「安老师」），与正式名指向同一人物 */
+  aliases?: string[]
   /** 当前所在位置 */
   location: string
   /** 当前情绪 */
@@ -617,7 +620,8 @@ function fallbackCharacterTokens(
   ]
     .filter((value): value is string => typeof value === "string")
     .join("")
-  return Math.ceil((char.name + char.role + char.description + profileText).length / 1.5)
+  const aliasesText = parseCharacterAliases(profile, char.name).join("")
+  return Math.ceil((char.name + char.role + char.description + profileText + aliasesText).length / 1.5)
 }
 
 /**
@@ -652,6 +656,7 @@ function selectFallbackActiveCharacters(
       role: char.role,
       description: char.description,
       profile,
+      aliases: parseCharacterAliases(profile, char.name),
       location: "",
       mood: "",
       summary: "",
@@ -716,11 +721,13 @@ export async function assembleSnapshot(
         .limit(1)
         .all()
       if (latestState && latestState.active === 1) {
+        const profile = parseCharacterProfile(char.profile)
         activeCharacters.push({
           name: char.name,
           role: char.role,
           description: char.description,
-          profile: parseCharacterProfile(char.profile),
+          profile,
+          aliases: parseCharacterAliases(profile, char.name),
           location: latestState.location,
           mood: latestState.mood,
           summary: latestState.summary,
@@ -996,6 +1003,9 @@ export function formatSnapshotToolOutput(
     lines.push("活跃角色：")
     for (const c of snapshot.activeCharacters) {
       lines.push(`- ${c.name}（${c.role}）：${c.description}`)
+      if (c.aliases && c.aliases.length > 0) {
+        lines.push(`  称谓：${c.aliases.join("、")}（与正式名 ${c.name} 指向同一人物）`)
+      }
       lines.push(...activeCharacterProfileLines(c))
       const stateParts = [c.location ? `位置：${c.location}` : "", c.mood ? `情绪：${c.mood}` : ""].filter(Boolean)
       if (stateParts.length > 0) lines.push(`  ${stateParts.join(" | ")}`)
@@ -1118,16 +1128,28 @@ export function formatSnapshotToolOutput(
     lines.push("═══ 命名角色白名单（硬约束）═══")
     lines.push("⚠️ 叙事主体必须使用以下正式角色名或明确绑定其称谓；章纲明确新增角色时除外。")
     for (const character of snapshot.characterBindingView.characters) {
-      const tags = [character.active ? "活跃" : null, character.outlineRelevant ? "章纲相关" : null].filter(Boolean)
+      const tags = [
+        character.active ? "活跃" : null,
+        character.outlineRelevant ? "章纲相关" : null,
+        character.aliases && character.aliases.length > 0 ? `称谓：${character.aliases.join("、")}` : null,
+      ].filter(Boolean)
       lines.push(`- ${character.name}${tags.length > 0 ? `（${tags.join("；")}）` : ""}`)
     }
-    if (snapshot.characterBindingView.kinshipBindings.length > 0) {
-      const bindings = snapshot.characterBindingView.kinshipBindings
-        .map((binding) => `${binding.term} → ${binding.characterName}`)
-        .join("；")
+    const aliasBindings = snapshot.characterBindingView.aliasBindings ?? []
+    if (aliasBindings.length > 0) {
+      const bindings = aliasBindings.map((binding) => `${binding.alias} → ${binding.characterName}`).join("；")
       lines.push(`称谓绑定：${bindings}`)
     }
-    if (snapshot.characterBindingView.ambiguousKinshipTerms.length > 0) {
+    if (snapshot.characterBindingView.kinshipBindings.length > 0) {
+      const kinshipBindings = snapshot.characterBindingView.kinshipBindings
+        .map((binding) => `${binding.term} → ${binding.characterName}`)
+        .join("；")
+      lines.push(`亲属称谓绑定：${kinshipBindings}`)
+    }
+    const ambiguousAliases = snapshot.characterBindingView.ambiguousAliases ?? []
+    if (ambiguousAliases.length > 0) {
+      lines.push(`未解析称谓：${[...ambiguousAliases, ...snapshot.characterBindingView.ambiguousKinshipTerms].join("、")}`)
+    } else if (snapshot.characterBindingView.ambiguousKinshipTerms.length > 0) {
       lines.push(`未解析称谓：${snapshot.characterBindingView.ambiguousKinshipTerms.join("、")}`)
     }
   }

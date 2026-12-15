@@ -97,6 +97,9 @@ export function renderSnapshotSection(snapshot: WriterSnapshot): string {
     lines.push("【活跃角色】")
     for (const c of snapshot.activeCharacters) {
       lines.push(`- ${c.name}（${c.role}）${c.description ? `：${c.description}` : ""}`)
+      if (c.aliases && c.aliases.length > 0) {
+        lines.push(`  称谓：${c.aliases.join("、")}（与正式名 ${c.name} 指向同一人物）`)
+      }
       lines.push(...activeCharacterProfileLines(c))
       const stateParts = [
         c.location ? `位置：${c.location}` : "",

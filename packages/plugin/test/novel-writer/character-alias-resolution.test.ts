@@ -35,7 +35,8 @@ import {
 } from "../../src/novel-writer/character-resolver.js"
 import { persistChapterMemoryTx } from "../../src/novel-writer/chapter-memory.js"
 import { applyContinuationBaseline } from "../../src/novel-writer/baseline.js"
-import { buildCharacterBindingView, resolveCharacterReference } from "../../src/novel-writer/drift-guards.js"
+import { buildCharacterBindingView, loadCharacterBindingView, resolveCharacterReference } from "../../src/novel-writer/drift-guards.js"
+import { formatSnapshotToolOutput } from "../../src/novel-writer/context.js"
 import { extractMentionedEntities } from "../../src/novel-writer/recall.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
@@ -413,5 +414,54 @@ describe("9.2 拆章角色名册与同指归并", () => {
     expect(cleanerAgent.prompt).toContain("【已有角色名册】")
     expect(cleanerAgent.prompt).toContain("同指复用硬规则")
     expect(cleanerAgent.prompt).toContain("fixed_text 正文仍严格保留原文称谓")
+  })
+})
+
+describe("快照白名单称谓绑定（9.4）", () => {
+  test("唯一别名进入称谓绑定，共享别名进入未解析称谓", async () => {
+    // 安香茹与周建国共享别名「老师」→ 唯一别名绑定正式角色，共享别名进入歧义列表
+    await seedAnXiangru()
+    db.update(CharacterTable).set({ profile: serializeCharacterProfile(mergeCharacterAliases(parseCharacterProfile(allCharacters()[0].profile), "安香茹", ["老师"])) }).where(eq(CharacterTable.name, "安香茹")).run()
+    db.insert(CharacterTable).values({
+      id: "char-zhou",
+      novel_id: NOVEL_ID,
+      name: "周建国",
+      profile: serializeCharacterProfile(mergeCharacterAliases({}, "周建国", ["老师"])),
+      description: "周老师。",
+    }).run()
+    const view = await loadCharacterBindingView(db, NOVEL_ID, "", [])
+    const output = formatSnapshotToolOutput(
+      {
+        novelTitle: "异称测试书",
+        genre: "现实",
+        synopsis: "",
+        activeCharacters: [],
+        departedCharacters: [],
+        volumeSummary: null,
+        recentChapterSummaries: [],
+        segmentSummaries: [],
+        plotThreads: [],
+        foreshadowing: [],
+        activeArcs: [],
+        styleGuide: null,
+        genreRules: [],
+        worldEntries: [],
+        volumeList: [],
+        relationships: view.relationships,
+        protectedRelationships: view.protectedRelationships,
+        relationshipContextTruncated: false,
+        characterBindingView: view,
+        worldEntryIndex: [],
+        recalledHistory: [],
+        chapterOutline: null,
+        prevChapterTail: null,
+        targetWordCount: null,
+        techniques: [],
+      },
+      { hooks: [] },
+    ).output
+    expect(output).toContain("称谓：大国母亲、安老师")
+    expect(output).toContain("称谓绑定：大国母亲 → 安香茹；安老师 → 安香茹")
+    expect(output).toContain("未解析称谓：老师")
   })
 })
