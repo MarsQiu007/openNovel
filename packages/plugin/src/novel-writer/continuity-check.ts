@@ -539,7 +539,7 @@ function checkRelationshipContinuity(ctx: CheckContext): ContinuityResult[] {
       relatedText: ctx.currentChapterContent,
     })
     const bindingView = buildCharacterBindingView({
-      characters: ctx.characters.map((character) => ({ id: character.id, name: character.name })),
+      characters: ctx.characters.map((character) => ({ id: character.id, name: character.name, profile: character.profile })),
       activeCharacterIds: ctx.characterStates.filter((state) => state.active === 1).map((state) => state.character_id),
       relatedText: ctx.currentChapterContent,
       relationships: ctx.relationships.map((row) => {

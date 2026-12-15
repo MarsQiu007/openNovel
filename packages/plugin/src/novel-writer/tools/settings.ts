@@ -11,6 +11,9 @@ import {
   CharacterTable,
   ForeshadowingTable,
   normalizeStyleRules,
+  mergeCharacterAliases,
+  normalizeCharacterName,
+  parseCharacterAliases,
   parseCharacterProfile,
   PlotThreadTable,
   RelationshipTable,
@@ -30,6 +33,11 @@ import { validateWorldCategory, WORLD_ENTRY_CATEGORY_HINT } from "../world-categ
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { SETTING_ENTITY_TYPES, resolveCharRef, resolveNovelId, searchSnippet } from "./shared.js"
+import {
+  buildCharacterNameAliasIndex,
+  collectIncomingAliases,
+  resolveCharacterByNameOrAlias,
+} from "../character-resolver.js"
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -104,7 +112,7 @@ function validateSettingStructures(settings: ReadonlyArray<{ type: string; data:
 export const settingsTools = {
   save_novel_settings: defineTool({
     description:
-      '批量保存小说设定到数据库。architect agent 专用：将世界观/伏笔/剧情线索/风格指南/角色/卷/关系等设定持久化。settings 为结构化数组，每项形如 {"type":"world_entry","data":{"title":"...","content":"..."}}。支持类型：character/world_entry/plot_thread/foreshadowing/style_guide/volume/relationship。style_guide 为单条覆盖写入（已存在则更新，否则插入）。character 先于 relationship 处理：character 可带 ref 字段（本地引用键），relationship 通过 char_a_ref/char_b_ref 引用已插入角色；也兼容 char_a_id/char_b_id 传 UUID 或姓名（同名歧义时需用 ref）。各类型 data 字段：style_guide={tone 基调,pov 视角,tense 时态,rules 写作规则（扁平字符串映射：值需为标量，嵌套对象按 父.子 展平、数组按索引展平）}；character={name,role,description,profile 可选档案对象（{appearance 身体特征,speech 说话习惯,tone 语气,personality 个性,mannerism 习惯动作,extensions 自定义KV}，值限字符串，整包替换语义）}；world_entry={category,title,content}；content 必须用 \\n\\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段；plot_thread={title,description,status,priority}；foreshadowing={content,state,planted_chapter_id}；volume={title,summary,order}；relationship={char_a_ref/char_a_id,char_b_ref/char_b_id,type,description}。\n\n' + SETTING_TEXT_FORMAT_RULE,
+      '批量保存小说设定到数据库。architect agent 专用：将世界观/伏笔/剧情线索/风格指南/角色/卷/关系等设定持久化。settings 为结构化数组，每项形如 {"type":"world_entry","data":{"title":"...","content":"..."}}。支持类型：character/world_entry/plot_thread/foreshadowing/style_guide/volume/relationship。style_guide 为单条覆盖写入（已存在则更新，否则插入）。character 先于 relationship 处理：character 可带 ref 字段（本地引用键），relationship 通过 char_a_ref/char_b_ref 引用已插入角色；也兼容 char_a_id/char_b_id 传 UUID 或姓名（同名歧义时需用 ref）。各类型 data 字段：style_guide={tone 基调,pov 视角,tense 时态,rules 写作规则（扁平字符串映射：值需为标量，嵌套对象按 父.子 展平、数组按索引展平）}；character={name,role,description,aliases 可选称谓别名（字符串或数组，登记同一人物的其他称呼，如 ["大国母亲","安老师"]）,profile 可选档案对象（{appearance 身体特征,speech 说话习惯,tone 语气,personality 个性,mannerism 习惯动作,extensions 自定义KV}，值限字符串，整包替换语义）}；world_entry={category,title,content}；content 必须用 \\n\\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段；plot_thread={title,description,status,priority}；foreshadowing={content,state,planted_chapter_id}；volume={title,summary,order}；relationship={char_a_ref/char_a_id,char_b_ref/char_b_id,type,description}。\n\n' + SETTING_TEXT_FORMAT_RULE,
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       settings: Schema.Array(
@@ -151,9 +159,14 @@ export const settingsTools = {
         throw toolFailure("param_error", `设定文本格式校验失败：\n${textErrors.join("\n")}`)
       }
       // Phase 1: 先插入所有 character，构建 ref->id 和 name->id[] 映射。
-      // relationship 依赖这些映射来解析角色引用，所以 character 必须先落库。
+      // 预加载本书全部既有角色（含称谓别名），使仅提交 relationship 的跨批次调用也能解析到既有角色。
+      const allCharacters: Array<{ id: string; name: string; role: string; description: string; profile: string | null }> = await db
+        .select({ id: CharacterTable.id, name: CharacterTable.name, role: CharacterTable.role, description: CharacterTable.description, profile: CharacterTable.profile })
+        .from(CharacterTable)
+        .where(eq(CharacterTable.novel_id, novelId))
+        .all()
       const refToId = new Map<string, string>()
-      const nameToIds = new Map<string, string[]>()
+      const nameToIds = buildCharacterNameAliasIndex(allCharacters)
       let count = 0
       const errors: string[] = []
       const impactIntents: { entityType: string; entityId: string; field: string; oldValue: string; newValue: string; reason: string }[] = []
@@ -162,24 +175,43 @@ export const settingsTools = {
         if (s.type !== "character") continue
         try {
           const d = s.data
-          const name = String(d.name ?? "")
+          const name = normalizeCharacterName(String(d.name ?? ""))
+          if (!name) {
+            errors.push(`第${i}条（character）：角色名不能为空`)
+            continue
+          }
           // 档案（character-profile）：data.profile 结构化对象，写入边界序列化一次；
           // 校验失败报错该条但不带档案落库，不阻断同批其余设定
-          let profileJson: string | undefined
+          let profileError: string | undefined
           if (d.profile !== undefined) {
-            const profileError = profileShapeError(d.profile, "profile")
+            profileError = profileShapeError(d.profile, "profile")
             if (profileError) {
               errors.push(`第${i}条（character「${name}」）：${profileError}`)
-            } else {
-              profileJson = serializeCharacterProfile(d.profile as CharacterProfile)
             }
           }
-          const [existing] = await db
-            .select({ id: CharacterTable.id, description: CharacterTable.description })
-            .from(CharacterTable)
-            .where(and(eq(CharacterTable.novel_id, novelId), eq(CharacterTable.name, name)))
-            .limit(1)
-            .all()
+          // 同人异称统一解析：归一化正式名或唯一别名命中即复用既有角色，共享别名报歧义不新建
+          const resolution = resolveCharacterByNameOrAlias(allCharacters, name)
+          if (resolution.status === "ambiguous") {
+            errors.push(`第${i}条（character「${name}」）：该名称/称谓同时匹配 ${resolution.candidates.length} 个既有角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义，请先合并重复角色`)
+            continue
+          }
+          const existing = resolution.status === "resolved" ? resolution.character : undefined
+
+          // 别名属于人物身份键：无论整包替换还是增量更新，均保留既有别名并合并新称谓
+          let nextProfile = existing ? parseCharacterProfile(existing.profile) : {}
+          if (d.profile !== undefined && !profileError) {
+            nextProfile = mergeCharacterAliases(
+              parseCharacterProfile(JSON.stringify(d.profile)),
+              existing?.name ?? name,
+              existing ? parseCharacterAliases(nextProfile, existing.name) : [],
+            )
+          }
+          const incomingAliases = collectIncomingAliases(d)
+          if (incomingAliases.length > 0) {
+            nextProfile = mergeCharacterAliases(nextProfile, existing?.name ?? name, incomingAliases)
+          }
+          const profileChanged = serializeCharacterProfile(nextProfile) !== (existing?.profile ?? "")
+          const profileJson = profileChanged ? serializeCharacterProfile(nextProfile) : undefined
 
           let id: string
           const requestedDesc = String(d.description ?? "")
@@ -189,15 +221,14 @@ export const settingsTools = {
           if (existing) {
             id = existing.id
             const oldDesc = existing.description
-            if (oldDesc !== effectiveDesc) impactIntents.push({ entityType: "character", entityId: id, field: "description", oldValue: oldDesc, newValue: effectiveDesc, reason: `角色「${name}」描述批量更新` })
+            if (oldDesc !== effectiveDesc) impactIntents.push({ entityType: "character", entityId: id, field: "description", oldValue: oldDesc, newValue: effectiveDesc, reason: `角色「${existing.name}」描述批量更新` })
             if (oldDesc.length > 0 && effectiveDesc.length < oldDesc.length * 0.5) {
               errors.push(
-                `角色「${name}」新描述(${effectiveDesc.length}字)比旧描述(${oldDesc.length}字)短超过一半，已跳过更新保留原文`,
+                `角色「${existing.name}」新描述(${effectiveDesc.length}字)比旧描述(${oldDesc.length}字)短超过一半，已跳过更新保留原文`,
               )
               count++
               const ref = d.ref ? String(d.ref) : ""
               if (ref) refToId.set(ref, id)
-              if (name) nameToIds.set(name, [...(nameToIds.get(name) ?? []), id])
               continue
             }
             if (oldDesc.length > 0 && effectiveDesc.length < oldDesc.length) {
@@ -206,30 +237,38 @@ export const settingsTools = {
             await db
               .update(CharacterTable)
               .set({
-                role: String(d.role ?? ""),
+                role: typeof d.role === "string" && d.role.trim() ? d.role : existing.role,
                 description: effectiveDesc,
                 ...(profileJson !== undefined ? { profile: profileJson } : {}),
               })
               .where(eq(CharacterTable.id, id))
               .run()
+            if (profileJson !== undefined) existing.profile = profileJson
+            if (effectiveDesc !== oldDesc) existing.description = effectiveDesc
           } else {
             id = crypto.randomUUID()
+            const role = String(d.role ?? "")
             await db
               .insert(CharacterTable)
               .values({
                 id,
                 novel_id: novelId,
                 name,
-                role: String(d.role ?? ""),
+                role,
                 description: effectiveDesc,
                 ...(profileJson !== undefined ? { profile: profileJson } : {}),
               })
               .run()
+            allCharacters.push({ id, name, role, description: effectiveDesc, profile: profileJson ?? "" })
+          }
+          for (const key of buildCharacterNameAliasIndex([{ id, name, profile: profileJson ?? existing?.profile ?? "" }]).keys()) {
+            const list = nameToIds.get(key) ?? []
+            if (!list.includes(id)) list.push(id)
+            nameToIds.set(key, list)
           }
           count++
           const ref = d.ref ? String(d.ref) : ""
           if (ref) refToId.set(ref, id)
-          if (name) nameToIds.set(name, [...(nameToIds.get(name) ?? []), id])
           await scanReferences(db, novelId, "character", id, "description", effectiveDesc)
         } catch (err) {
           errors.push(`第${i}条：${err instanceof Error ? err.message : String(err)}`)

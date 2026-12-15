@@ -19,6 +19,7 @@ import {
   type Tx,
 } from "./session-store.js"
 import { syncChapterSummaryFts } from "./state-commit.js"
+import { resolveCharacterByNameOrAlias } from "./character-resolver.js"
 
 export const chapterMemorySchema = Schema.Struct({
   summary: Schema.String.annotate({ description: "本章摘要（150-250 字，不超过 300 字）" }),
@@ -264,15 +265,15 @@ export function persistChapterMemoryTx(
   }
 
   const characters = tx
-    .select({ id: CharacterTable.id, name: CharacterTable.name })
+    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
     .from(CharacterTable)
     .where(eq(CharacterTable.novel_id, novelId))
     .all()
-  const characterIdByName = new Map(characters.map((c) => [c.name, c.id]))
   let stateCount = 0
   for (const state of memory.character_states) {
-    const characterId = characterIdByName.get(state.name)
-    if (characterId === undefined) continue
+    const resolution = resolveCharacterByNameOrAlias(characters, state.name)
+    if (resolution.status !== "resolved") continue
+    const characterId = resolution.character.id
     const existing = tx
       .select({ id: CharacterStateTable.id })
       .from(CharacterStateTable)

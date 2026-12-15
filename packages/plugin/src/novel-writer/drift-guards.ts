@@ -12,7 +12,15 @@ import {
   type ProtectedKinshipBinding,
   type ProtectedRelationship,
 } from "./relationship-context.js"
-import { CharacterTable, CharacterStateTable, RelationshipTable, getDb } from "./session-store.js"
+import {
+  CharacterTable,
+  CharacterStateTable,
+  normalizeCharacterName,
+  parseCharacterAliases,
+  parseCharacterProfile,
+  RelationshipTable,
+  getDb,
+} from "./session-store.js"
 
 type Db = ReturnType<typeof getDb>
 
@@ -22,6 +30,15 @@ export type NamedCharacterBinding = {
   name: string
   active: boolean
   outlineRelevant: boolean
+  /** 已登记称谓别名（如「大国母亲」「安老师」），与正式名指向同一角色 */
+  aliases?: string[]
+}
+
+/** 唯一称谓别名绑定 */
+export type CharacterAliasBinding = {
+  alias: string
+  characterId: string
+  characterName: string
 }
 
 /** writer、auditor 和状态提交共用的角色绑定视图 */
@@ -31,6 +48,8 @@ export type CharacterBindingView = {
   protectedRelationships: ProtectedRelationship[]
   kinshipBindings: ProtectedKinshipBinding[]
   ambiguousKinshipTerms: string[]
+  aliasBindings?: CharacterAliasBinding[]
+  ambiguousAliases?: string[]
 }
 
 /** 角色引用解析结果 */
@@ -60,19 +79,25 @@ export function isKinshipTerm(term: string): boolean {
 
 /** 去除重复角色，同时保留活跃与章纲相关信号 */
 export function buildCharacterBindingView(input: {
-  characters: Array<{ id: string; name: string }>
+  characters: Array<{ id: string; name: string; profile?: string | null; aliases?: string[] }>
   activeCharacterIds: string[]
   relatedText: string
   relationships: RelationshipSummary[]
   protectedRelationships: ProtectedRelationship[]
 }): CharacterBindingView {
   const activeIds = new Set(input.activeCharacterIds)
-  const characters = input.characters.map((character) => ({
-    id: character.id,
-    name: character.name,
-    active: activeIds.has(character.id),
-    outlineRelevant: character.name.length > 0 && input.relatedText.includes(character.name),
-  }))
+  const characters = input.characters.map((character) => {
+    const aliases = character.aliases ?? parseCharacterAliases(parseCharacterProfile(character.profile), character.name)
+    return {
+      id: character.id,
+      name: character.name,
+      active: activeIds.has(character.id),
+      outlineRelevant:
+        (character.name.length > 0 && input.relatedText.includes(character.name)) ||
+        aliases.some((alias) => alias.length > 0 && input.relatedText.includes(alias)),
+      ...(aliases.length > 0 ? { aliases } : {}),
+    }
+  })
 
   const bindingCandidates = new Map<string, Map<string, string>>()
   for (const relationship of input.protectedRelationships) {
@@ -94,12 +119,37 @@ export function buildCharacterBindingView(input: {
     }
   }
 
+  // 正式名优先于别名：若某称谓恰为另一角色正式名，正式名解析已唯一命中，不再计入别名歧义
+  const formalNames = new Set(characters.map((c) => normalizeCharacterName(c.name)).filter(Boolean))
+  const aliasCandidates = new Map<string, Map<string, string>>()
+  for (const character of characters) {
+    for (const alias of character.aliases ?? []) {
+      const key = normalizeCharacterName(alias)
+      if (!key || formalNames.has(key)) continue
+      const byId = aliasCandidates.get(key) ?? new Map<string, string>()
+      byId.set(character.id, character.name)
+      aliasCandidates.set(key, byId)
+    }
+  }
+  const aliasBindings: CharacterAliasBinding[] = []
+  const ambiguousAliases: string[] = []
+  for (const [alias, byId] of aliasCandidates) {
+    if (byId.size === 1) {
+      const [characterId, characterName] = [...byId.entries()][0]
+      aliasBindings.push({ alias, characterId, characterName })
+    } else {
+      ambiguousAliases.push(alias)
+    }
+  }
+
   return {
     characters,
     relationships: input.relationships,
     protectedRelationships: input.protectedRelationships,
     kinshipBindings,
     ambiguousKinshipTerms: [...new Set([...input.protectedRelationships.flatMap((r) => r.unresolvedKinshipTerms), ...ambiguousKinshipTerms])],
+    aliasBindings,
+    ambiguousAliases,
   }
 }
 
@@ -110,7 +160,7 @@ export async function loadCharacterBindingView(
   relatedText: string,
   activeCharacterIds: string[] = [],
 ): Promise<CharacterBindingView> {
-  const characters = await db.select({ id: CharacterTable.id, name: CharacterTable.name }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all()
+  const characters = await db.select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all()
   const characterIds = new Set(characters.map((c) => c.id))
   // 该表没有 novel_id 列，改为按角色 ID 在 SQL 层过滤，避免全表扫描后在内存里丢弃
   const states =
@@ -157,7 +207,7 @@ export async function loadFullCharacterBindingView(db: Db, novelId: string, rela
 
 /**
  * 解析 observer 提交的角色引用。
- * 优先级：既有 UUID → 唯一姓名 → 唯一亲属称谓；无法唯一解析时保守返回未解析。
+ * 优先级：既有 UUID → 唯一亲属称谓 → 归一化正式名 → 唯一称谓别名；无法唯一解析时保守返回未解析。
  */
 export function resolveCharacterReference(
   view: CharacterBindingView,
@@ -174,13 +224,21 @@ export function resolveCharacterReference(
     return { status: "unresolved", reason: `称谓“${term.trim()}”没有唯一绑定的既有角色` }
   }
 
-  const name = input.name?.trim()
-  if (name) {
-    const byName = view.characters.filter((character) => character.name === name)
+  const rawName = input.name?.trim()
+  if (rawName) {
+    const name = normalizeCharacterName(rawName)
+    const byName = view.characters.filter((character) => normalizeCharacterName(character.name) === name)
     if (byName.length === 1) return { status: "resolved", characterId: byName[0].id, characterName: byName[0].name }
-    if (byName.length > 1) return { status: "unresolved", reason: `角色名“${name}”存在多个既有角色候选` }
+    if (byName.length > 1) return { status: "unresolved", reason: `角色名“${rawName}”存在多个既有角色候选` }
+    if (view.ambiguousAliases?.includes(name)) {
+      return { status: "unresolved", reason: `称谓“${rawName}”存在多个既有角色候选` }
+    }
+    const byAlias = (view.aliasBindings ?? []).filter((binding) => binding.alias === name)
+    if (byAlias.length === 1) {
+      return { status: "resolved", characterId: byAlias[0].characterId, characterName: byAlias[0].characterName }
+    }
   }
-  return { status: "unresolved", reason: "既有 UUID、姓名和亲属称谓均无法唯一解析" }
+  return { status: "unresolved", reason: "既有 UUID、姓名和称谓均无法唯一解析" }
 }
 
 function sentences(text: string): string[] {

@@ -6,7 +6,7 @@
  */
 import { desc, eq } from "drizzle-orm"
 import type { StoryArcSummary } from "../context.js"
-import { ChapterVersionTable, getDb, NovelTable } from "../session-store.js"
+import { ChapterVersionTable, getDb, normalizeCharacterName, NovelTable } from "../session-store.js"
 
 export const SETTING_ENTITY_TYPES = [
   "character",
@@ -95,7 +95,7 @@ export function resolveCharRef(
   const raw = d[`${prefix}_id`]
   if (typeof raw === "string" && raw) {
     if (raw.length === 36 && raw.includes("-")) return { id: raw }
-    const ids = nameToIds.get(raw)
+    const ids = nameToIds.get(normalizeCharacterName(raw))
     if (ids && ids.length === 1) return { id: ids[0] }
     if (ids && ids.length > 1) return { error: `姓名 "${raw}" 匹配到 ${ids.length} 个角色，存在歧义，请使用 ref` }
     return { error: `姓名 "${raw}" 未匹配到任何角色` }

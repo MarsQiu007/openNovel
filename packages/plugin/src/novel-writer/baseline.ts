@@ -21,6 +21,7 @@ import {
   type Db,
 } from "./session-store.js"
 import { updateTechniqueScope } from "./technique-store.js"
+import { resolveCharacterByNameOrAlias } from "./character-resolver.js"
 import { TechniqueTable } from "./session-store.js"
 
 /** 全书基线蒸馏输入语料总字数硬上限（章节摘要 + 代表章节抽样 + 线索合计）。 */
@@ -484,12 +485,12 @@ export function applyContinuationBaseline(
     }
 
     const characters = tx.select().from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all()
-    const charByName = new Map(characters.map((c) => [c.name, c]))
     let charactersUpdated = 0
     let quotesDropped = 0
     for (const item of distilled.characters) {
-      const row = charByName.get(item.name)
-      if (!row) continue
+      const resolution = resolveCharacterByNameOrAlias(characters, item.name)
+      if (resolution.status !== "resolved") continue
+      const row = resolution.character
       const profile: CharacterProfile = parseCharacterProfile(row.profile)
       let changed = false
       for (const dim of CHARACTER_PROFILE_DIMENSIONS) {
@@ -515,8 +516,9 @@ export function applyContinuationBaseline(
 
     let finalStatesWritten = 0
     for (const state of distilled.final_states) {
-      const row = charByName.get(state.name)
-      if (!row) continue
+      const stateResolution = resolveCharacterByNameOrAlias(characters, state.name)
+      if (stateResolution.status !== "resolved") continue
+      const row = stateResolution.character
       const existingState = tx
         .select({ id: CharacterStateTable.id })
         .from(CharacterStateTable)

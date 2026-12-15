@@ -20,6 +20,8 @@ import {
   WorldEntryTable,
   PlotThreadTable,
   ForeshadowingTable,
+  parseCharacterAliases,
+  parseCharacterProfile,
   resolveChapterOutline,
 } from "./session-store.js"
 import type { RecalledHistoryItem, WorldEntrySummary, WorldEntryIndexItem, ContextPacket } from "./context.js"
@@ -69,7 +71,7 @@ export async function extractMentionedEntities(
   outlineText: string,
 ): Promise<MentionedEntities> {
   const [characters, worldEntries, plotThreads, foreshadows] = await Promise.all([
-    db.select({ id: CharacterTable.id, name: CharacterTable.name }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all(),
+    db.select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all(),
     db.select({ id: WorldEntryTable.id, title: WorldEntryTable.title }).from(WorldEntryTable).where(eq(WorldEntryTable.novel_id, novelId)).all(),
     db.select({ id: PlotThreadTable.id, title: PlotThreadTable.title }).from(PlotThreadTable).where(eq(PlotThreadTable.novel_id, novelId)).all(),
     db.select({ id: ForeshadowingTable.id, content: ForeshadowingTable.content }).from(ForeshadowingTable).where(eq(ForeshadowingTable.novel_id, novelId)).all(),
@@ -89,6 +91,14 @@ export async function extractMentionedEntities(
     if (c.name.length >= 2 && text.includes(c.name)) {
       result.characterIds.push(c.id)
       result.names.push(c.name)
+      continue
+    }
+    const matchedAlias = parseCharacterAliases(parseCharacterProfile(c.profile), c.name).find(
+      (alias) => alias.length >= 2 && text.includes(alias),
+    )
+    if (matchedAlias) {
+      result.characterIds.push(c.id)
+      result.names.push(matchedAlias)
     }
   }
   for (const w of worldEntries) {
@@ -494,13 +504,16 @@ export async function recallByQuery(
   // 短查询或 FTS 无结果时，用实体名匹配 entity_refs
   if (results.length === 0) {
     const entities = await Promise.all([
-      db.select({ id: CharacterTable.id, name: CharacterTable.name }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all(),
+      db.select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile }).from(CharacterTable).where(eq(CharacterTable.novel_id, novelId)).all(),
       db.select({ id: WorldEntryTable.id, title: WorldEntryTable.title }).from(WorldEntryTable).where(eq(WorldEntryTable.novel_id, novelId)).all(),
     ])
-    const matchedNames = [...entities[0], ...entities[1]].filter((e) => {
-      const name = "name" in e ? e.name : e.title
-      return name.length >= 2 && query.includes(name)
-    })
+    const matchedNames = [
+      ...entities[0].filter((c) => {
+        if (c.name.length >= 2 && query.includes(c.name)) return true
+        return parseCharacterAliases(parseCharacterProfile(c.profile), c.name).some((alias) => alias.length >= 2 && query.includes(alias))
+      }),
+      ...entities[1].filter((w) => w.title.length >= 2 && query.includes(w.title)),
+    ]
 
     if (matchedNames.length > 0) {
       const targetIds = matchedNames.map((e) => e.id)
@@ -576,7 +589,7 @@ export async function assembleWriterSnapshot(
 
   // P1: 出场角色筛选（有命中则只列出场角色，否则保留全部）
   const allChars = await db
-    .select({ id: CharacterTable.id, name: CharacterTable.name })
+    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
     .from(CharacterTable)
     .where(eq(CharacterTable.novel_id, novelId))
     .all()
