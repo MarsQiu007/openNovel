@@ -8,9 +8,9 @@
 
 ## 2. 单章派生记忆与导入管线贯通（plugin）
 
-- [ ] 2.1 扩展 AI 拆章 `cleaner` 提示词与输出解析：新增可选 `chapter_memory`（summary/key_events/char_changes/spine/character_states/profile_clues/style_clues），设定条数与字数上限，并将技法 `scope` 规则改为「仅成人专用写法标 adult，存疑通用写法标 general」；验证合法输出解析、非法/缺失 `chapter_memory` 降级不阻塞落章。
-- [ ] 2.2 在 AI 拆章落章事务与快速拆章「AI 整理」章节单元中落库 `chapter_memory`（摘要带正文指纹、主轴按书+章幂等替换、末状态按书+角色+章幂等写入、线索存入 `baseline_clues`），保持设定收件箱与清理修订审阅门禁不变；验证单读产出直接可查、重复整理不重复插入。
-- [ ] 2.3 扩展 `rebuildChapterDerivedData` 的 observer 重建契约，在重建章节摘要与主轴时同步补齐本章角色状态与 `baseline_clues`；验证手动编辑同步与升级重建两条路径均产出完整派生记忆，且在 `packages/plugin` 通过 `bun typecheck`、oxlint 与拆章/重建聚焦单测。
+- [x] 2.1 扩展 AI 拆章 `cleaner` 提示词与输出解析：新增可选 `chapter_memory`（summary/key_events/char_changes/spine/character_states/profile_clues/style_clues），设定条数与字数上限，并将技法 `scope` 规则改为「仅成人专用写法标 adult，存疑通用写法标 general」；验证合法输出解析、非法/缺失 `chapter_memory` 降级不阻塞落章。
+- [x] 2.2 在 AI 拆章落章事务与快速拆章「AI 整理」章节单元中落库 `chapter_memory`（摘要带正文指纹、主轴按书+章幂等替换、末状态按书+角色+章幂等写入、线索存入 `baseline_clues`），保持设定收件箱与清理修订审阅门禁不变；验证单读产出直接可查、重复整理不重复插入。
+- [x] 2.3 扩展 `rebuildChapterDerivedData` 的 observer 重建契约，在重建章节摘要与主轴时同步补齐本章角色状态与 `baseline_clues`；验证手动编辑同步与升级重建两条路径均产出完整派生记忆，且在 `packages/plugin` 通过 `bun typecheck`、oxlint 与拆章/重建聚焦单测。
 
 ## 3. 全书续写基线蒸馏与升级收尾编排（plugin + opennovel）
 
