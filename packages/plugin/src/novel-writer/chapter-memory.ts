@@ -13,6 +13,7 @@ import {
   ChapterSummaryTable,
   computeFingerprint,
   ensureSegmentSummaries,
+  NovelTable,
   scanEntityReferencesTx,
   StorySpineEntryTable,
   type Tx,
@@ -174,6 +175,39 @@ export function normalizeChapterMemory(raw: unknown, chapterContent: string): Ch
  * 事务内幂等落库单章派生记忆：按章替换摘要与主轴、按（角色+章）upsert 状态、
  * 刷新实体引用、已关闭段摘要与摘要 FTS。调用方须已处于 withTransaction 内。
  */
+/**
+ * 同步刷新 novels.story_spine 兼容渲染缓存（与 state-commit 的「第N章：摘要」格式同构）。
+ * 同章重跑锚点内替换保证幂等；乱序补写按章号插入到首个更大章号块之前；
+ * 用户手写的无「第N章：」锚点主轴文本保留在最前，不被覆盖。
+ */
+function upsertStorySpineCacheTx(tx: Tx, novelId: string, chapterOrder: number, summary: string): void {
+  const trimmed = summary.trim()
+  if (chapterOrder <= 0 || !trimmed) return
+  const [novel] = tx.select({ story_spine: NovelTable.story_spine }).from(NovelTable).where(eq(NovelTable.id, novelId)).all()
+  const current = novel?.story_spine ?? ""
+  const entry = `第${chapterOrder}章：${trimmed.slice(0, 120)}\n`
+  const blockPattern = new RegExp(`第${chapterOrder}章：[\\s\\S]*?(?=第\\d+章：|$)`)
+  let updated: string
+  if (blockPattern.test(current)) {
+    updated = current.replace(blockPattern, entry)
+  } else {
+    let insertAt = -1
+    for (const match of current.matchAll(/第(\d+)章：/g)) {
+      if (Number(match[1]) > chapterOrder && match.index !== undefined) {
+        insertAt = match.index
+        break
+      }
+    }
+    if (insertAt >= 0) {
+      updated = current.slice(0, insertAt) + entry + current.slice(insertAt)
+    } else {
+      const separator = current.length > 0 && !current.endsWith("\n") ? "\n" : ""
+      updated = current + separator + entry
+    }
+  }
+  tx.update(NovelTable).set({ story_spine: updated }).where(eq(NovelTable.id, novelId)).run()
+}
+
 export function persistChapterMemoryTx(
   tx: Tx,
   input: {
@@ -263,6 +297,7 @@ export function persistChapterMemoryTx(
     stateCount++
   }
 
+  upsertStorySpineCacheTx(tx, novelId, chapterOrder, memory.summary)
   scanEntityReferencesTx(tx, novelId, "chapter", chapterId, "content", chapterContent)
   ensureSegmentSummaries(tx, novelId, chapterOrder)
   syncChapterSummaryFts(tx, novelId, chapterId)
