@@ -17,6 +17,7 @@ import {
   type Db,
 } from "./index.js"
 import { computeFingerprint } from "./manual-edit-sync.js"
+import { parseCharacterAliases, parseCharacterProfile } from "./profile.js"
 import { withTransaction, type Tx } from "./tx.js"
 
 /**
@@ -47,7 +48,7 @@ export function scanEntityReferencesTx(
   if (!content) return 0
 
   const characters = tx
-    .select({ id: CharacterTable.id, name: CharacterTable.name })
+    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
     .from(CharacterTable)
     .where(eq(CharacterTable.novel_id, novelId))
     .all()
@@ -62,8 +63,13 @@ export function scanEntityReferencesTx(
     .where(eq(PlotThreadTable.novel_id, novelId))
     .all()
 
+  const characterEntities = characters.flatMap((c) => {
+    const candidates = [c.name, ...parseCharacterAliases(parseCharacterProfile(c.profile), c.name)]
+    const matched = candidates.find((name) => name.length >= 2 && content.includes(name))
+    return matched ? [{ type: "character", id: c.id, name: matched }] : []
+  })
   const entities = [
-    ...characters.map((c) => ({ type: "character", id: c.id, name: c.name })),
+    ...characterEntities,
     ...worldEntries.map((w) => ({ type: "world_entry", id: w.id, name: w.title })),
     ...plotThreads.map((p) => ({ type: "plot_thread", id: p.id, name: p.title })),
   ]

@@ -83,3 +83,74 @@ export function serializeCharacterProfile(profile?: CharacterProfile | null): st
   if (Object.keys(clean).length === 0) return ""
   return JSON.stringify(clean)
 }
+
+/** 角色称谓别名在 profile.extensions 中的存储键（分号分隔字符串，值限字符串以兼容既有档案契约）。 */
+export const CHARACTER_ALIASES_KEY = "aliases"
+
+/**
+ * 角色名归一化：去除首尾空白、成对首尾引号/书名号，并折叠内部连续空白。
+ * 仅做无损格式归一，不做子串或语义猜测，避免误并不同人物。
+ */
+export function normalizeCharacterName(name: string): string {
+  let text = name.trim().replace(/\s+/g, " ")
+  const pairs: Record<string, string> = { "「": "」", "『": "』", "“": "”", '"': '"', "'": "'", "《": "》", "（": "）", "(": ")" }
+  let changed = true
+  while (changed && text.length >= 2) {
+    changed = false
+    const close = pairs[text[0]]
+    if (close && text.endsWith(close)) {
+      text = text.slice(1, -1).trim()
+      changed = true
+    }
+  }
+  return text
+}
+
+/** 解析角色档案中的称谓别名（兼容 aliases 与历史「称谓」键；剔除空项、重复项与正式名本身）。 */
+export function parseCharacterAliases(
+  profile: CharacterProfile | null | undefined,
+  canonicalName?: string,
+): string[] {
+  const ext = profile?.extensions
+  if (!ext) return []
+  const canonical = canonicalName ? normalizeCharacterName(canonicalName) : ""
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of [ext[CHARACTER_ALIASES_KEY], ext["称谓"]]) {
+    if (typeof raw !== "string" || !raw.trim()) continue
+    for (const part of raw.split(/[；;，,、\n]+/)) {
+      const alias = normalizeCharacterName(part)
+      if (!alias || alias === canonical || seen.has(alias)) continue
+      seen.add(alias)
+      out.push(alias)
+    }
+  }
+  return out
+}
+
+/** 合并称谓别名到角色档案（不改动既有核心维度与其他扩展键；无有效新增时原样返回）。 */
+export function mergeCharacterAliases(
+  profile: CharacterProfile | undefined,
+  canonicalName: string,
+  incoming: Iterable<string>,
+): CharacterProfile {
+  const base = profile ?? {}
+  const existing = parseCharacterAliases(base, canonicalName)
+  const merged = [...existing]
+  const seen = new Set(existing)
+  const canonical = normalizeCharacterName(canonicalName)
+  for (const item of incoming) {
+    const alias = normalizeCharacterName(item)
+    if (!alias || alias === canonical || seen.has(alias)) continue
+    seen.add(alias)
+    merged.push(alias)
+  }
+  if (merged.length === existing.length) return base
+  return {
+    ...base,
+    extensions: {
+      ...base.extensions,
+      [CHARACTER_ALIASES_KEY]: merged.join("；"),
+    },
+  }
+}
