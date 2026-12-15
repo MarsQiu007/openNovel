@@ -20,9 +20,9 @@
 
 ## 4. 存量技法性质重判与流水线注入对齐（plugin + server + app）
 
-- [ ] 4.1 修正 `save_technique` / `save_chapter_techniques` 工具描述中的 `scope` 判定口径，实现批量 `rescopeTechniques`（每批 10 条，仅保留成人专用 `adult`，其余改 `general`）及 agent 触发工具/入口；验证重判后证据、状态、置信度与使用次数不变。
-- [ ] 4.2 修正 `pipeline` 步骤 2.5 提示词：明确缺省为注入开启、仅显式 `technique_injection=false` 进入 shadow，直接续写请求同样必须评估并调用 `confirm_techniques`；验证提示词与运行时配置缺省行为一致。
-- [ ] 4.3 在技法库面板展示被过滤的 adult 技法数量并提供「重判内容性质」操作与结果反馈（文案进入既有 locale 体系）；在受影响包运行 `bun typecheck`、oxlint 与技法/面板聚焦测试。
+- [x] 4.1 修正 `save_technique` / `save_chapter_techniques` 工具描述中的 `scope` 判定口径，实现批量 `rescopeTechniques`（每批 10 条，仅保留成人专用 `adult`，其余改 `general`）及 agent 触发工具/入口；验证重判后证据、状态、置信度与使用次数不变。
+- [x] 4.2 修正 `pipeline` 步骤 2.5 提示词：明确缺省为注入开启、仅显式 `technique_injection=false` 进入 shadow，直接续写请求同样必须评估并调用 `confirm_techniques`；验证提示词与运行时配置缺省行为一致。
+- [x] 4.3 在技法库面板展示被过滤的 adult 技法数量并提供「重判内容性质」操作与结果反馈（遵循 app 目录约束使用内联简体中文、不修改 i18n locale 文件）；在受影响包运行 `bun typecheck`、oxlint 与技法/面板聚焦测试。
 
 ## 5. 快照活跃角色回退与文风锚点预算（plugin）
 
@@ -38,7 +38,7 @@
 
 - [ ] 7.1 同步升级状态/成本预估公开契约与 HttpApi（含 `aiBaselineCalls`、`aiTechniqueBatches` 与 Phase 3 进度），在 `packages/opennovel` 注册/更新 httpapi-exercise 场景；验证缺失目标场景断言 404 且不添加 `.mutating()`。
 - [ ] 7.2 在 `packages/client` 运行 `bun run generate` 并执行生成物一致性检查，确认未手改 `src/generated` 与 `src/generated-effect`。
-- [ ] 7.3 更新 `upgrade-banner.tsx` 展示续写基线蒸馏与技法重判预估及收尾阶段进度，新增用户可见文案接入既有 locale 体系（zh/en/zht），运行 app 升级横幅与技法面板测试及 `bun typecheck`、oxlint。
+- [ ] 7.3 更新 `upgrade-banner.tsx` 展示续写基线蒸馏与技法重判预估及收尾阶段进度，新增用户可见文案遵循 app 目录约束使用内联简体中文、不修改 i18n locale 文件，运行 app 升级横幅与技法面板测试及 `bun typecheck`、oxlint。
 
 ## 8. 集成验收与推送前质量门
 
