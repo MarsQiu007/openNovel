@@ -9,6 +9,7 @@ import {
   Technique,
   TechniqueDetail,
   TechniqueInjection,
+  TechniqueRescopeResult,
   UpdateTechniqueInput,
 } from "@opennovel-ai/schema/technique"
 import { Schema } from "effect"
@@ -99,6 +100,21 @@ export const TechniqueGroup = HttpApiGroup.make("server.technique")
           identifier: "v2.technique.config.set",
           summary: "更新技法配置",
           description: "更新 .novel/config.json 的技法注入开关（technique_injection）。",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("technique.rescope", `${root}/rescope`, {
+      query: LocationQuery,
+      success: TechniqueRescopeResult,
+      error: TechniqueValidationError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "v2.technique.rescope",
+          summary: "重判技法内容性质",
+          description: "将当前书籍库中未重判的受限分级技法加入后台队列，批量重判内容性质；仅保留成人专用技法，其余改回通用写法，证据与置信度不变。",
         }),
       ),
   )

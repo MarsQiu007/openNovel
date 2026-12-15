@@ -20,6 +20,7 @@ import {
   getUpgradeGate,
   BOOK_BASELINE_ENTITY,
   BOOK_BASELINE_FIELD,
+  TECHNIQUE_SCOPE_FIELD,
   type Tx,
 } from "@opennovel-ai/novel-store"
 
@@ -30,7 +31,7 @@ export interface ManualEditSyncHandler {
   /** 处理正式设定同步（引用扫描、影响任务生成） */
   handleSettingChange?(novelId: string, entity: string, entityId: string, fingerprint: string): Promise<void>
   /** 处理书籍级续写基线蒸馏与存量技法性质重判（Phase 3） */
-  handleBookBaseline?(directory: string | null | undefined, novelId: string, fingerprint: string): Promise<void>
+  handleBookBaseline?(directory: string | null | undefined, novelId: string, fingerprint: string, field?: string): Promise<void>
 }
 
 const handlers = new Map<string, ManualEditSyncHandler>()
@@ -149,9 +150,9 @@ export async function processSyncQueue(
           // 诚实性：升级任务禁止无 handler 的确定性 fallback（不得伪造已同步）
           throw new Error("observer 重建 handler 未注册，升级任务未执行（未重建不得标记已同步）")
         }
-      } else if (entry.entity === BOOK_BASELINE_ENTITY && entry.field === BOOK_BASELINE_FIELD) {
+      } else if (entry.entity === BOOK_BASELINE_ENTITY && (entry.field === BOOK_BASELINE_FIELD || entry.field === TECHNIQUE_SCOPE_FIELD)) {
         if (handler?.handleBookBaseline) {
-          await handler.handleBookBaseline(directory, entry.novel_id, entry.source_fingerprint ?? "")
+          await handler.handleBookBaseline(directory, entry.novel_id, entry.source_fingerprint ?? "", entry.field)
         } else if (entry.source === "upgrade") {
           throw new Error("续写基线 handler 未注册，升级收尾未执行（未蒸馏不得标记已同步）")
         }

@@ -101,3 +101,11 @@ export const TechniqueInjection = Schema.Struct({
   description: "项目级技法注入开关；false 表示保持 shadow 模式",
 })
 export interface TechniqueInjection extends Schema.Schema.Type<typeof TechniqueInjection> {}
+
+export const TechniqueRescopeResult = Schema.Struct({
+  /** 是否新入队或重新激活了重判任务。 */
+  queued: Schema.Boolean,
+  /** 当前待重判的受限分级技法条数。 */
+  pendingCount: Schema.Int,
+}).annotate({ identifier: "Novel.TechniqueRescopeResult" })
+export interface TechniqueRescopeResult extends Schema.Schema.Type<typeof TechniqueRescopeResult> {}

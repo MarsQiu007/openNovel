@@ -31,6 +31,8 @@ export function computeFingerprint(content: string): string {
 /** 书籍级续写基线同步条目（import-continuation-consistency Phase 3）：entity / field 固定取值。 */
 export const BOOK_BASELINE_ENTITY = "novel"
 export const BOOK_BASELINE_FIELD = "continuation_baseline"
+/** 书籍级技法内容性质重判队列 field。 */
+export const TECHNIQUE_SCOPE_FIELD = "technique_scope"
 
 /** 手动编辑同步请求。 */
 export interface ManualEditSyncRequest {

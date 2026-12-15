@@ -223,7 +223,7 @@ function countUnreviewedAdultTechniques(db: Db, novelId: string): number {
     .from(TechniqueTable)
     .where(
       and(
-        eq(TechniqueTable.novel_id, novelId),
+        or(isNull(TechniqueTable.novel_id), eq(TechniqueTable.novel_id, novelId)),
         eq(TechniqueTable.scope, "adult"),
         isNull(TechniqueTable.scope_reviewed_at),
       ),

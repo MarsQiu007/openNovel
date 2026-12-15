@@ -10,13 +10,14 @@ import { tmpdir } from "os"
 const root = join(tmpdir(), `opennovel-technique-handler-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
 const directory = join(root, "project")
 
-import { closeDb, getDb, TechniqueFeedbackTable, TechniqueTable } from "@opennovel-ai/novel-store"
+import { closeDb, getDb, NovelTable, querySyncStatus, TechniqueFeedbackTable, TechniqueTable } from "@opennovel-ai/novel-store"
 import {
   createTechniqueForDirectory,
   deleteTechniqueForDirectory,
   getTechniqueForDirectory,
   listTechniquesForDirectory,
   readTechniqueConfigForDirectory,
+  rescopeTechniquesForDirectory,
   updateTechniqueForDirectory,
   writeTechniqueConfigForDirectory,
 } from "../src/handlers/technique"
@@ -152,5 +153,33 @@ describe("technique handler", () => {
     const list = await Effect.runPromise(listTechniquesForDirectory(directory))
     expect(list.some((item) => item.id === good.id)).toBe(true)
     expect(list.some((item) => item.id === "tech-bad-row")).toBe(false)
+  })
+
+  test("重判内容性质：未重判 adult 技法入队且重复点击去重", async () => {
+    mkdirSync(directory, { recursive: true })
+    const db = getDb(directory)
+    const novelId = "novel-rescope"
+    db.insert(NovelTable).values({ id: novelId, title: "重判测试", genre: "都市" }).onConflictDoNothing().run()
+    db.insert(TechniqueTable).values({
+      id: "tech-rescope-pending",
+      novel_id: null,
+      name: "待重判通用技法",
+      principle: "短句推进",
+      instruction: "用短句推进动作",
+      level: "sentence",
+      scope: "adult",
+      created_at: Date.now(),
+      updated_at: Date.now(),
+    }).onConflictDoNothing().run()
+
+    const first = await Effect.runPromise(rescopeTechniquesForDirectory(directory))
+    expect(first.pendingCount).toBeGreaterThanOrEqual(1)
+    expect(first.queued).toBe(true)
+
+    const second = await Effect.runPromise(rescopeTechniquesForDirectory(directory))
+    expect(second.queued).toBe(false)
+
+    const queued = await querySyncStatus(novelId, { status: "pending" }, directory)
+    expect(queued.some((row) => row.field === "technique_scope")).toBe(true)
   })
 })

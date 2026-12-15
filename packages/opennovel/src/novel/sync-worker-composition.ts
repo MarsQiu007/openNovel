@@ -14,6 +14,7 @@ import { Global } from "@opennovel-ai/core/global"
 import {
   BOOK_BASELINE_ENTITY,
   BOOK_BASELINE_FIELD,
+  TECHNIQUE_SCOPE_FIELD,
   enqueueManualEditSync,
   getDb,
   getSoul,
@@ -52,12 +53,14 @@ export function registerNovelSyncHandler(
         rebuildChapterDerivedData(getDb(directory), novelId, chapterId, fingerprint, llm),
       )
     },
-    handleBookBaseline: async (directory, novelId) => {
+    handleBookBaseline: async (directory, novelId, _fingerprint, field) => {
       const db = getDb(directory)
       const novel = db.select().from(NovelTable).where(eq(NovelTable.id, novelId)).get()
       if (!novel) throw new Error(`续写基线目标书籍不存在：${novelId}`)
       await withModel(directory, novelId, async (llm) => {
-        await distillContinuationBaseline(db, novelId, llm)
+        if (field !== TECHNIQUE_SCOPE_FIELD) {
+          await distillContinuationBaseline(db, novelId, llm)
+        }
         const rescope = await rescopeTechniques(db, novelId, llm, { directory })
         if (rescope.remaining > 0) {
           // 单轮最多 5 批，剩余批次续排下一轮，避免超长技法库长时间占用 worker
@@ -66,7 +69,7 @@ export function registerNovelSyncHandler(
               novelId,
               entity: BOOK_BASELINE_ENTITY,
               entityId: novelId,
-              field: BOOK_BASELINE_FIELD,
+              field: field === TECHNIQUE_SCOPE_FIELD ? TECHNIQUE_SCOPE_FIELD : BOOK_BASELINE_FIELD,
               category: "creative_fact",
               sourceFingerprint: `rescope-${Date.now()}`,
               source: "upgrade",

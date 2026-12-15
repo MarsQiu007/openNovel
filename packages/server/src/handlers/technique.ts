@@ -5,10 +5,18 @@
  * 技法已收敛为当前书籍库单源：所有列表、详情、创建、更新与删除只访问本书库。
  */
 import { Effect, Result, Schema } from "effect"
+import { and, eq, isNull, or } from "drizzle-orm"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Location } from "@opennovel-ai/core/location"
 import { Api } from "../api"
 import {
+  BOOK_BASELINE_ENTITY,
+  TechniqueTable,
+  NovelTable,
+  enqueueManualEditSync,
+  computeFingerprint,
+  getDb,
+  TECHNIQUE_SCOPE_FIELD,
   createTechnique,
   deleteTechnique,
   getTechnique,
@@ -108,6 +116,50 @@ export function writeTechniqueConfigForDirectory(directory: string, payload: { e
   })
 }
 
+
+/** 将当前书籍库中未重判的受限分级技法入队重判（复用同步 worker 的默认模型与暂停/恢复语义）。 */
+export function rescopeTechniquesForDirectory(directory: string) {
+  return Effect.gen(function* () {
+    const db = getDb(directory)
+    const novel = db.select({ id: NovelTable.id }).from(NovelTable).limit(1).get()
+    if (!novel) {
+      return yield* Effect.fail(
+        new TechniqueValidationError({
+          name: "TechniqueValidationError",
+          data: { message: "当前目录尚未创建书籍，无法重判技法内容性质" },
+        }),
+      )
+    }
+    const pendingCount = db
+      .select({ id: TechniqueTable.id })
+      .from(TechniqueTable)
+      .where(
+        and(
+          or(isNull(TechniqueTable.novel_id), eq(TechniqueTable.novel_id, novel.id)),
+          eq(TechniqueTable.scope, "adult"),
+          isNull(TechniqueTable.scope_reviewed_at),
+        ),
+      )
+      .all().length
+    if (pendingCount === 0) return { queued: false, pendingCount: 0 }
+    const result = yield* Effect.promise(() =>
+      enqueueManualEditSync(
+        {
+          novelId: novel.id,
+          entity: BOOK_BASELINE_ENTITY,
+          entityId: novel.id,
+          field: TECHNIQUE_SCOPE_FIELD,
+          category: "creative_fact",
+          sourceFingerprint: computeFingerprint(`rescope:${pendingCount}`),
+          source: "manual",
+        },
+        directory,
+      ),
+    )
+    return { queued: result.queued, pendingCount }
+  })
+}
+
 function directoryOf(location: Location.Interface) {
   return location.directory ?? process.cwd()
 }
@@ -137,6 +189,12 @@ export const TechniqueHandler = HttpApiBuilder.group(Api, "server.technique", (h
         Effect.gen(function* () {
           const location = yield* Location.Service
           return yield* writeTechniqueConfigForDirectory(directoryOf(location), ctx.payload)
+        }),
+      )
+      .handle("technique.rescope", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          return yield* rescopeTechniquesForDirectory(directoryOf(location))
         }),
       )
       .handle("technique.detail", (ctx) =>

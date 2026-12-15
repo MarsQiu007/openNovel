@@ -60,6 +60,7 @@ import {
   ManualEditSyncQueueTable,
   BOOK_BASELINE_ENTITY,
   BOOK_BASELINE_FIELD,
+  TECHNIQUE_SCOPE_FIELD,
   listPendingUpgradeTasks,
   estimateUpgradeCost,
   runDeterministicUpgrade,
@@ -4170,7 +4171,7 @@ async function aggregateProgressFromRun(
           and(
             eq(ManualEditSyncQueueTable.novel_id, novelId),
             eq(ManualEditSyncQueueTable.entity, BOOK_BASELINE_ENTITY),
-            eq(ManualEditSyncQueueTable.field, BOOK_BASELINE_FIELD),
+            inArray(ManualEditSyncQueueTable.field, [BOOK_BASELINE_FIELD, TECHNIQUE_SCOPE_FIELD]),
             eq(ManualEditSyncQueueTable.source, "upgrade"),
             ne(ManualEditSyncQueueTable.status, "skipped"),
           ),
