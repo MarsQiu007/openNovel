@@ -2,9 +2,9 @@
 
 ## 1. 数据层迁移与升级注册表修复（novel-store）
 
-- [ ] 1.1 为 `style_guide` 增加可空列 `anchors`、`baseline_meta`，为 `novels` 增加可空列 `continuation_baseline_at`，为 `chapter_summaries` 增加可空列 `baseline_clues`（幂等迁移与建表 SQL 同步）；验证旧库打开自动加列且既有行数据不变。
-- [ ] 1.2 修复 `UPGRADE_TASKS` 的 `chapter-summaries` 与 `estimateUpgradeCost` 零摘要漏检（改为以有非空正文的章节为主表左连摘要表），新增 `continuation-baseline` 与 `technique-scope-rescue` 升级任务及 `aiBaselineCalls` / `aiTechniqueBatches` 成本字段；验证零摘要导入书被检出、纯 schema 迁移不误报、已满足条件幂等跳过。
-- [ ] 1.3 实现技法 `scope` 单条/批量更新存储函数（仅更新 `scope` 与 `updated_at`，不动证据、状态、置信度与使用次数）；在 `packages/novel-store` 运行 `bun typecheck`、oxlint 与升级/技法聚焦单测。
+- [x] 1.1 为 `style_guide` 增加可空列 `anchors`、`baseline_meta`，为 `novels` 增加可空列 `continuation_baseline_at`，为 `chapter_summaries` 增加可空列 `baseline_clues`（幂等迁移与建表 SQL 同步）；验证旧库打开自动加列且既有行数据不变。
+- [x] 1.2 修复 `UPGRADE_TASKS` 的 `chapter-summaries` 与 `estimateUpgradeCost` 零摘要漏检（改为以有非空正文的章节为主表左连摘要表），新增 `continuation-baseline` 与 `technique-scope-rescue` 升级任务及 `aiBaselineCalls` / `aiTechniqueBatches` 成本字段；验证零摘要导入书被检出、纯 schema 迁移不误报、已满足条件幂等跳过。
+- [x] 1.3 实现技法 `scope` 单条/批量更新存储函数（仅更新 `scope` 与 `updated_at`，不动证据、状态、置信度与使用次数）；在 `packages/novel-store` 运行 `bun typecheck`、oxlint 与升级/技法聚焦单测。
 
 ## 2. 单章派生记忆与导入管线贯通（plugin）
 
