@@ -2,11 +2,11 @@
  * characters 域写作工具（V2 版）。从 novel-writer.ts 机械转换，窗口期 V1 入口保留同名 zod 版；
  * execute 函数体与 V1 逐字一致。
  */
-import { eq } from "drizzle-orm"
+import { eq, inArray } from "drizzle-orm"
 import { Schema } from "effect"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { archiveDescription, deduplicateCharacters, scanReferences } from "../state-commit.js"
+import { archiveDescription, deduplicateCharacters, mergeCharactersIntoTarget, scanReferences } from "../state-commit.js"
 import { applyImpact, buildImpactReport, planImpact, type ImpactReport } from "../setting-impact.js"
 import { normalizeSettingText, SETTING_TEXT_FORMAT_RULE, settingTextFormatError } from "../setting-text.js"
 import { applyProfilePatch, applyProfileRemove, profileShapeError } from "../profile-ops.js"
@@ -291,21 +291,61 @@ export const charactersTools = {
 
   deduplicate_characters: defineTool({
     description:
-      "检查并合并小说中同名重复角色。dry_run=true（默认）返回每组重复角色的完整描述全文，供 director 判断合并策略；dry_run=false 执行机械合并：保留 description 最长的记录，拼接其余非重复描述，将 relationships/entity_refs/pending_updates 中的旧角色 ID 重新指向保留的角色，然后删除重复行。注意：机械合并不做语义去重，若各记录描述差异大或格式不同，director 应先在 dry_run 报告中阅读所有描述，自行生成合并后的统一描述并通过 manage_characters 更新保留角色，再执行 dry_run=false 清理重复行。",
+      "检查并合并小说中重复角色。dry_run=true（默认）只报告：完全同名重复组与疑似同指候选（仅报告，绝不自动合并）；dry_run=false 执行同名机械合并（复用单事务合并：非破坏合并描述与五维档案，把被删角色名与其别名写入保留角色 aliases，迁移角色状态/人物关系/弧光目标/地图图钉/实体引用/待更新项/记忆事实/描述历史后删除重复行）。异名同指（如「安香茹」「大国母亲」「安老师」）MUST 先在 dry_run 候选或描述报告中确认，再通过 keep_id + merge_ids + aliases（分号分隔）显式合并；merge_ids 非空时只处理指定目标（dry_run=true 为预览，dry_run=false 执行）。",
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       dry_run: Schema.Boolean.annotate({ description: "true=仅检查不修改，返回完整描述（默认）；false=执行合并" }),
       force: Schema.Boolean.annotate({
         description:
-          "dry_run=false 时，跳过长度保护检查强制执行合并（默认 false）。当保留描述比原始描述短时会触发警告并阻止合并，确认信息无丢失后可设 true 强制执行",
+          "dry_run=false 时，跳过长度保护检查强制执行同名合并（默认 false）。当保留描述比原始描述短时会触发警告并阻止合并，确认信息无丢失后可设 true 强制执行",
       }),
+      keep_id: Schema.optional(Schema.String.annotate({ description: "显式合并时保留的角色 ID（与 merge_ids 搭配使用）" })),
+      merge_ids: Schema.optional(Schema.Array(Schema.String).annotate({ description: "显式合并时待合并进 keep_id 的角色 ID 列表" })),
+      aliases: Schema.optional(Schema.String.annotate({ description: "显式合并时补充登记到保留角色的称谓别名（分号分隔字符串，如 \"大国母亲；安老师\"）" })),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
       const novelId = await resolveNovelId(db, args.novel_id)
+      const lines: string[] = []
+      const mergeIds = args.merge_ids ?? []
+
+      // 显式合并：异名同指须先确认，再指定 keep_id + merge_ids（+ aliases）执行
+      if (args.keep_id || mergeIds.length > 0) {
+        if (!args.keep_id || mergeIds.length === 0) {
+          throw toolFailure("param_error", "显式合并需同时提供 keep_id 与 merge_ids（待合并角色 ID 列表）。")
+        }
+        const aliasList = (Array.isArray(args.aliases) ? args.aliases : (args.aliases ?? "").split(/[；;，,、\n]+/))
+          .map((alias) => String(alias).trim())
+          .filter((alias) => alias.length > 0)
+        if (args.dry_run ?? true) {
+          const [keepRow] = db.select().from(CharacterTable).where(eq(CharacterTable.id, args.keep_id)).all()
+          const mergeRows = db.select().from(CharacterTable).where(inArray(CharacterTable.id, mergeIds)).all()
+          lines.push("[显式合并预览] 未执行任何修改")
+          if (keepRow) lines.push(`保留：${keepRow.id.slice(0, 8)}「${keepRow.name}」${keepRow.description ? "｜" + keepRow.description.slice(0, 80) : ""}`)
+          for (const row of mergeRows) {
+            lines.push(`合并进保留角色：${row.id.slice(0, 8)}「${row.name}」${row.description ? "｜" + row.description.slice(0, 80) : ""}`)
+          }
+          if (aliasList.length > 0) lines.push(`补充别名：${aliasList.join("、")}`)
+          lines.push("确认无误后以 dry_run=false 重新调用执行合并。")
+        } else {
+          const merged = await mergeCharactersIntoTarget(ctx.directory, novelId, args.keep_id, [...mergeIds], aliasList)
+          lines.push(`[已执行] 已把 ${merged.merged_count} 个角色合并进保留角色 ${merged.kept_id.slice(0, 8)}`)
+          if (merged.description_merged) lines.push("  描述已合并")
+          if (merged.aliases.length > 0) lines.push(`  称谓别名：${merged.aliases.join("、")}`)
+          const m = merged.migrated
+          lines.push(
+            `  迁移：状态 ${m.states}、关系 ${m.relationships}、弧光 ${m.arcs}、图钉 ${m.map_pins}、引用 ${m.entity_refs}、待更新 ${m.pending_updates}、记忆事实 ${m.memory_facts}、描述历史 ${m.description_history}、候选设定 ${m.pending_settings}、整理草案 ${m.staged_changes}`,
+          )
+        }
+        return {
+          title: "deduplicate_characters",
+          output: lines.join("\n"),
+          metadata: { explicit_merge: true, keep_id: args.keep_id, merge_ids: mergeIds },
+        }
+      }
+
       const result = await deduplicateCharacters(ctx.directory, novelId, args.dry_run ?? true, args.force ?? false)
 
-      const lines: string[] = []
       if (result.warnings.length > 0) {
         for (const w of result.warnings) {
           lines.push(`⚠ ${w}`)
@@ -313,10 +353,10 @@ export const charactersTools = {
         lines.push("")
       }
       if (result.duplicates.length === 0 && result.warnings.length === 0) {
-        lines.push("未发现重复角色")
+        lines.push("未发现完全同名重复角色")
       } else if (result.duplicates.length > 0) {
         lines.push(
-          `${result.dry_run ? "[检查]" : "[已执行]"} 发现 ${result.duplicates.length} 组重复角色，共 ${result.total_removed} 条待删除`,
+          `${result.dry_run ? "[检查]" : "[已执行]"} 发现 ${result.duplicates.length} 组同名重复角色，共 ${result.total_removed} 条待删除`,
         )
         for (const d of result.duplicates) {
           lines.push("")
@@ -329,6 +369,18 @@ export const charactersTools = {
             }
           } else {
             lines.push(`  已删除 ${d.removed_ids.length} 条${d.merged_description ? "（描述已合并）" : ""}`)
+          }
+        }
+      }
+
+      if (result.candidates.length > 0) {
+        lines.push("")
+        lines.push("疑似同指候选（仅报告，不会自动合并；确认同指后用 keep_id + merge_ids + aliases 指定合并）：")
+        for (const c of result.candidates) {
+          lines.push(`- 「${c.name}」(${c.id.slice(0, 8)}) 与「${c.other_name}」(${c.other_id.slice(0, 8)})：${c.reason}`)
+          if (result.dry_run) {
+            lines.push(`    ${c.role || "(空定位)"}｜${(c.description || "(空描述)").slice(0, 100)}`)
+            lines.push(`    ${c.other_role || "(空定位)"}｜${(c.other_description || "(空描述)").slice(0, 100)}`)
           }
         }
       }
