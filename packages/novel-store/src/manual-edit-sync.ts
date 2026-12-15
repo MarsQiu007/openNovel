@@ -44,6 +44,8 @@ export interface ManualEditSyncRequest {
   sourceFingerprint?: string | null
   /** 触发来源：手动编辑 manual / 批量升级 upgrade（默认 manual）。 */
   source?: "manual" | "upgrade"
+  /** 内部续排时保留的在途队列条目 ID：作废旧指纹 pending/failed 条目时跳过该条，防止 handler 自我作废。 */
+  preserveEntryId?: string
 }
 
 /**
@@ -91,9 +93,13 @@ export function enqueueManualEditSyncTx(
     return { queued: true, deduped: true }
   }
 
-  // 作废旧指纹的 pending / failed 任务
+  // 作废旧指纹的 pending / failed 任务（跳过调用方声明的在途条目）
   for (const row of existing) {
-    if (row.source_fingerprint !== fingerprint && (row.status === "pending" || row.status === "failed")) {
+    if (
+      row.id !== request.preserveEntryId &&
+      row.source_fingerprint !== fingerprint &&
+      (row.status === "pending" || row.status === "failed")
+    ) {
       tx.update(ManualEditSyncQueueTable)
         .set({ status: "skipped", updated_at: Date.now() })
         .where(eq(ManualEditSyncQueueTable.id, row.id))

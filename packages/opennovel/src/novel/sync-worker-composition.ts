@@ -53,7 +53,7 @@ export function registerNovelSyncHandler(
         rebuildChapterDerivedData(getDb(directory), novelId, chapterId, fingerprint, llm),
       )
     },
-    handleBookBaseline: async (directory, novelId, _fingerprint, field) => {
+    handleBookBaseline: async (directory, novelId, _fingerprint, field, entryId) => {
       const db = getDb(directory)
       const novel = db.select().from(NovelTable).where(eq(NovelTable.id, novelId)).get()
       if (!novel) throw new Error(`续写基线目标书籍不存在：${novelId}`)
@@ -63,16 +63,18 @@ export function registerNovelSyncHandler(
         }
         const rescope = await rescopeTechniques(db, novelId, llm, { directory })
         if (rescope.remaining > 0) {
-          // 单轮最多 5 批，剩余批次续排下一轮，避免超长技法库长时间占用 worker
+          // 单轮最多 5 批，剩余批次以 technique_scope 续排下一轮（不重复触发基线蒸馏），
+          // 并保留当前在途条目，避免自我作废导致崩溃恢复语义丢失。
           await enqueueManualEditSync(
             {
               novelId,
               entity: BOOK_BASELINE_ENTITY,
               entityId: novelId,
-              field: field === TECHNIQUE_SCOPE_FIELD ? TECHNIQUE_SCOPE_FIELD : BOOK_BASELINE_FIELD,
+              field: TECHNIQUE_SCOPE_FIELD,
               category: "creative_fact",
-              sourceFingerprint: `rescope-${Date.now()}`,
+              sourceFingerprint: `rescope:${rescope.remaining}`,
               source: "upgrade",
+              preserveEntryId: entryId,
             },
             directory,
           )

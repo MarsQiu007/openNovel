@@ -486,6 +486,41 @@ describe("Phase 3 书籍级续写基线条目", () => {
     expect(entries.every((e) => e.status === "synced")).toBe(true)
   })
 
+  test("handler 内部续排时保留当前在途条目，不被旧指纹作废", async () => {
+    const db = getDb(projectDir)
+    let receivedEntryId: string | undefined
+    registerSyncHandler({
+      handleBookBaseline: async (_dir, id, _fp, _field, entryId) => {
+        receivedEntryId = entryId
+        await enqueueManualEditSync(
+          {
+            novelId: id,
+            entity: BOOK_BASELINE_ENTITY,
+            entityId: id,
+            field: "technique_scope",
+            sourceFingerprint: "rescope:12",
+            source: "upgrade",
+            preserveEntryId: entryId,
+          },
+          projectDir,
+        )
+      },
+    })
+    await enqueueManualEditSync(
+      { novelId, entity: BOOK_BASELINE_ENTITY, entityId: novelId, field: BOOK_BASELINE_FIELD, sourceFingerprint: "fp-book", source: "upgrade" },
+      projectDir,
+    )
+    await processSyncQueue(projectDir)
+    expect(receivedEntryId).toBeDefined()
+    const entries = await querySyncStatus(novelId, { source: "upgrade", includeSynced: true }, projectDir)
+    const current = entries.find((e) => e.id === receivedEntryId)
+    const next = entries.find((e) => e.id !== receivedEntryId)
+    expect(current?.status).toBe("synced")
+    expect(next?.status).toBe("pending")
+    expect(next?.field).toBe("technique_scope")
+    expect(entries.some((e) => e.status === "skipped")).toBe(false)
+  })
+
   test("upgrade 源书籍级基线条目无 handler 时诚实失败", async () => {
     await enqueueManualEditSync({ novelId, entity: BOOK_BASELINE_ENTITY, entityId: novelId, field: BOOK_BASELINE_FIELD, sourceFingerprint: "fp-book", source: "upgrade" }, projectDir)
     await processSyncQueue(projectDir)
