@@ -11,6 +11,7 @@ import {
   ChapterTable,
   ChapterSummaryTable,
   ManualEditSyncQueueTable,
+  TechniqueTable,
   UpgradeRunTable,
   UpgradeRunChapterTable,
   createUpgradeRunTx,
@@ -101,8 +102,11 @@ describe("upgradeStartEndpoint（task 4.1）", () => {
       .from(ManualEditSyncQueueTable)
       .where(eq(ManualEditSyncQueueTable.novel_id, novelId))
       .all()
-    expect(entries).toHaveLength(1)
-    expect(entries[0].source).toBe("upgrade")
+    const chapterEntries = entries.filter((e) => e.entity === "chapter")
+    const baselineEntries = entries.filter((e) => e.entity === "novel" && e.field === "continuation_baseline")
+    expect(chapterEntries).toHaveLength(1)
+    expect(chapterEntries[0].source).toBe("upgrade")
+    expect(baselineEntries).toHaveLength(result.queuedBaseline ? 1 : 0)
   })
 
   test("再次 start 并入既有活跃 run 而非创建第二个", async () => {
@@ -192,6 +196,82 @@ describe("syncRetryEndpoint chapterIds（task 4.3）", () => {
       syncRetryEndpoint(novelId, { entryIds: [], chapterIds: [chapterId] }, projectDir),
     )
     expect(result.unchanged).toBe(1)
+  })
+
+  test("chapterIds 与书籍级 entryIds 混合重试时两者同时重置且不重复计数", async () => {
+    const db = getDb(projectDir)
+    const runId = withTransaction(db, (tx) => createUpgradeRunTx(tx, novelId, [chapterId]))
+    db.update(UpgradeRunChapterTable)
+      .set({ status: "terminal", attempts: 2, failure_class: "terminal_unknown" })
+      .where(and(eq(UpgradeRunChapterTable.run_id, runId), eq(UpgradeRunChapterTable.chapter_id, chapterId)))
+      .run()
+    const baselineEntryId = crypto.randomUUID()
+    const now = Date.now()
+    db.insert(ManualEditSyncQueueTable).values({
+      id: baselineEntryId,
+      novel_id: novelId,
+      entity: "novel",
+      entity_id: novelId,
+      field: "continuation_baseline",
+      category: "creative_fact",
+      status: "failed",
+      source_fingerprint: computeFingerprint(`continuation_baseline:${novelId}`),
+      failure_reason: "续写基线蒸馏失败",
+      source: "upgrade",
+      created_at: now,
+      updated_at: now,
+    }).run()
+
+    const result = await Effect.runPromise(
+      syncRetryEndpoint(novelId, { entryIds: [baselineEntryId], chapterIds: [chapterId] }, projectDir),
+    )
+    expect(result).toEqual({ retried: 2, unchanged: 0 })
+    expect(db.select().from(ManualEditSyncQueueTable).where(eq(ManualEditSyncQueueTable.id, baselineEntryId)).get()?.status).toBe("pending")
+    expect(
+      db.select().from(UpgradeRunChapterTable)
+        .where(and(eq(UpgradeRunChapterTable.run_id, runId), eq(UpgradeRunChapterTable.chapter_id, chapterId)))
+        .get()?.status,
+    ).toBe("pending")
+  })
+})
+
+describe("续写基线升级契约（import-continuation-consistency）", () => {
+  test("status 预估基线 1 次调用与技法重判批次数，start 入队 Phase 3 且 progress 报告 baselinePending", async () => {
+    const db = getDb(projectDir)
+    const now = Date.now()
+    // 11 条未重判 adult 技法 → 2 批（每批 10 条）
+    db.insert(TechniqueTable).values(
+      Array.from({ length: 11 }, (_, i) => ({
+        id: `tech-adult-${i}`,
+        novel_id: novelId,
+        name: `受限技法${i}`,
+        principle: "测试原则",
+        instruction: "测试指令",
+        level: "paragraph",
+        scope: "adult",
+        scope_reviewed_at: null,
+        created_at: now,
+        updated_at: now,
+      })),
+    ).run()
+
+    const status = await Effect.runPromise(upgradeStatusEndpoint(novelId, projectDir))
+    expect(status.estimate.aiBaselineCalls).toBe(1)
+    expect(status.estimate.aiTechniqueBatches).toBe(2)
+
+    const started = await Effect.runPromise(upgradeStartEndpoint(novelId, projectDir))
+    expect(started.queuedBaseline).toBe(true)
+
+    const progress = await Effect.runPromise(upgradeProgressEndpoint(novelId, projectDir))
+    expect("baselinePending" in progress && progress.baselinePending).toBe(true)
+    expect(progress.total).toBe(2)
+    expect(progress.pending).toBe(2)
+
+    // 基线完成后不再重复预估基线调用
+    db.update(NovelTable).set({ continuation_baseline_at: Date.now() }).where(eq(NovelTable.id, novelId)).run()
+    const after = await Effect.runPromise(upgradeStatusEndpoint(novelId, projectDir))
+    expect(after.estimate.aiBaselineCalls).toBe(0)
+    expect(after.estimate.aiTechniqueBatches).toBe(2)
   })
 })
 

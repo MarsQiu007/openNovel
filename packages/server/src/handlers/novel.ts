@@ -3632,12 +3632,21 @@ export function syncRetryEndpoint(novelID: string, input: ManualEditSyncRetryInp
     const db = getDb(directory)
     const novel = db.select().from(NovelTable).where(eq(NovelTable.id, novelID)).get()
     if (!novel) yield* Effect.fail(novelNotFound(novelID))
-    // 章节级重试：按 chapterIds 定位 run 内章节并重置
+    // 章节级与书籍级（如 Phase 3 续写基线）失败可混合重试：先重置 run 章节，再按 entryIds 重置队列条目；
+    // 已由 retryChapters 重置为 pending 的同一队列条目会在 retryManualEditSync 中计为 unchanged，不重复计数。
+    let retried = 0
+    let unchanged = 0
     if (input.chapterIds && input.chapterIds.length > 0) {
-      const result = yield* Effect.promise(() => retryChapters(novelID, [...input.chapterIds!], directory))
-      return result
+      const chapterResult = yield* Effect.promise(() => retryChapters(novelID, [...input.chapterIds!], directory))
+      retried += chapterResult.retried
+      unchanged += chapterResult.unchanged
     }
-    return yield* Effect.promise(() => storeRetryManualEditSync(novelID, input.entryIds, directory))
+    if (input.entryIds.length > 0) {
+      const entryResult = yield* Effect.promise(() => storeRetryManualEditSync(novelID, input.entryIds, directory))
+      retried += entryResult.retried
+      unchanged += entryResult.unchanged
+    }
+    return { retried, unchanged }
   })
 }
 
