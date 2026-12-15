@@ -3814,6 +3814,8 @@ function novelScenarios(): Scenario[] {
         check(Array.isArray(b.tasks), "upgrade status should return a task list")
         check(typeof b.estimate?.deterministicTasks === "number", "estimate should count deterministic tasks")
         check(typeof b.estimate?.aiChapters === "number", "estimate should count AI chapters")
+        check(typeof b.estimate?.aiBaselineCalls === "number", "estimate should count continuation baseline calls")
+        check(typeof b.estimate?.aiTechniqueBatches === "number", "estimate should count technique rescope batches")
         check(b.gate === "open" || b.gate === "paused", "gate should be open or paused")
       }),
     http.protected
@@ -3837,7 +3839,15 @@ function novelScenarios(): Scenario[] {
         object(b.phase1)
         check(typeof b.phase1.fingerprints === "number", "phase1 should report fingerprint baselines")
         check(typeof b.queuedChapters === "number", "start should report queued chapters")
+        check(typeof b.queuedBaseline === "boolean", "start should report whether Phase 3 baseline was queued")
       }),
+    http.protected
+      .post("/api/novel/{novelID}/upgrade/start", "v2.novel.upgrade-start")
+      .at((ctx) => ({
+        path: route("/api/novel/{novelID}/upgrade/start", { novelID: "nov_missing" }),
+        headers: ctx.headers(),
+      }))
+      .json(404, object, "status"),
     http.protected
       .get("/api/novel/{novelID}/upgrade/progress", "v2.novel.upgrade-progress")
       .seeded((ctx) => seedNovel(ctx))
@@ -3850,7 +3860,15 @@ function novelScenarios(): Scenario[] {
         const b = body as Record<string, any>
         check(typeof b.synced === "number" && typeof b.pending === "number", "progress should aggregate by status")
         check(Array.isArray(b.failures), "progress should list failures")
+        check(b.baselinePending === undefined || typeof b.baselinePending === "boolean", "progress should report baselinePending")
       }),
+    http.protected
+      .get("/api/novel/{novelID}/upgrade/progress", "v2.novel.upgrade-progress")
+      .at((ctx) => ({
+        path: route("/api/novel/{novelID}/upgrade/progress", { novelID: "nov_missing" }),
+        headers: ctx.headers(),
+      }))
+      .json(404, object, "status"),
     http.protected
       .post("/api/novel/{novelID}/upgrade/pause", "v2.novel.upgrade-pause")
       .seeded((ctx) => seedNovel(ctx))
@@ -3864,6 +3882,13 @@ function novelScenarios(): Scenario[] {
         check(body.gate === "paused", "pause should set gate to paused")
       }),
     http.protected
+      .post("/api/novel/{novelID}/upgrade/pause", "v2.novel.upgrade-pause")
+      .at((ctx) => ({
+        path: route("/api/novel/{novelID}/upgrade/pause", { novelID: "nov_missing" }),
+        headers: ctx.headers(),
+      }))
+      .json(404, object, "status"),
+    http.protected
       .post("/api/novel/{novelID}/upgrade/resume", "v2.novel.upgrade-resume")
       .seeded((ctx) => seedNovel(ctx))
       .mutating()
@@ -3875,6 +3900,13 @@ function novelScenarios(): Scenario[] {
         object(body)
         check(body.gate === "open", "resume should set gate to open")
       }),
+    http.protected
+      .post("/api/novel/{novelID}/upgrade/resume", "v2.novel.upgrade-resume")
+      .at((ctx) => ({
+        path: route("/api/novel/{novelID}/upgrade/resume", { novelID: "nov_missing" }),
+        headers: ctx.headers(),
+      }))
+      .json(404, object, "status"),
     http.protected
       .put("/api/novel/{novelID}/book-meta", "v2.novel.save-book-meta")
       .at((ctx) => ({
@@ -3899,6 +3931,19 @@ function novelScenarios(): Scenario[] {
       .mutating()
       .at((ctx) => ({ path: "/api/techniques/config", headers: ctx.headers(), body: { enabled: true } }))
       .json(200, (body) => object(body)),
+    http.protected
+      .post("/api/techniques/rescope", "v2.technique.rescope")
+      .seeded((ctx) => seedNovel(ctx))
+      .mutating()
+      .at((ctx) => ({ path: "/api/techniques/rescope", headers: ctx.headers() }))
+      .json(200, (body) => {
+        object(body)
+        check(typeof body.queued === "boolean" && typeof body.pendingCount === "number", "rescope should report queue result")
+      }),
+    http.protected
+      .post("/api/techniques/rescope", "v2.technique.rescope")
+      .at((ctx) => ({ path: "/api/techniques/rescope", headers: ctx.headers() }))
+      .json(400, object, "status"),
     http.protected
       .get("/api/techniques/{techniqueID}", "v2.technique.detail")
       .at((ctx) => ({
