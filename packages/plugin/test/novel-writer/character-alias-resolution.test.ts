@@ -7,10 +7,11 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { join } from "path"
-import { mkdirSync, rmSync } from "fs"
+import { mkdirSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { and, eq } from "drizzle-orm"
 import { scanEntityReferences } from "@opennovel-ai/novel-store"
+import { countWords } from "@opennovel-ai/schema/schema"
 import {
   ChapterTable,
   CharacterStateTable,
@@ -19,6 +20,7 @@ import {
   EntityRefTable,
   getDb,
   mergeCharacterAliases,
+  NovelArchiveTable,
   NovelTable,
   normalizeCharacterName,
   parseCharacterAliases,
@@ -35,6 +37,10 @@ import { persistChapterMemoryTx } from "../../src/novel-writer/chapter-memory.js
 import { applyContinuationBaseline } from "../../src/novel-writer/baseline.js"
 import { buildCharacterBindingView, resolveCharacterReference } from "../../src/novel-writer/drift-guards.js"
 import { extractMentionedEntities } from "../../src/novel-writer/recall.js"
+import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
+import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
+import { directorAgent } from "../../src/novel-writer/agents/director.js"
+import { cleanerAgent } from "../../src/novel-writer/agents/cleaner.js"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
 
 const NOVEL_ID = "novel-alias"
@@ -56,6 +62,11 @@ afterEach(() => {
     // Windows 文件句柄延迟释放
   }
 })
+
+function metaRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) return { ...value }
+  throw new Error("工具返回 metadata 不是对象")
+}
 
 function toolCtx() {
   return createToolContext(projectDir, { sessionID: "ses-alias", agent: "architect" })
@@ -152,18 +163,12 @@ describe("save_novel_settings 统一解析与跨批次关系引用", () => {
     await save([{ type: "character", data: { name: "大国", role: "儿子", description: "安香茹的儿子。" } }])
     const daguo = allCharacters().find((c) => c.name === "大国")!
     const res = await save([
-      { type: "relationship", data: { char_a_id: "安香茹", char_b_id: " 大国母亲 ", type: "父子", description: "母子关系" } },
+      { type: "relationship", data: { char_a_name: " 安老师 ", char_b_name: "大国", type: "母子", description: "安香茹是大国的母亲" } },
     ])
-    // char_b 传「大国母亲」会优先命中安香茹的别名而非大国——改用「大国」验证跨批次，再用别名验证指向安香茹
     expect(res.output).toContain("已保存 1 条设定")
-    const res2 = await save([
-      { type: "relationship", data: { char_a_name: "安香茹", char_a_id: "安老师", char_b_id: daguo.id, type: "母子", description: "安香茹是大国的母亲" } },
-    ])
-    expect(res2.output).toContain("已保存 1 条设定")
     const rels = db.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, NOVEL_ID)).all()
-    expect(rels).toHaveLength(2)
-    expect(rels[0]).toMatchObject({ char_a_id: anId, char_b_id: anId })
-    expect(rels[1]).toMatchObject({ char_a_id: anId, char_b_id: daguo.id })
+    expect(rels).toHaveLength(1)
+    expect(rels[0]).toMatchObject({ char_a_id: anId, char_b_id: daguo.id, type: "母子" })
   })
 
   test("共享别名报歧义，不新建也不随机绑定", async () => {
@@ -304,5 +309,109 @@ describe("章节记忆 / 全书基线 / 绑定视图 / 引用召回", () => {
 
     const mentioned = await extractMentionedEntities(db, NOVEL_ID, "本章安老师家访，大国母亲准备晚饭。")
     expect(mentioned.characterIds).toEqual([anId])
+  })
+})
+
+describe("9.2 拆章角色名册与同指归并", () => {
+  async function setupArchive(text: string) {
+    const archivePath = ".opennovel/sources/" + NOVEL_ID + ".txt"
+    mkdirSync(join(projectDir, ".opennovel", "sources"), { recursive: true })
+    writeFileSync(join(projectDir, archivePath), text, "utf8")
+    db.insert(NovelArchiveTable).values({
+      id: "archive-alias",
+      novel_id: NOVEL_ID,
+      content_hash: "hash-alias",
+      encoding: "utf-8",
+      word_count: countWords(text),
+      file_path: archivePath,
+      split_cursor: 0,
+      created_at: 1,
+      updated_at: 1,
+    }).run()
+  }
+
+  async function extractTail(endSentence: number) {
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    const windowId = String(metaRecord(win.metadata).window_id)
+    return importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: windowId, end_sentence: endSentence },
+      toolCtx(),
+    )
+  }
+
+  test("import_split_extract 输出角色名册，且遵守 60 人 / 2000 字硬上限", async () => {
+    await seedAnXiangru()
+    for (let i = 0; i < 79; i++) {
+      db.insert(CharacterTable).values({
+        id: `char-bulk-${i}`,
+        novel_id: NOVEL_ID,
+        name: `配角${i}`,
+        role: "配角",
+        description: "这是一段用于撑爆名册预算的超长背景描述。".repeat(30),
+        created_at: Date.now() + 1000 + i,
+      }).run()
+    }
+    await setupArchive("安老师推开门。大国母亲放下书包。")
+    const res = await extractTail(2)
+    const rosterStart = res.output.indexOf("【本书已有角色名册】")
+    expect(rosterStart).toBeGreaterThan(0)
+    const roster = res.output.slice(rosterStart)
+    expect(roster.length).toBeLessThanOrEqual(2200)
+    const rosterLines = roster.split("\n").filter((l) => l.startsWith("- "))
+    expect(rosterLines.length).toBeLessThanOrEqual(60)
+    expect(rosterLines[0]).toContain("安香茹")
+    expect(rosterLines[0]).toContain("称谓：大国母亲、安老师")
+    expect(roster).toContain("全书共 80 人")
+  })
+
+  test("安香茹 / 大国母亲 / 安老师 拆章全链路归并为同一角色", async () => {
+    const anId = await seedAnXiangru()
+    db.insert(CharacterTable).values({ id: "char-daguo", novel_id: NOVEL_ID, name: "大国", role: "配角", description: "安香茹的儿子。" }).run()
+    const chapterText = "安老师走进教室。大国母亲叮嘱大国按时回家。"
+    await setupArchive(chapterText)
+    const extracted = await extractTail(2)
+    expect(extracted.output).toContain("【本书已有角色名册】")
+    const draftId = String(metaRecord(extracted.metadata).draft_id)
+
+    // 模拟 cleaner 按名册复用正式名「安香茹」，新称谓写入 aliases，关系与状态也用正式名
+    const cleaned = parseCleanerOutput(
+      JSON.stringify({
+        fixed_text: chapterText,
+        fixes: [],
+        settings: [
+          { type: "character", data: { name: "安香茹", aliases: ["大国母亲", "安老师"] }, sufficient: true, source_quote: "安老师走进教室。" },
+          { type: "relationship", data: { char_a_name: "安香茹", char_b_name: "大国", type: "母子", description: "安香茹是大国的母亲" }, sufficient: true, source_quote: "大国母亲叮嘱大国按时回家。" },
+        ],
+        chapter_memory: {
+          summary: "安香茹来到学校叮嘱大国回家。",
+          character_states: [{ name: "安香茹", location: "教室", mood: "关切", summary: "叮嘱儿子", active: true }],
+        },
+      }),
+      { rawWordCount: countWords(chapterText), chapterText, mode: "full" },
+    )
+    await createWritingTools().save_novel_settings.execute(
+      { novel_id: NOVEL_ID, settings: cleaned.settings.map((s) => ({ type: s.type, data: s.data })) },
+      toolCtx(),
+    )
+    await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, draft_id: draftId, title: "归并", content: cleaned.fixedText, chapter_memory: cleaned.chapterMemory },
+      toolCtx(),
+    )
+
+    const names = allCharacters().map((c) => c.name).sort()
+    expect(names).toEqual(["大国", "安香茹"])
+    const rels = db.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, NOVEL_ID)).all()
+    expect(rels).toHaveLength(1)
+    expect(rels[0]).toMatchObject({ char_a_id: anId, char_b_id: "char-daguo", type: "母子" })
+    const states = db.select().from(CharacterStateTable).where(eq(CharacterStateTable.character_id, anId)).all()
+    expect(states).toHaveLength(1)
+  })
+
+  test("director 与 cleaner 指引包含名册传递与同指复用契约", () => {
+    expect(directorAgent.prompt).toContain("【本书已有角色名册】原文")
+    expect(directorAgent.prompt).toContain("MUST NOT 改名或丢弃 aliases")
+    expect(cleanerAgent.prompt).toContain("【已有角色名册】")
+    expect(cleanerAgent.prompt).toContain("同指复用硬规则")
+    expect(cleanerAgent.prompt).toContain("fixed_text 正文仍严格保留原文称谓")
   })
 })

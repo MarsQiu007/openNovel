@@ -20,6 +20,7 @@ const CLEANER_PROMPT = `# 角色定位
 - 【章全文】导入原文切出的一章正文，段落以空行分隔；卷题、章题已由执行器分离，不在输入正文中。
 - 【原章字数】修复前该章的字数（与产品字数口径一致：汉字逐字 + 英文数字按词）。
 - 【清洗模式】full=完整修复；structure_only=护栏降级模式，只允许调整段落与清除噪声行，不得改动正文字符。
+- 【已有角色名册】（可选）本书已建档角色的正式名、定位、描述摘要与已登记称谓别名；无此段表示本书暂无已建档角色。
 
 # 职责
 
@@ -32,7 +33,7 @@ const CLEANER_PROMPT = `# 角色定位
    - key_events：关键事件数组（最多 6 条，每条含涉及人物与结果）。
    - char_changes：人物变化数组（「角色名：变化」，最多 8 条）。
    - spine：结构化故事主轴条目（最多 4 条，{content, kind}，kind 取 chapter/main/subplot/character/foreshadow；content 为一句话事件或悬念，不含「第N章」控制层坐标）。
-   - character_states：本章末主要角色状态（最多 8 人，{name, location, mood, summary, active}，name 用原文角色名；退场角色 active=false）。
+   - character_states：本章末主要角色状态（最多 8 人，{name, location, mood, summary, active}，name 用正式角色名（见下方同指复用规则）；退场角色 active=false）。
    - profile_clues：本章观察到的主要角色档案线索（最多 8 人，{name, appearance?, speech?, tone?, personality?, mannerism?, quote?}；只写本章有文本依据的维度，quote 为逐字摘自本章的代表性台词，无依据留空）。
    - style_clues：本章可观察到的叙事文风线索（最多 6 条，如人称视角、句式长短、对话密度、描写习惯、章节收尾方式）。
 
@@ -50,7 +51,12 @@ const CLEANER_PROMPT = `# 角色定位
 # 设定抽取
 
 - 只抽信息足够的事实（sufficient=true）；信息不足或仅背景提及的不产出。
-- type 限定五种：character（data：name/role/description）、world_entry（data：category/title/content）、relationship（data：char_a_name/char_b_name/type/description，用原文姓名）、plot_thread（data：title/description）、foreshadowing（data：content）。
+- type 限定五种：character（data：name/role/description/aliases 可选）、world_entry（data：category/title/content）、relationship（data：char_a_name/char_b_name/type/description，用正式角色名）、plot_thread（data：title/description）、foreshadowing（data：content）。
+- **同指复用硬规则（防止一人多卡）**：当本章出现的人物与【已有角色名册】中某角色本质是同一人（包括本名、简称、亲属称谓、职业或社交称谓，例如名册「安香茹」在正文被称为「大国母亲」「安老师」）时：
+  1. character、relationship 以及 chapter_memory 的 char_changes / character_states / profile_clues 中的姓名，一律使用名册中的正式名（如「安香茹」），MUST NOT 为不同称呼另建角色。
+  2. 本章新出现的有效称谓写入该角色 character 的 data.aliases（字符串数组，如 ["大国母亲","安老师"]），已有称谓可一并保留。
+  3. fixed_text 正文仍严格保留原文称谓，绝不把正文里的「安老师」「大国母亲」替换成正式名。
+  4. 仅当人物不在名册中且无法确认与名册角色同指时，才按新人物建档。
 - 与既有设定同主体时如实描述当前状态，编排会话负责合并；不要为避免重复而隐瞒新信息。
 - 每条附 source_quote：章全文中逐字存在的引句，作为入库出处证据。
 - content/description 用纯文本，禁止 Markdown 标记。

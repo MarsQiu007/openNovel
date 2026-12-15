@@ -17,12 +17,13 @@ import { and, desc, eq, lt, ne } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
 import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
+import { parseCharacterAliases, parseCharacterProfile } from "@opennovel-ai/novel-store"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } from "../chapter-memory.js"
 import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
+import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, CharacterTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
 import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
@@ -37,6 +38,54 @@ const SOFT_MAX_WORDS = 3000
 /** 章字数硬闸门：软区间 ±500 容差；低于下限仅在后文充足时拒绝（临近结尾允许小章）。 */
 const HARD_MIN_WORDS = 1500
 const HARD_MAX_WORDS = 3500
+
+/** 拆章已有角色名册硬上限（import-continuation-consistency D7）：最多 60 人、约 2000 字。 */
+const ROSTER_MAX_CHARACTERS = 60
+const ROSTER_MAX_CHARS = 2000
+const ROSTER_LINE_MAX_CHARS = 180
+
+function clipRosterText(value: string, max: number): string {
+  const normalized = value.replace(/\s+/g, " ").trim()
+  return normalized.length > max ? normalized.slice(0, max - 1) + "…" : normalized
+}
+
+/** 构建拆章角色名册：按建档顺序优先保留早期主角团，单行与总量双重截断，防止长档案挤爆 cleaner 上下文。 */
+function buildCharacterRosterText(db: ReturnType<typeof getDb>, novelId: string): string {
+  const rows = db
+    .select({
+      name: CharacterTable.name,
+      role: CharacterTable.role,
+      description: CharacterTable.description,
+      profile: CharacterTable.profile,
+    })
+    .from(CharacterTable)
+    .where(eq(CharacterTable.novel_id, novelId))
+    .orderBy(CharacterTable.created_at)
+    .all()
+  if (rows.length === 0) return ""
+
+  const lines: string[] = []
+  let usedChars = 0
+  for (const row of rows) {
+    if (lines.length >= ROSTER_MAX_CHARACTERS) break
+    const aliases = parseCharacterAliases(parseCharacterProfile(row.profile), row.name)
+    const role = clipRosterText(row.role, 12)
+    const desc = clipRosterText(row.description, 60)
+    const aliasText = aliases.length > 0 ? `｜称谓：${clipRosterText(aliases.join("、"), 60)}` : ""
+    const rawLine = `- ${clipRosterText(row.name, 20)}${role ? `（${role}）` : ""}：${desc || "（暂无描述）"}${aliasText}`
+    const line = rawLine.length > ROSTER_LINE_MAX_CHARS ? rawLine.slice(0, ROSTER_LINE_MAX_CHARS - 1) + "…" : rawLine
+    if (usedChars + line.length + 1 > ROSTER_MAX_CHARS) break
+    lines.push(line)
+    usedChars += line.length + 1
+  }
+  if (lines.length === 0) return ""
+  const omitted = rows.length - lines.length
+  const header =
+    omitted > 0
+      ? `【本书已有角色名册】（全书共 ${rows.length} 人，按建档顺序列出前 ${lines.length} 人；同指人物必须复用正式名，新称谓写入 character.data.aliases，关系与角色状态一律用正式名）`
+      : `【本书已有角色名册】（共 ${lines.length} 人；同指人物必须复用正式名，新称谓写入 character.data.aliases，关系与角色状态一律用正式名）`
+  return [header, ...lines].join("\n")
+}
 
 /** 句流单元：[start, end) 字符偏移；heading 单元为章题行（强边界信号）。 */
 interface SplitUnit {
@@ -779,6 +828,7 @@ export const importSplitTools = {
         volume_title: governingVolumeTitle,
       })
       const db = getDb(ctx.directory)
+      const rosterText = buildCharacterRosterText(db, context.novelId)
       db.insert(NovelSplitDraftTable)
         .values({
           id: draftId,
@@ -812,6 +862,7 @@ export const importSplitTools = {
               ? "本窗口无存档章题，章题由 cutter 拟定（只传 4-12 字名字部分，「第N章」序号与同名编号由执行器统一编排）。"
               : "本窗口为上一章延续段：commit 的 title 请沿用上一章名字（执行器自动编排同名续章序号）。",
           "下一步：将章节全文交给 cleaner 单读修复（错字/噪声/段落，保留段落结构），修复后仅以 draft_id、title、content 调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%，超限自动按存档无标题正文回退并记录待补清洗。",
+          ...(rosterText ? [rosterText] : []),
         ].join("\n"),
         metadata: {
           novel_id: context.novelId,
