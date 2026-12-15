@@ -65,7 +65,7 @@ export function resolveRetryTargets(
 }
 
 /** 升级成本预估摘要（兼容旧服务端缺失 Phase 3 字段）。 */
-export type UpgradeCostSummary = {
+type UpgradeCostSummary = {
   deterministicTasks?: number
   aiChapters?: number
   aiBaselineCalls?: number
