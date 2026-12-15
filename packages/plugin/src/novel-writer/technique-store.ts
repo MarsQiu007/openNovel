@@ -9,6 +9,7 @@ import type {
   TechniqueFeedback,
   ShadowLogEntry,
   TechniqueLevel,
+  TechniqueScope,
 } from "./technique.js"
 import { canonicalSceneIntersection } from "./technique.js"
 
@@ -187,6 +188,20 @@ export async function updateTechniqueLevel(
 ): Promise<void> {
   const db = getDb(directory)
   await db.update(TechniqueTable).set({ level, updated_at: Date.now() }).where(eq(TechniqueTable.id, id))
+}
+
+/** 内容性质重判用：更新 scope 并记录已重判时间，证据/状态/置信度/使用次数不动 */
+export async function updateTechniqueScope(
+  id: string,
+  scope: TechniqueScope,
+  directory?: string | null,
+): Promise<void> {
+  const db = getDb(directory)
+  const now = Date.now()
+  await db
+    .update(TechniqueTable)
+    .set({ scope, scope_reviewed_at: now, updated_at: now })
+    .where(eq(TechniqueTable.id, id))
 }
 
 export async function updateTechniqueStatus(
