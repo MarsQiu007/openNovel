@@ -75,12 +75,21 @@
 - 新增 `rescopeTechniques`（复用 `relevelTechniques` 批量判定模式）与 `updateTechniqueScope` 存储函数：仅更新 `scope` 与 `updated_at`，不动证据、状态、置信度与使用次数；在技法库面板与升级任务中提供入口。
 - 修正 `pipeline.ts` 步骤 2.5 文案：shadow 为「显式配置 `technique_injection=false` 时」的行为，缺省为开启；明确对话内直接续写也必须执行步骤 2.5 评估与 `confirm_techniques`。
 
+### D7：同人异称归并（正式名 + `profile.extensions.aliases` + 名册注入 + 引用全量迁移）
+
+- **别名载体（零表结构变更）**：复用 `characters.profile` 的 `extensions.aliases`（`；` 分隔字符串，与 `extensions.代表台词` 同模式），不新增列、不触全局库迁移；`check_novel_settings` 与 P1 `charTokens` 预算天然兼容。`novel-store/src/profile.ts` 导出 `normalizeCharacterName`（trim、去成对首尾引号/书名号、折叠连续空白）、`parseCharacterAliases`（兼容 `aliases` 与历史 `称谓` 键，按分号/逗号/顿号/换行切分去重、剔除正式名）与 `mergeCharacterAliases`。
+- **统一解析（唯一命中才复用）**：新增 `resolveCharacterByNameOrAlias`，按「UUID → 归一化正式名 → `aliases` 唯一命中」解析；别名被多个角色共享时返回歧义，MUST NOT 静默新建或覆盖。接入 `save_novel_settings`（含 `resolveCharRef` 预加载全库角色正式名与别名，修复跨批次关系引用查不到既有角色的缺陷）、`manage_characters`、`persistChapterMemoryTx`、`applyContinuationBaseline` 与 `resolveCharacterReference`。
+- **拆章名册注入（事前预防）**：`import_split_extract` 输出末尾附「本书已有角色名册」（最多 60 人、约 2000 字硬上限，含正式名/定位/描述摘要/称谓别名）；`director` 拆章步骤要求原样传给 `@cleaner`；`cleaner` 指引明确：本章人物与名册角色同指（含本名、简称、亲属/职业/社交称谓）时 MUST 复用正式名，新称谓写入 `profile.extensions.aliases`，关系一律使用正式名。
+- **异名合并与全量引用迁移**：新增 `mergeCharactersIntoTarget`（单事务）：非破坏合并描述与五维档案（只补空、不覆盖代表台词），将被合并角色正式名及其原别名写入主卡 `aliases`；迁移 `character_states`（同章冲突保留主卡已有行）、`relationships`（清理合并产生的自环与完全重复边）、`story_arcs.target_character_id`、`character_map_pins`（同图冲突保留主卡图钉以避开唯一索引）、`entity_refs`、`pending_updates`、`memory_facts.entity_hint`、`description_history` 后再删重复行；同步修复既有 `deduplicateCharacters` 同名合并漏迁移状态/弧光/图钉导致级联删除或置空的问题。`deduplicate_characters` 支持 `keep_id + merge_ids + aliases` 指定合并，扫描时额外输出疑似同指候选（描述含「本名/原名/即/也就是」等同指线索或名归一化包含且描述互证），候选仅报告不自动合并，防止误并母子等不同人物。
+- **快照与审计绑定**：快照两个渲染面在角色行展示「称谓：…」；角色绑定视图纳入 `aliases`，唯一别名绑定正式角色，共享别名进入歧义列表，避免 auditor 将「安老师」误判为新人物。
+
 ## Risks / Trade-offs
 
 - [单章 cleaner 输出变长导致 JSON 截断或落章变慢] → `chapter_memory` 各字段设条数与字数上限（summary ≤300 字、key_events ≤6 条、states ≤8 人、clues ≤6 条）；解析失败降级为无摘要落章，不阻塞拆章主流程。
 - [全书基线蒸馏输入过长超模型窗口] → 输入以「全书章节摘要 + 3~5 个代表章节抽样」为主，硬上限约 16000 字；长书不逐章塞原文。
 - [Phase 3 在升级 run 末尾增加状态，可能出现章节全 synced 但基线未完成] → run 完成判定同时检查 `continuation_baseline_at` 与待重判技法数；基线步骤幂等，崩溃后从 Phase 3 续跑。
 - [快检维度增加带来少量审计 token 开销] → 仅对「有风格指南或角色档案」的书启用扩展快检；纯空白新书保持原 3 维快检。
+- [称谓别名误并不同人物（如母子或同名不同人）] → 仅「归一化正式名相等」或「别名唯一命中」自动复用；子串包含、描述相似或同指线索仅作疑似候选报告，须确认后合并；合并全程单事务且保留主卡非空字段与代表台词。
 - [AI 蒸馏的文风规则或档案不准确] → 锚点强制原文逐字校验；档案只补空不覆盖人工设定；风格面板与角色面板可直接查看和修正，修正后重跑不会回滚人工修改。
 
 ## Migration Plan

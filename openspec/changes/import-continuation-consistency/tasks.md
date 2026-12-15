@@ -46,6 +46,13 @@
 - [ ] 8.2 请用户在真实导入书上人工冒烟验收续写文风与人物言行；验收通过后执行推送前全量检查：仓库根 `bun turbo typecheck`、受影响包全量 `bun test`、`cd packages/opennovel && bun run script/httpapi-exercise.ts`。
 - [x] 8.3 穷举检查新增导出、查询通道、配置键与事件消费方，清理同类、冗余、无用代码（无人引用的导出、仅服务死代码的 import、未消费的返回字段），确认既有功能无回归。
 
+## 9. 同人异称归并与拆章角色名册（novel-store / plugin）
+
+- [ ] 9.1 在 `novel-store/src/profile.ts` 实现 `normalizeCharacterName`、`parseCharacterAliases`、`mergeCharacterAliases`（复用 `profile.extensions.aliases`），在 plugin 实现统一解析 `resolveCharacterByNameOrAlias` 并接入 `save_novel_settings`（含 `resolveCharRef` 预加载全库角色）、`manage_characters`、`persistChapterMemoryTx`、`applyContinuationBaseline` 与 `resolveCharacterReference`；验证唯一别名命中复用、共享别名报歧义、跨批次关系引用成功。
+- [ ] 9.2 在 `import_split_extract` 输出本书已有角色名册（≤60 人、约 2000 字硬上限），更新 `director.ts` 拆章步骤与 `cleaner.ts` 指引：同指人物复用正式名、新称谓写入 `profile.extensions.aliases`、关系使用正式名；验证「安香茹 / 大国母亲 / 安老师」拆章归并为同一角色。
+- [ ] 9.3 实现 `mergeCharactersIntoTarget` 单事务合并（非破坏合并描述与档案、写入别名、迁移状态/关系/弧光/地图图钉/引用/记忆事实/描述历史并处理唯一约束与自环重复边），修复既有同名合并漏迁移问题；扩展 `deduplicate_characters` 支持疑似同指候选报告与 `keep_id + merge_ids + aliases` 指定合并；补充聚焦单测。
+- [ ] 9.4 在快照两个渲染面与角色绑定视图中展示并绑定称谓别名；运行 `openspec validate import-continuation-consistency --strict`、受影响包 `bun typecheck`、oxlint 与单测，补充实现提交并执行全量质量门。
+
 ## Implementation Commits
 
 - b1abf60cb6 feat(core): 同步全局库 novels 续写基线列与迁移
