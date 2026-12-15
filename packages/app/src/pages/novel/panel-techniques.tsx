@@ -19,6 +19,7 @@ import {
   useUpdateTechnique,
   useDeleteTechnique,
   useSetTechniqueInjection,
+  useRescopeTechniques,
   useNovelDetail,
   useUpdateNovel,
 } from "@/context/novel-queries"
@@ -72,26 +73,41 @@ function naturePromptDismissKey(novelID: string) {
  */
 function ContentNaturePrompt(props: { novelID: string; bookNature: string; techniques: ReadonlyArray<Technique> }) {
   const updateNovel = useUpdateNovel()
+  const rescope = useRescopeTechniques()
   const dismissed = createMemo(() => localStorage.getItem(naturePromptDismissKey(props.novelID)) === "1")
-  const hasAdultTechnique = createMemo(() => props.techniques.some((item) => item.scope === "adult"))
+  const adultCount = createMemo(() => props.techniques.filter((item) => item.scope === "adult").length)
   const visible = createMemo(
-    () => props.bookNature === "general" && hasAdultTechnique() && !dismissed() && !updateNovel.isSuccess,
+    () => props.bookNature === "general" && adultCount() > 0 && !dismissed() && !updateNovel.isSuccess,
   )
 
   return (
     <Show when={visible()}>
       <div class="border-b border-v2-border-border-base bg-v2-background-bg-layer-02 px-4 py-3">
-        <p class="text-xs text-v2-text-text-base">检测到本书库包含受限分级的内容。调整本书的内容分级后，这些内容仅在其匹配的章节进入写作候选。</p>
-        <div class="mt-2 flex gap-2">
-          <ButtonV2 size="small" variant="contrast" disabled={updateNovel.isPending} onClick={() => updateNovel.mutate({ novelID: props.novelID, contentNature: "adult" })}>
-            调整分级
+        <p class="text-xs text-v2-text-text-base">
+          本书库有 {adultCount()} 条受限分级技法，在当前通用分级下不会进入续写候选。若其中包含叙事、对话、节奏等通用写法（导入书籍常见误标），可重判内容性质恢复召回；确为成人内容时再调整本书分级。
+        </p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <ButtonV2 size="small" variant="contrast" disabled={rescope.isPending} onClick={() => rescope.mutate()}>
+            {rescope.isPending ? "正在入队…" : "重判内容性质"}
           </ButtonV2>
-          <ButtonV2 size="small" variant="outline" onClick={() => localStorage.setItem(naturePromptDismissKey(props.novelID), "1")}>
+          <ButtonV2 size="small" variant="outline" disabled={updateNovel.isPending} onClick={() => updateNovel.mutate({ novelID: props.novelID, contentNature: "adult" })}>
+            调整本书分级
+          </ButtonV2>
+          <ButtonV2 size="small" variant="ghost" onClick={() => localStorage.setItem(naturePromptDismissKey(props.novelID), "1")}>
             暂不
           </ButtonV2>
         </div>
-        <Show when={updateNovel.error}>
-          <p class="mt-2 text-xs text-v2-text-text-danger">{errorText(updateNovel.error)}</p>
+        <Show when={rescope.data}>
+          {(result) => (
+            <p class="mt-2 text-xs text-v2-text-text-secondary">
+              {result().queued
+                ? `已将 ${result().pendingCount} 条受限分级技法加入后台重判队列，完成后自动刷新。`
+                : "当前没有待重判的受限分级技法。"}
+            </p>
+          )}
+        </Show>
+        <Show when={updateNovel.error || rescope.error}>
+          <p class="mt-2 text-xs text-v2-text-text-danger">{errorText(updateNovel.error ?? rescope.error)}</p>
         </Show>
       </div>
     </Show>

@@ -2464,6 +2464,23 @@ export function useSetTechniqueInjection() {
 }
 
 
+export function useRescopeTechniques() {
+  const client = useNovelClient()
+  const queryClient = useQueryClient()
+  const sdk = useSDK()
+  return useMutation(() => ({
+    mutationFn: () => {
+      const dir = sdk().directory
+      return client()["server.technique"]["rescope"]({
+        location: { directory: dir },
+      })
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: novelKeys.techniques(sdk().directory) })
+    },
+  }))
+}
+
 export function useSaveBookMeta() {
   const client = useNovelClient()
   const queryClient = useQueryClient()
