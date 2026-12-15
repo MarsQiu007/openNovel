@@ -117,11 +117,11 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 
 快照输出末尾的“═══ 技法候选”段落（shadow 段落格式，每行 \`- [技法ID] 名称（置信度:x.xx）：指令\`，只包含当前书籍库条目）按项目配置 technique_injection 分两种处理；快照不再输出“写作技法指导”段落（自动注入已移除，该段落现由 \`confirm_techniques\` 返回）。
 
-**注入开关关闭（shadow mode，默认）**：
+**注入开关关闭（shadow mode，仅显式配置 technique_injection=false 时）**：
 - dispatch writer 之前输出一行报告：“技法检索(shadow): N 条技法候选 - [名称1, 名称2, ...]”。
 - **不要**把候选注入 writer prompt；候选原样保留，步骤 4 全部映射为 \`retrieved_techniques\` 传给 auditor。
 
-**注入开关开启（technique_injection=true）**：
+**注入开关开启（缺省行为：未配置或 technique_injection=true；用户在对话中直接请求续写时同样必须执行本步骤）**：
 1. **评估**：将候选逐条与步骤 1 读取的本章大纲、章节标题对照判断相关性；宁可多确认相关技法，也不要漏掉能提升本章质量的技法。
 2. **多轮召回（可选）**：首轮候选相关性不足时，调 \`search_techniques\` 换场景类型/名称关键词/层级再查，通常 1-3 轮收敛，以确认列表为准。
 3. **确认**：选出最终列表（默认不超过 3 条），调 \`confirm_techniques\`（传入 ids）。工具返回拼好的“写作技法指导”段落文本，**原样附加到步骤 3 的 writer dispatch prompt**（快照之外的独立段落）。未被确认的候选 MUST NOT 注入 writer prompt。

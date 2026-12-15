@@ -4,7 +4,7 @@
  * 纯函数 + 注入式 LLM：不依赖宿主 Provider，供 opennovel 同步 worker、CLI 与测试复用。
  * 合并遵循非破坏原则：人工填写或修改过的 style_guide / character.profile 字段永不覆盖。
  */
-import { and, asc, eq, isNull } from "drizzle-orm"
+import { and, asc, eq, isNull, or } from "drizzle-orm"
 import {
   ChapterSummaryTable,
   ChapterTable,
@@ -579,7 +579,7 @@ export async function rescopeTechniques(
         evidence: TechniqueTable.evidence,
       })
       .from(TechniqueTable)
-      .where(and(eq(TechniqueTable.novel_id, novelId), eq(TechniqueTable.scope, "adult"), isNull(TechniqueTable.scope_reviewed_at)))
+      .where(and(or(isNull(TechniqueTable.novel_id), eq(TechniqueTable.novel_id, novelId)), eq(TechniqueTable.scope, "adult"), isNull(TechniqueTable.scope_reviewed_at)))
       .limit(RESCOPE_BATCH_SIZE)
       .all()
     if (rows.length === 0) break
@@ -623,7 +623,7 @@ export async function rescopeTechniques(
   const remaining = db
     .select({ id: TechniqueTable.id })
     .from(TechniqueTable)
-    .where(and(eq(TechniqueTable.novel_id, novelId), eq(TechniqueTable.scope, "adult"), isNull(TechniqueTable.scope_reviewed_at)))
+    .where(and(or(isNull(TechniqueTable.novel_id), eq(TechniqueTable.novel_id, novelId)), eq(TechniqueTable.scope, "adult"), isNull(TechniqueTable.scope_reviewed_at)))
     .all().length
   return { reviewed, changedToGeneral, keptAdult, remaining }
 }

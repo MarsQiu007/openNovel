@@ -149,7 +149,7 @@ describe("存量技法内容性质重判", () => {
     for (let i = 0; i < 12; i++) {
       db.insert(TechniqueTable).values({
         id: `tech-${i}`,
-        novel_id: NOVEL,
+        novel_id: null,
         name: i === 11 ? "情色场景节奏" : `通用写法${i}`,
         principle: "原理",
         instruction: i === 11 ? "专门描写床笫之欢的节奏" : "通用叙事节奏控制",

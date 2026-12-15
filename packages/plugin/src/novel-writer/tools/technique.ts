@@ -48,7 +48,7 @@ export const techniqueTools = {
 
   save_technique: defineTool({
     description:
-      "把提炼出的写作技法入库（对话学习流程专用）。自动执行质量过滤（模糊指令黑名单、指令长度、必须有原文证据）；与库中同名技法自动合并证据，或传 merge_target_id 显式合并到近似技法。合并只追加证据，不动已有技法的状态与置信度。技法始终写入当前书籍库；scope 只表示内容性质：general=通用写法，adult=成人内容。拿不准一律标 adult，因为它在普通书与普通章节会被召回闸门过滤。",
+      "把提炼出的写作技法入库（对话学习流程专用）。自动执行质量过滤（模糊指令黑名单、指令长度、必须有原文证据）；与库中同名技法自动合并证据，或传 merge_target_id 显式合并到近似技法。合并只追加证据，不动已有技法的状态与置信度。技法始终写入当前书籍库；scope 只表示内容性质：general=通用写法，adult=专门用于成人/情色场景写法的技法。仅当技法本身专门指导成人内容时标 adult；通用叙事、文笔、对话、节奏与人物技法即使出自成人书籍或判断存疑也标 general（误标 adult 会在普通书与普通章节被召回闸门过滤）。",
     args: Schema.Struct({
       name: Schema.String.annotate({ description: "技法名称" }),
       principle: Schema.String.annotate({ description: "抽象原则：技法本质概括" }),
@@ -71,7 +71,7 @@ export const techniqueTools = {
       common_misuse: Schema.String.annotate({ description: "常见误用方式" }),
       scope: Schema.Literals(["general", "adult"]).annotate({
         description:
-          "内容性质判断（必填）：general=通用写法；adult=成人内容技法。只影响当前书籍库召回闸门，不决定存储位置。拿不准一律 adult",
+          "内容性质判断（必填）：general=通用写法；adult=专门用于成人/情色场景写法的技法。只影响当前书籍库召回闸门，不决定存储位置。通用技法或判断存疑时一律 general",
       }),
       merge_target_id: Schema.optional(Schema.String.annotate({ description: "显式合并目标技法 ID；不传时按同名自动合并" })),
     }),
@@ -144,7 +144,7 @@ export const techniqueTools = {
             }),
           ).annotate({ description: "证据列表（至少一条；来源书名与章节位置由系统填充）" }),
           common_misuse: Schema.String.annotate({ description: "常见误用方式" }),
-          scope: Schema.Literals(["general", "adult"]).annotate({ description: "内容性质：general=通用写法；adult=成人内容，拿不准一律 adult" }),
+          scope: Schema.Literals(["general", "adult"]).annotate({ description: "内容性质：general=通用写法；adult=专门用于成人/情色场景写法的技法（通用写法或存疑一律 general）" }),
         }),
       ).annotate({ description: "待入库技法数组" }),
     }),
