@@ -48,7 +48,28 @@
 
 ## Implementation Commits
 
-（实施完成后按 `git log --grep "OpenSpec-Change: import-continuation-consistency" --format="%h %s"` 填写）
+- b1abf60cb6 feat(core): 同步全局库 novels 续写基线列与迁移
+- 932068a13b feat(novel-store): 新增续写基线派生列并修复零摘要升级检出
+- 26b7d91b28 feat(plugin): 新增技法内容性质重判更新入口
+- 7d9408e011 feat(plugin): 导入单章派生记忆随清洗整理同读落库
+- 4a7b479446 feat(plugin): 实现全书续写基线蒸馏与技法重判及入队工具
+- 28e9f37424 feat(opennovel): 接入书籍级续写基线同步与 Phase 3 依赖屏障
+- 58b27b3002 feat(server): 升级启动接入续写基线收尾并修复零摘要目标漏检
+- 5b72b4da44 fix(plugin): 纠正技法内容性质判定口径与流水线注入缺省说明
+- c9c69d1c0a feat(server): 新增技法内容性质重判端点并兼容空归属技法
+- 766acd5aae chore(sdk): 重新生成技法重判契约产物
+- 25407c0d8e feat(app): 技法面板支持一键重判受限分级技法
+- ff3df77b97 feat(plugin): 快照活跃角色空状态回退与文风锚点预算
+- ee9754b199 feat(plugin): writer 原作风格总则与 auditor 基线快检补盲
+- 5864a15d3e fix(server): sync-retry 支持章节与书籍级条目混合重试
+- 16c15d3e9a test(opennovel): 补齐升级契约与技法重判 HttpApi 演练场景
+- 2f27ab0c93 feat(app): 升级横幅展示续写基线成本与 Phase 3 收尾进度
+- b994f05b4f fix(plugin): 严格约束基线蒸馏语料上限并收敛私有导出
+- 902d56d8a3 fix(opennovel): 续排技法重判时保留在途基线条目且不重复蒸馏
+- d436f82fb5 chore(app): 收敛升级横幅内部成本类型导出
+- c0b76f5918 fix(plugin): 导入落章同步刷新 novels.story_spine 主轴渲染缓存
+- e0bdad19fe test(plugin): 补充导入续写一致性端到端夹具与主轴缓存单测
+- 2df10728a6 test(server): 更新 upgrade-scope 升级入队计数断言以纳入 Phase 3 基线条目
 
 ## Workflow follow-up
 
