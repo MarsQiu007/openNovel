@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import {
   resolveBannerState,
-  resolveRetryChapterIds,
+  resolveRetryTargets,
   resolveTaskCount,
+  formatUpgradeCostLines,
   formatResumeTime,
   formatEta,
   isWorkerStale,
@@ -53,22 +54,64 @@ describe("resolveTaskCount 待执行任务数派生", () => {
   })
 })
 
-describe("resolveRetryChapterIds 失败章节重试 ID 派生（章节级）", () => {
-  test("按失败项顺序返回章节 ID", () => {
+describe("resolveRetryTargets 失败重试目标拆分（章节 + 书籍级收尾任务）", () => {
+  test("纯章节失败按顺序返回 chapterIds", () => {
     expect(
-      resolveRetryChapterIds([
-        { chapterId: "chapter-1" },
-        { chapterId: "chapter-2" },
-      ]),
-    ).toEqual(["chapter-1", "chapter-2"])
+      resolveRetryTargets(
+        [{ entryId: "e1", chapterId: "chapter-1" }, { entryId: "e2", chapterId: "chapter-2" }],
+        "novel-1",
+      ),
+    ).toEqual({ chapterIds: ["chapter-1", "chapter-2"], entryIds: [] })
   })
 
-  test("无失败项时返回空数组", () => {
-    expect(resolveRetryChapterIds([])).toEqual([])
+  test("书籍级收尾失败（chapterId 为 novelID）路由到 entryIds", () => {
+    expect(
+      resolveRetryTargets([{ entryId: "entry-baseline", chapterId: "novel-1" }], "novel-1"),
+    ).toEqual({ chapterIds: [], entryIds: ["entry-baseline"] })
   })
 
-  test("章节 ID 为空时过滤掉", () => {
-    expect(resolveRetryChapterIds([{ chapterId: "" }, { chapterId: "ch-1" }])).toEqual(["ch-1"])
+  test("混合失败同时拆分章节与收尾条目，空 ID 项安全跳过", () => {
+    expect(
+      resolveRetryTargets(
+        [
+          { chapterId: "" },
+          { entryId: "e1", chapterId: "ch-1" },
+          { entryId: "e-book", chapterId: "novel-1" },
+        ],
+        "novel-1",
+      ),
+    ).toEqual({ chapterIds: ["ch-1"], entryIds: ["e-book"] })
+    expect(resolveRetryTargets([], "novel-1")).toEqual({ chapterIds: [], entryIds: [] })
+  })
+})
+
+describe("Phase 3 收尾状态与成本明细", () => {
+  test("baselinePending 在途时即使 total=0 或章节已全部处理也保持 running", () => {
+    expect(
+      resolveBannerState({ taskCount: 0, total: 0, synced: 0, failed: 0, running: 0, waitingRetry: 0, baselinePending: true }),
+    ).toBe("running")
+    expect(
+      resolveBannerState({ taskCount: 0, total: 3, synced: 3, failed: 0, running: 0, waitingRetry: 0, baselinePending: true }),
+    ).toBe("running")
+    expect(
+      resolveBannerState({ taskCount: 0, total: 3, synced: 2, failed: 1, running: 0, waitingRetry: 0, baselinePending: false }),
+    ).toBe("done-with-failures")
+  })
+
+  test("成本明细按 aiBaselineCalls / aiTechniqueBatches 条件展示", () => {
+    expect(formatUpgradeCostLines({ deterministicTasks: 4, aiChapters: 12 })).toEqual([
+      "确定性回填：4 项（免费，秒级完成）",
+      "AI 章节重建：约 12 章 × 1 次 observer 调用（重建章节摘要、引用、段摘要与主轴条目）",
+    ])
+    const lines = formatUpgradeCostLines({
+      deterministicTasks: 2,
+      aiChapters: 5,
+      aiBaselineCalls: 1,
+      aiTechniqueBatches: 3,
+    })
+    expect(lines).toHaveLength(4)
+    expect(lines[2]).toContain("续写基线：1 次 AI 调用")
+    expect(lines[3]).toContain("技法性质重判：约 3 批")
   })
 })
 
