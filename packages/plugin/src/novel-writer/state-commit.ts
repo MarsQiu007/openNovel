@@ -10,13 +10,23 @@
  * - FACT_TYPES — 10 种事实类型常量
  */
 
-import { scanEntityReferences, withTransaction, buildConflictImpact, parseCharacterProfile, serializeCharacterProfile } from "@opennovel-ai/novel-store"
+import {
+  scanEntityReferences,
+  withTransaction,
+  buildConflictImpact,
+  parseCharacterProfile,
+  serializeCharacterProfile,
+  mergeCharacterAliases,
+  parseCharacterAliases,
+  normalizeCharacterName,
+  CHARACTER_PROFILE_DIMENSIONS,
+} from "@opennovel-ai/novel-store"
 import type { Tx } from "@opennovel-ai/novel-store"
 
 export const scanReferences = scanEntityReferences
 
 import { z } from "zod"
-import { eq, and, desc, sql, inArray, ne } from "drizzle-orm"
+import { eq, and, desc, or, sql, inArray, ne } from "drizzle-orm"
 import {
   getDb,
   getDbPath,
@@ -24,7 +34,11 @@ import {
   NovelStateLogTable,
   CharacterTable,
   CharacterStateTable,
+  CharacterMapPinTable,
   RelationshipTable,
+  StoryArcTable,
+  StagedChangeTable,
+  ManualEditSyncQueueTable,
   PlotThreadTable,
   ForeshadowingTable,
   WorldEntryTable,
@@ -1864,6 +1878,459 @@ export interface DuplicateGroup {
   records: DuplicateRecord[]
 }
 
+/** 疑似同指线索词（描述含这些词并提及另一角色名时进入候选报告，仅报告不自动合并）。 */
+const SAME_REF_CLUE_PATTERN = /(本名|原名|即|也就是)/
+
+export interface CharacterMergeCandidate {
+  /** 疑似同指的一方 */
+  id: string
+  name: string
+  /** 疑似同指的另一方 */
+  other_id: string
+  other_name: string
+  /** 判定依据（仅提示，不作合并依据） */
+  reason: string
+  role: string
+  description: string
+  other_role: string
+  other_description: string
+}
+
+/**
+ * 疑似同指候选扫描（import-continuation-consistency D7）：
+ * 1) 姓名归一化后互相包含且描述互证；2) 描述含「本名/原名/即/也就是」同指线索并提及另一角色名。
+ * 候选只进报告，MUST NOT 自动合并——子串与线索都可能误指不同人物（如母子、同名不同人）。
+ */
+function findSimilarCharacterCandidates(
+  chars: readonly { id: string; name: string; role: string; description: string; profile: string }[],
+): CharacterMergeCandidate[] {
+  const normalized = chars.map((c) => ({ ...c, normName: normalizeCharacterName(c.name) }))
+  const candidates: CharacterMergeCandidate[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < normalized.length; i++) {
+    for (let j = i + 1; j < normalized.length; j++) {
+      const a = normalized[i]
+      const b = normalized[j]
+      if (!a.normName || !b.normName || a.normName === b.normName) continue
+      const contains = a.normName.includes(b.normName) || b.normName.includes(a.normName)
+      const mutualEvidence =
+        a.description.trim().length > 0 &&
+        b.description.trim().length > 0 &&
+        (a.description.includes(b.name) || b.description.includes(a.name))
+      const clueInA = a.description.match(SAME_REF_CLUE_PATTERN)?.[0]
+      const clueInB = b.description.match(SAME_REF_CLUE_PATTERN)?.[0]
+      const clueHit = clueInA !== undefined && a.description.includes(b.name)
+      const clueHitOther = clueInB !== undefined && b.description.includes(a.name)
+      let reason = ""
+      if (clueHit) reason = `「${a.name}」描述含同指线索「${clueInA}」并提及「${b.name}」`
+      else if (clueHitOther) reason = `「${b.name}」描述含同指线索「${clueInB}」并提及「${a.name}」`
+      else if (contains && mutualEvidence) {
+        reason = `名称互相包含且描述互证（${a.normName.includes(b.normName) ? `${b.name} ⊂ ${a.name}` : `${a.name} ⊂ ${b.name}`}）`
+      }
+      if (!reason) continue
+      const key = [a.id, b.id].sort().join("\u0000")
+      if (seen.has(key)) continue
+      seen.add(key)
+      candidates.push({
+        id: a.id,
+        name: a.name,
+        other_id: b.id,
+        other_name: b.name,
+        reason,
+        role: a.role,
+        description: a.description,
+        other_role: b.role,
+        other_description: b.description,
+      })
+    }
+  }
+  return candidates
+}
+
+export interface CharacterMergeResult {
+  kept_id: string
+  merged_ids: string[]
+  merged_count: number
+  description_merged: boolean
+  aliases: string[]
+  migrated: {
+    states: number
+    relationships: number
+    arcs: number
+    map_pins: number
+    entity_refs: number
+    pending_updates: number
+    memory_facts: number
+    description_history: number
+    pending_settings: number
+    manual_edit_queue: number
+    staged_changes: number
+    saga_sessions: number
+  }
+}
+
+/**
+ * 单事务把若干角色合并进保留角色（import-continuation-consistency D7）。
+ *
+ * 非破坏合并描述与五维档案（保留主卡非空维度与代表台词），把被合并角色正式名及其
+ * 原别名写入主卡 `profile.extensions.aliases`；随后迁移角色状态（同章保留主卡行）、
+ * 人物关系（清理合并自环与重复边）、弧光目标、地图图钉（同图保留主卡钉）、实体引用、
+ * 待更新项、记忆事实、描述历史、候选设定、手工编辑队列、整理草案与 saga 会话引用，
+ * 最后删除被合并角色行。任一步失败整体回滚，不会出现半迁移状态。
+ */
+export async function mergeCharactersIntoTarget(
+  directory: string,
+  novelId: string,
+  keepId: string,
+  mergeIds: string[],
+  extraAliases: string[] = [],
+): Promise<CharacterMergeResult> {
+  const db = getDb(directory)
+  const ids = [...new Set(mergeIds.filter((id) => id && id !== keepId))]
+  if (ids.length === 0) throw new Error("没有可合并的目标角色（merge_ids 为空或与 keep_id 相同）")
+
+  return withTransaction(db, (tx) => {
+    const keep = tx.select().from(CharacterTable).where(eq(CharacterTable.id, keepId)).get()
+    if (!keep) throw new Error(`保留角色不存在：${keepId}`)
+    if (keep.novel_id !== novelId) throw new Error(`保留角色 ${keepId} 不属于小说 ${novelId}`)
+    const removedRows = tx
+      .select()
+      .from(CharacterTable)
+      .where(and(inArray(CharacterTable.id, ids), eq(CharacterTable.novel_id, novelId)))
+      .all()
+    if (removedRows.length !== ids.length) {
+      const missing = ids.filter((id) => !removedRows.some((row) => row.id === id))
+      throw new Error(`待合并角色不存在或不属于本书：${missing.join("、")}`)
+    }
+
+    // 非破坏档案合并：主卡非空维度/扩展优先，被删行只补空
+    const keepProfile = parseCharacterProfile(keep.profile)
+    const mergedProfile: typeof keepProfile = { ...keepProfile, extensions: keepProfile.extensions ? { ...keepProfile.extensions } : undefined }
+    for (const row of removedRows) {
+      const profile = parseCharacterProfile(row.profile)
+      for (const dim of CHARACTER_PROFILE_DIMENSIONS) {
+        if (!mergedProfile[dim]?.trim() && profile[dim]?.trim()) mergedProfile[dim] = profile[dim]
+      }
+      for (const [key, value] of Object.entries(profile.extensions ?? {})) {
+        if (!mergedProfile.extensions) mergedProfile.extensions = {}
+        if (!mergedProfile.extensions[key]?.trim()) mergedProfile.extensions[key] = value
+      }
+    }
+    // 身份别名：主卡既有别名 + 被删行正式名与原别名 + 显式补充别名
+    const aliasSources = [
+      ...extraAliases,
+      ...removedRows.flatMap((row) => [row.name, ...parseCharacterAliases(parseCharacterProfile(row.profile), row.name)]),
+      ...parseCharacterAliases(keepProfile, keep.name),
+    ]
+    const finalProfile = mergeCharacterAliases(mergedProfile, keep.name, aliasSources)
+    const aliases = parseCharacterAliases(finalProfile, keep.name)
+
+    // 非破坏描述合并：主卡描述保留，被删行描述仅追加主卡未包含的新信息
+    const keepDesc = keep.description.trim()
+    const extraDescs = removedRows
+      .map((row) => row.description.trim())
+      .filter((desc) => desc.length > 0 && !keepDesc.includes(desc))
+    const mergedDescription = [...new Set([keepDesc, ...extraDescs].filter(Boolean))].join("\n\n---\n\n")
+    tx
+      .update(CharacterTable)
+      .set({ description: mergedDescription, profile: serializeCharacterProfile(finalProfile) })
+      .where(eq(CharacterTable.id, keepId))
+      .run()
+
+    const migrated = {
+      states: 0,
+      relationships: 0,
+      arcs: 0,
+      map_pins: 0,
+      entity_refs: 0,
+      pending_updates: 0,
+      memory_facts: 0,
+      description_history: 0,
+      pending_settings: 0,
+      manual_edit_queue: 0,
+      staged_changes: 0,
+      saga_sessions: 0,
+    }
+
+    // 角色状态：同章冲突保留主卡已有行，避免合并后同章双状态
+    const keepStateChapterIds = new Set(
+      tx
+        .select({ chapter_id: CharacterStateTable.chapter_id })
+        .from(CharacterStateTable)
+        .where(eq(CharacterStateTable.character_id, keepId))
+        .all()
+        .map((row) => row.chapter_id),
+    )
+    for (const mergeId of ids) {
+      const removedStates = tx
+        .select()
+        .from(CharacterStateTable)
+        .where(eq(CharacterStateTable.character_id, mergeId))
+        .all()
+      for (const state of removedStates) {
+        if (keepStateChapterIds.has(state.chapter_id)) {
+          tx.delete(CharacterStateTable).where(eq(CharacterStateTable.id, state.id)).run()
+        } else {
+          tx.update(CharacterStateTable).set({ character_id: keepId }).where(eq(CharacterStateTable.id, state.id)).run()
+          keepStateChapterIds.add(state.chapter_id)
+        }
+        migrated.states++
+      }
+    }
+
+    // 人物关系：先记录既有自环，迁移后清理合并产生的自环与完全重复边
+    const relationshipRows = tx.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, novelId)).all()
+    const preExistingSelfLoopIds = new Set(relationshipRows.filter((row) => row.char_a_id === row.char_b_id).map((row) => row.id))
+    migrated.relationships = relationshipRows.filter(
+      (row) => ids.includes(row.char_a_id) || ids.includes(row.char_b_id),
+    ).length
+    for (const mergeId of ids) {
+      tx.update(RelationshipTable).set({ char_a_id: keepId }).where(eq(RelationshipTable.char_a_id, mergeId)).run()
+      tx.update(RelationshipTable).set({ char_b_id: keepId }).where(eq(RelationshipTable.char_b_id, mergeId)).run()
+    }
+    const updatedRelationships = tx.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, novelId)).all()
+    const newSelfLoopIds = updatedRelationships
+      .filter((row) => row.char_a_id === row.char_b_id && !preExistingSelfLoopIds.has(row.id))
+      .map((row) => row.id)
+    if (newSelfLoopIds.length > 0) tx.delete(RelationshipTable).where(inArray(RelationshipTable.id, newSelfLoopIds)).run()
+    const keptRelationships = tx.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, novelId)).all()
+    const relationshipGroups = new Map<string, typeof keptRelationships>()
+    for (const row of keptRelationships) {
+      const key = `${row.char_a_id}\u0000${row.char_b_id}\u0000${row.type}`
+      const group = relationshipGroups.get(key) ?? []
+      group.push(row)
+      relationshipGroups.set(key, group)
+    }
+    for (const group of relationshipGroups.values()) {
+      if (group.length < 2) continue
+      const keptRel = group.reduce((best, cur) => (cur.description.length > best.description.length ? cur : best))
+      tx.delete(RelationshipTable).where(
+        inArray(RelationshipTable.id, group.filter((row) => row.id !== keptRel.id).map((row) => row.id)),
+      ).run()
+    }
+
+    // 弧光目标：SET NULL 外键不丢弧光，全部改指主卡
+    const arcRows = tx
+      .select({ id: StoryArcTable.id })
+      .from(StoryArcTable)
+      .where(inArray(StoryArcTable.target_character_id, ids))
+      .all()
+    migrated.arcs = arcRows.length
+    if (arcRows.length > 0) {
+      tx
+        .update(StoryArcTable)
+        .set({ target_character_id: keepId, updated_at: Date.now() })
+        .where(inArray(StoryArcTable.target_character_id, ids))
+        .run()
+    }
+
+    // 地图图钉：同图唯一约束下保留主卡图钉，其余迁移
+    const keepPinMapIds = new Set(
+      tx
+        .select({ map_id: CharacterMapPinTable.map_id })
+        .from(CharacterMapPinTable)
+        .where(eq(CharacterMapPinTable.character_id, keepId))
+        .all()
+        .map((row) => row.map_id),
+    )
+    for (const mergeId of ids) {
+      const removedPins = tx
+        .select()
+        .from(CharacterMapPinTable)
+        .where(eq(CharacterMapPinTable.character_id, mergeId))
+        .all()
+      for (const pin of removedPins) {
+        if (keepPinMapIds.has(pin.map_id)) {
+          tx.delete(CharacterMapPinTable).where(eq(CharacterMapPinTable.id, pin.id)).run()
+        } else {
+          tx
+            .update(CharacterMapPinTable)
+            .set({ character_id: keepId, updated_at: Date.now() })
+            .where(eq(CharacterMapPinTable.id, pin.id))
+            .run()
+          keepPinMapIds.add(pin.map_id)
+        }
+        migrated.map_pins++
+      }
+    }
+
+    // 实体引用：source/target 两侧都可能引用角色，迁移后按引用指纹去重
+    const entityRefRows = tx
+      .select()
+      .from(EntityRefTable)
+      .where(or(
+        and(eq(EntityRefTable.source_type, "character"), inArray(EntityRefTable.source_id, ids)),
+        and(eq(EntityRefTable.target_type, "character"), inArray(EntityRefTable.target_id, ids)),
+      ))
+      .all()
+    migrated.entity_refs = entityRefRows.length
+    if (entityRefRows.length > 0) {
+      tx
+        .update(EntityRefTable)
+        .set({ source_id: keepId })
+        .where(and(eq(EntityRefTable.source_type, "character"), inArray(EntityRefTable.source_id, ids)))
+        .run()
+      tx
+        .update(EntityRefTable)
+        .set({ target_id: keepId })
+        .where(and(eq(EntityRefTable.target_type, "character"), inArray(EntityRefTable.target_id, ids)))
+        .run()
+      const allRefs = tx
+        .select()
+        .from(EntityRefTable)
+        .where(or(eq(EntityRefTable.source_id, keepId), eq(EntityRefTable.target_id, keepId)))
+        .all()
+      const refKeys = new Set<string>()
+      const duplicateRefIds: string[] = []
+      for (const ref of allRefs) {
+        const key = `${ref.source_type}\u0000${ref.source_id}\u0000${ref.target_type}\u0000${ref.target_id}\u0000${ref.ref_field}`
+        if (refKeys.has(key)) duplicateRefIds.push(ref.id)
+        else refKeys.add(key)
+      }
+      if (duplicateRefIds.length > 0) tx.delete(EntityRefTable).where(inArray(EntityRefTable.id, duplicateRefIds)).run()
+    }
+
+    // 待更新项：source/trigger 都可能引用角色
+    const pendingUpdateRows = tx
+      .select({ id: PendingUpdateTable.id })
+      .from(PendingUpdateTable)
+      .where(or(
+        and(eq(PendingUpdateTable.source_type, "character"), inArray(PendingUpdateTable.source_id, ids)),
+        and(eq(PendingUpdateTable.trigger_type, "character"), inArray(PendingUpdateTable.trigger_id, ids)),
+      ))
+      .all()
+    migrated.pending_updates = pendingUpdateRows.length
+    if (pendingUpdateRows.length > 0) {
+      tx
+        .update(PendingUpdateTable)
+        .set({ source_id: keepId })
+        .where(and(eq(PendingUpdateTable.source_type, "character"), inArray(PendingUpdateTable.source_id, ids)))
+        .run()
+      tx
+        .update(PendingUpdateTable)
+        .set({ trigger_id: keepId })
+        .where(and(eq(PendingUpdateTable.trigger_type, "character"), inArray(PendingUpdateTable.trigger_id, ids)))
+        .run()
+    }
+
+    // 记忆事实（agent-memory-system §3）：合并语义下事实归属延续——entity_hint 改指主卡
+    const memoryFactRows = tx
+      .select({ id: MemoryFactTable.id })
+      .from(MemoryFactTable)
+      .where(or(inArray(MemoryFactTable.entity_hint, ids), inArray(MemoryFactTable.retired_into, ids)))
+      .all()
+    migrated.memory_facts = memoryFactRows.length
+    if (memoryFactRows.length > 0) {
+      tx
+        .update(MemoryFactTable)
+        .set({ entity_hint: keepId, updated_at: Date.now() })
+        .where(inArray(MemoryFactTable.entity_hint, ids))
+        .run()
+      tx
+        .update(MemoryFactTable)
+        .set({ retired_into: keepId, updated_at: Date.now() })
+        .where(inArray(MemoryFactTable.retired_into, ids))
+        .run()
+    }
+
+    // 描述历史：历史留痕改指主卡，保证影响面审计可追溯
+    const historyRows = tx
+      .select({ id: DescriptionHistoryTable.id })
+      .from(DescriptionHistoryTable)
+      .where(and(eq(DescriptionHistoryTable.entity_type, "character"), inArray(DescriptionHistoryTable.entity_id, ids)))
+      .all()
+    migrated.description_history = historyRows.length
+    if (historyRows.length > 0) {
+      tx
+        .update(DescriptionHistoryTable)
+        .set({ entity_id: keepId })
+        .where(and(eq(DescriptionHistoryTable.entity_type, "character"), inArray(DescriptionHistoryTable.entity_id, ids)))
+        .run()
+    }
+
+    // 候选设定 / 手工编辑队列 / 整理草案 / saga 会话：同指引用一并指向主卡
+    const pendingSettingRows = tx
+      .select({ id: PendingSettingTable.id })
+      .from(PendingSettingTable)
+      .where(or(inArray(PendingSettingTable.suggested_entity_id, ids), inArray(PendingSettingTable.merged_into, ids)))
+      .all()
+    migrated.pending_settings = pendingSettingRows.length
+    if (pendingSettingRows.length > 0) {
+      tx
+        .update(PendingSettingTable)
+        .set({ suggested_entity_id: keepId })
+        .where(inArray(PendingSettingTable.suggested_entity_id, ids))
+        .run()
+      tx
+        .update(PendingSettingTable)
+        .set({ merged_into: keepId })
+        .where(inArray(PendingSettingTable.merged_into, ids))
+        .run()
+    }
+
+    const manualQueueRows = tx
+      .select({ id: ManualEditSyncQueueTable.id })
+      .from(ManualEditSyncQueueTable)
+      .where(and(eq(ManualEditSyncQueueTable.entity, "character"), inArray(ManualEditSyncQueueTable.entity_id, ids)))
+      .all()
+    migrated.manual_edit_queue = manualQueueRows.length
+    if (manualQueueRows.length > 0) {
+      tx
+        .update(ManualEditSyncQueueTable)
+        .set({ entity_id: keepId })
+        .where(and(eq(ManualEditSyncQueueTable.entity, "character"), inArray(ManualEditSyncQueueTable.entity_id, ids)))
+        .run()
+    }
+
+    const stagedRows = tx
+      .select()
+      .from(StagedChangeTable)
+      .where(and(eq(StagedChangeTable.entity_type, "character"), eq(StagedChangeTable.novel_id, novelId)))
+      .all()
+    for (const row of stagedRows) {
+      let entryIds: unknown
+      try {
+        entryIds = JSON.parse(row.entry_ids)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(entryIds) || !entryIds.some((id) => typeof id === "string" && ids.includes(id))) continue
+      const nextIds = [...new Set(entryIds.map((id) => (typeof id === "string" && ids.includes(id) ? keepId : id)))]
+      tx
+        .update(StagedChangeTable)
+        .set({ entry_ids: JSON.stringify(nextIds) })
+        .where(eq(StagedChangeTable.id, row.id))
+        .run()
+      migrated.staged_changes++
+    }
+
+    const sagaRows = tx
+      .select({ id: SagaSessionTable.id })
+      .from(SagaSessionTable)
+      .where(and(eq(SagaSessionTable.trigger_type, "character"), inArray(SagaSessionTable.trigger_id, ids)))
+      .all()
+    migrated.saga_sessions = sagaRows.length
+    if (sagaRows.length > 0) {
+      tx
+        .update(SagaSessionTable)
+        .set({ trigger_id: keepId })
+        .where(and(eq(SagaSessionTable.trigger_type, "character"), inArray(SagaSessionTable.trigger_id, ids)))
+        .run()
+    }
+
+    tx.delete(CharacterTable).where(inArray(CharacterTable.id, ids)).run()
+
+    return {
+      kept_id: keepId,
+      merged_ids: ids,
+      merged_count: ids.length,
+      description_merged: extraDescs.length > 0,
+      aliases,
+      migrated,
+    }
+  })
+}
+
 export async function deduplicateCharacters(
   directory: string,
   novelId: string,
@@ -1871,6 +2338,7 @@ export async function deduplicateCharacters(
   force = false,
 ): Promise<{
   duplicates: DuplicateGroup[]
+  candidates: CharacterMergeCandidate[]
   total_removed: number
   dry_run: boolean
   warnings: string[]
@@ -1882,6 +2350,8 @@ export async function deduplicateCharacters(
     .where(eq(CharacterTable.novel_id, novelId))
     .orderBy(CharacterTable.created_at)
     .all()
+
+  const candidates = findSimilarCharacterCandidates(chars)
 
   const byName = new Map<string, typeof chars>()
   for (const c of chars) {
@@ -1923,70 +2393,8 @@ export async function deduplicateCharacters(
         continue
       }
 
-      if (mergedDescription) {
-        const combined = [kept.description.trim(), ...otherDescs]
-          .filter((v, i, arr) => arr.indexOf(v) === i)
-          .join("\n\n---\n\n")
-        await db.update(CharacterTable).set({ description: combined }).where(eq(CharacterTable.id, keptId)).run()
-      }
-
-      // 档案合并：保留行档案优先，被删行填补缺失维度，避免去重静默丢档案
-      const removedWithProfile = group.filter((c) => c.id !== keptId && c.profile.length > 0)
-      if (removedWithProfile.length > 0) {
-        const mergedProfile = removedWithProfile
-          .map((c) => parseCharacterProfile(c.profile))
-          .reduce((acc, cur) => ({ ...cur, ...acc }), parseCharacterProfile(kept.profile))
-        const serialized = serializeCharacterProfile(mergedProfile)
-        if (serialized !== kept.profile) {
-          await db.update(CharacterTable).set({ profile: serialized }).where(eq(CharacterTable.id, keptId)).run()
-        }
-      }
-
-      await db
-        .update(RelationshipTable)
-        .set({ char_a_id: keptId })
-        .where(inArray(RelationshipTable.char_a_id, removedIds))
-        .run()
-      await db
-        .update(RelationshipTable)
-        .set({ char_b_id: keptId })
-        .where(inArray(RelationshipTable.char_b_id, removedIds))
-        .run()
-
-      // entity_refs 的 source 和 target 都可能引用角色
-      await db
-        .update(EntityRefTable)
-        .set({ source_id: keptId })
-        .where(and(eq(EntityRefTable.source_type, "character"), inArray(EntityRefTable.source_id, removedIds)))
-        .run()
-      await db
-        .update(EntityRefTable)
-        .set({ target_id: keptId })
-        .where(and(eq(EntityRefTable.target_type, "character"), inArray(EntityRefTable.target_id, removedIds)))
-        .run()
-
-      await db
-        .update(PendingUpdateTable)
-        .set({ source_id: keptId })
-        .where(and(eq(PendingUpdateTable.source_type, "character"), inArray(PendingUpdateTable.source_id, removedIds)))
-        .run()
-      await db
-        .update(PendingUpdateTable)
-        .set({ trigger_id: keptId })
-        .where(
-          and(eq(PendingUpdateTable.trigger_type, "character"), inArray(PendingUpdateTable.trigger_id, removedIds)),
-        )
-        .run()
-
-      // 记忆事实（agent-memory-system §3）：合并语义下事实归属延续——
-      // entity_hint 改指保留行，而非退休留痕
-      await db
-        .update(MemoryFactTable)
-        .set({ entity_hint: keptId, updated_at: Date.now() })
-        .where(inArray(MemoryFactTable.entity_hint, removedIds))
-        .run()
-
-      await db.delete(CharacterTable).where(inArray(CharacterTable.id, removedIds)).run()
+      // 同名机械合并复用 mergeCharactersIntoTarget：描述/档案非破坏合并 + 全量引用迁移 + 删行同事务
+      await mergeCharactersIntoTarget(directory, novelId, keptId, removedIds)
     }
 
     duplicates.push({
@@ -2005,7 +2413,7 @@ export async function deduplicateCharacters(
     totalRemoved += removedIds.length
   }
 
-  return { duplicates, total_removed: totalRemoved, dry_run: dryRun, warnings }
+  return { duplicates, candidates, total_removed: totalRemoved, dry_run: dryRun, warnings }
 }
 
 export interface DuplicateRelGroup {
