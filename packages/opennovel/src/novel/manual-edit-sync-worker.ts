@@ -4,7 +4,7 @@
  * 在 opennovel 进程中启动，轮询 manual_edit_sync_queue 表中的 pending 条目，
  * 按实体类型调用确定性或 observer 同步流程，并更新同步状态。
  */
-import { eq, and } from "drizzle-orm"
+import { asc, eq, and, sql } from "drizzle-orm"
 import {
   getDb,
   ManualEditSyncQueueTable,
@@ -18,6 +18,8 @@ import {
   classifySyncError,
   withTransaction,
   getUpgradeGate,
+  BOOK_BASELINE_ENTITY,
+  BOOK_BASELINE_FIELD,
   type Tx,
 } from "@opennovel-ai/novel-store"
 
@@ -27,6 +29,8 @@ export interface ManualEditSyncHandler {
   handleChapterContent?(directory: string | null | undefined, novelId: string, chapterId: string, fingerprint: string): Promise<void>
   /** 处理正式设定同步（引用扫描、影响任务生成） */
   handleSettingChange?(novelId: string, entity: string, entityId: string, fingerprint: string): Promise<void>
+  /** 处理书籍级续写基线蒸馏与存量技法性质重判（Phase 3） */
+  handleBookBaseline?(directory: string | null | undefined, novelId: string, fingerprint: string): Promise<void>
 }
 
 const handlers = new Map<string, ManualEditSyncHandler>()
@@ -91,6 +95,7 @@ export async function processSyncQueue(
     .select()
     .from(ManualEditSyncQueueTable)
     .where(eq(ManualEditSyncQueueTable.status, "pending"))
+    .orderBy(asc(ManualEditSyncQueueTable.created_at), sql`rowid`)
     .limit(batchSize)
 
   if (pending.length === 0) return 0
@@ -115,6 +120,22 @@ export async function processSyncQueue(
       if (entry.source === "upgrade" && (gate === "paused" || activeRun?.status === "paused")) {
         continue
       }
+      // Phase 3 依赖屏障：本书仍有 pending 章节重建时，书籍级基线蒸馏/技法重判等待下轮
+      if (entry.entity === BOOK_BASELINE_ENTITY) {
+        const pendingChapter = db
+          .select({ id: ManualEditSyncQueueTable.id })
+          .from(ManualEditSyncQueueTable)
+          .where(
+            and(
+              eq(ManualEditSyncQueueTable.novel_id, entry.novel_id),
+              eq(ManualEditSyncQueueTable.entity, "chapter"),
+              eq(ManualEditSyncQueueTable.status, "pending"),
+            ),
+          )
+          .limit(1)
+          .all()
+        if (pendingChapter.length > 0) continue
+      }
       // 无 handler 的普通条目走确定性摘要 upsert；observer 与升级任务都在下面事务之外先行完成
       const deterministicSummary =
         entry.entity === "chapter" &&
@@ -128,6 +149,12 @@ export async function processSyncQueue(
           // 诚实性：升级任务禁止无 handler 的确定性 fallback（不得伪造已同步）
           throw new Error("observer 重建 handler 未注册，升级任务未执行（未重建不得标记已同步）")
         }
+      } else if (entry.entity === BOOK_BASELINE_ENTITY && entry.field === BOOK_BASELINE_FIELD) {
+        if (handler?.handleBookBaseline) {
+          await handler.handleBookBaseline(directory, entry.novel_id, entry.source_fingerprint ?? "")
+        } else if (entry.source === "upgrade") {
+          throw new Error("续写基线 handler 未注册，升级收尾未执行（未蒸馏不得标记已同步）")
+        }
       } else if (entry.entity !== "chapter") {
         // 正式设定变更：确定性引用扫描 + 稳定键去重的影响任务
         await handler?.handleSettingChange?.(
@@ -138,7 +165,10 @@ export async function processSyncQueue(
         )
       }
       // 摘要、影响任务、主轴与状态回写同事务落地，中途失败整条回滚（统一事务入口：嵌套检测 + 同步回调约束）
-      withTransaction(db, (tx) => applySyncEntry(tx, entry, deterministicSummary, activeRun?.id ?? null))
+      withTransaction(db, (tx) => {
+        applySyncEntry(tx, entry, deterministicSummary, activeRun?.id ?? null)
+        finalizeRunIfSettledTx(tx, entry.novel_id, activeRun?.id ?? null)
+      })
       processed++
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -243,7 +273,7 @@ function applySyncEntry(tx: Tx, entry: SyncEntry, writeSummary: boolean, runId: 
     }
   }
 
-  if (entry.entity !== "chapter") {
+  if (entry.entity !== "chapter" && entry.entity !== BOOK_BASELINE_ENTITY) {
     // 确定性引用扫描：找出引用该实体的章节，并按稳定键去重生成影响任务
     const refs = tx
       .select()
@@ -326,6 +356,27 @@ function applySyncEntry(tx: Tx, entry: SyncEntry, writeSummary: boolean, runId: 
     .run()
 }
 
+
+/** 活跃 run 的全部章节到达 synced/terminal 时，将 run 标记为 terminal（幂等）。 */
+function finalizeRunIfSettledTx(tx: Tx, novelId: string, knownRunId: string | null): void {
+  const run = knownRunId
+    ? tx.select().from(UpgradeRunTable).where(eq(UpgradeRunTable.id, knownRunId)).get()
+    : tx
+        .select()
+        .from(UpgradeRunTable)
+        .where(and(eq(UpgradeRunTable.novel_id, novelId), eq(UpgradeRunTable.status, "active")))
+        .orderBy(asc(UpgradeRunTable.created_at))
+        .all()
+        .at(-1)
+  if (!run || run.status !== "active") return
+  const chapters = tx
+    .select({ status: UpgradeRunChapterTable.status })
+    .from(UpgradeRunChapterTable)
+    .where(eq(UpgradeRunChapterTable.run_id, run.id))
+    .all()
+  if (chapters.length === 0 || !chapters.every((c) => c.status === "synced" || c.status === "terminal")) return
+  tx.update(UpgradeRunTable).set({ status: "terminal", updated_at: Date.now() }).where(eq(UpgradeRunTable.id, run.id)).run()
+}
 
 /** 登记需要轮询的工作区目录；首次登记时启动单一定时器 */
 export function registerSyncDirectory(directory: string, intervalMs = 5000): void {

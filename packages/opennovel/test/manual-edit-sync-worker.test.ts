@@ -9,11 +9,15 @@ import {
   createChapter,
   NovelTable,
   ChapterSummaryTable,
+  ChapterTable,
   enqueueManualEditSync,
   querySyncStatus,
   UpgradeRunTable,
   UpgradeRunChapterTable,
   withTransaction,
+  createUpgradeRunTx,
+  BOOK_BASELINE_ENTITY,
+  BOOK_BASELINE_FIELD,
 } from "@opennovel-ai/novel-store"
 import {
   registerSyncHandler,
@@ -449,5 +453,44 @@ describe("upgrade_run 状态回写", () => {
       .get()
     expect(runChapter?.status).toBe("synced")
     expect(runChapter?.completed_at).not.toBeNull()
+  })
+})
+
+describe("Phase 3 书籍级续写基线条目", () => {
+  test("章节全部完成后消费书籍级基线条目并将 run 标为 terminal", async () => {
+    const chapter = await createChapter(novelId, "第一章", 1, null, projectDir)
+    const db = getDb(projectDir)
+    db.update(ChapterTable).set({ content: "正文", content_fingerprint: "fp-ch" }).where(eq(ChapterTable.id, chapter.id)).run()
+    const runId = withTransaction(db, (tx) => createUpgradeRunTx(tx, novelId, [chapter.id]))
+    const calls: string[] = []
+    registerSyncHandler({
+      handleChapterContent: async () => {
+        calls.push("chapter")
+        db.insert(ChapterSummaryTable).values({ id: crypto.randomUUID(), chapter_id: chapter.id, summary: "摘要", source_fingerprint: "fp-ch" }).run()
+      },
+      handleBookBaseline: async (_dir, id) => {
+        calls.push("baseline:" + id)
+        db.update(NovelTable).set({ continuation_baseline_at: Date.now() }).where(eq(NovelTable.id, novelId)).run()
+      },
+    })
+    await enqueueManualEditSync({ novelId, entity: "chapter", entityId: chapter.id, field: "content", sourceFingerprint: "fp-ch", source: "upgrade" }, projectDir)
+    await enqueueManualEditSync({ novelId, entity: BOOK_BASELINE_ENTITY, entityId: novelId, field: BOOK_BASELINE_FIELD, sourceFingerprint: "fp-book", source: "upgrade" }, projectDir)
+
+    await processSyncQueue(projectDir, 1)
+    expect(calls).toEqual(["chapter"])
+    expect(db.select().from(UpgradeRunTable).where(eq(UpgradeRunTable.id, runId)).get()?.status).toBe("terminal")
+
+    await processSyncQueue(projectDir, 1)
+    expect(calls).toEqual(["chapter", "baseline:" + novelId])
+    const entries = await querySyncStatus(novelId, { source: "upgrade", includeSynced: true }, projectDir)
+    expect(entries.every((e) => e.status === "synced")).toBe(true)
+  })
+
+  test("upgrade 源书籍级基线条目无 handler 时诚实失败", async () => {
+    await enqueueManualEditSync({ novelId, entity: BOOK_BASELINE_ENTITY, entityId: novelId, field: BOOK_BASELINE_FIELD, sourceFingerprint: "fp-book", source: "upgrade" }, projectDir)
+    await processSyncQueue(projectDir)
+    const entries = await querySyncStatus(novelId, { source: "upgrade" }, projectDir)
+    expect(entries[0]?.status).toBe("failed")
+    expect(entries[0]?.failure_reason).toContain("续写基线 handler 未注册")
   })
 })

@@ -28,6 +28,10 @@ export function computeFingerprint(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex").slice(0, 16)
 }
 
+/** 书籍级续写基线同步条目（import-continuation-consistency Phase 3）：entity / field 固定取值。 */
+export const BOOK_BASELINE_ENTITY = "novel"
+export const BOOK_BASELINE_FIELD = "continuation_baseline"
+
 /** 手动编辑同步请求。 */
 export interface ManualEditSyncRequest {
   novelId: string
