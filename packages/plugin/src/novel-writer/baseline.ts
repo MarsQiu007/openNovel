@@ -32,7 +32,7 @@ const ANCHOR_MAX_CHARS = 300
 const QUOTE_MIN_CHARS = 4
 const QUOTE_MAX_CHARS = 120
 /** 单批重判技法条数。 */
-export const RESCOPE_BATCH_SIZE = 10
+const RESCOPE_BATCH_SIZE = 10
 
 export interface StyleAnchor {
   chapter_id: string
@@ -40,14 +40,14 @@ export interface StyleAnchor {
   excerpt: string
 }
 
-export interface StyleBaselineMeta {
+interface StyleBaselineMeta {
   generated_at: number
   source_fingerprint: string
   ai_keys: string[]
   ai_values: Record<string, string>
 }
 
-export interface BaselineDistillation {
+interface BaselineDistillation {
   style: {
     tone: string
     pov: string
@@ -237,7 +237,8 @@ export function buildContinuationBaselinePrompt(db: Db, novelId: string): Baseli
 
   // 3. 章节摘要（近章优先，倒序收集后恢复正序）
   const summaryLines: string[] = []
-  let summaryBudget = Math.max(0, budget - 1200)
+  let summaryBudget = Math.max(0, budget - 2000)
+  let summaryUsed = 0
   for (let i = chapters.length - 1; i >= 0 && summaryBudget > 0; i--) {
     const c = chapters[i]
     const s = summaryByChapter.get(c.id)
@@ -245,13 +246,18 @@ export function buildContinuationBaselinePrompt(db: Db, novelId: string): Baseli
     const events = Array.isArray(s.key_events) ? (s.key_events as unknown[]).filter((e): e is string => typeof e === "string").slice(0, 4) : []
     const line = `- 第${c.order}章《${c.title}》：${s.summary.slice(0, 220)}${events.length > 0 ? "（关键事件：" + events.join("；").slice(0, 160) + "）" : ""}`
     summaryBudget -= line.length
+    summaryUsed += line.length
     summaryLines.unshift(line)
   }
   if (summaryLines.length > 0) {
     sections.push("【全书章节摘要】\n" + summaryLines.join("\n"))
   }
 
-  // 4. 单章角色/文风线索聚合
+  // 4. 单章角色/文风线索聚合：严格在剩余语料额度内截断，保证总语料不超过 BASELINE_CORPUS_CHAR_CAP
+  const clueCharCap = Math.min(
+    1800,
+    Math.max(0, BASELINE_CORPUS_CHAR_CAP - sections.join("\n\n").length - 16),
+  )
   const clueLines: string[] = []
   for (const s of summaries.slice(-30)) {
     if (!s.baseline_clues) continue
@@ -276,11 +282,11 @@ export function buildContinuationBaselinePrompt(db: Db, novelId: string): Baseli
       // 忽略损坏线索
     }
   }
-  if (clueLines.length > 0) {
-    sections.push("【逐章观察线索】\n" + clueLines.slice(0, 40).join("\n").slice(0, 1800))
+  if (clueLines.length > 0 && clueCharCap > 0) {
+    sections.push("【逐章观察线索】\n" + clueLines.slice(0, 40).join("\n").slice(0, clueCharCap))
   }
 
-  const corpus = sections.join("\n\n").slice(0, BASELINE_CORPUS_CHAR_CAP + 2000)
+  const corpus = sections.join("\n\n").slice(0, BASELINE_CORPUS_CHAR_CAP)
   const prompt = [
     "你是长篇小说续写基线蒸馏器。请根据以下全书摘要、代表章节原文抽样与既有设定，提炼供后续续写严格遵循的文风基线与人物档案。",
     corpus,
@@ -334,7 +340,7 @@ export function buildContinuationBaselinePrompt(db: Db, novelId: string): Baseli
   }
 }
 
-export function parseBaselineDistillation(raw: string): BaselineDistillation {
+function parseBaselineDistillation(raw: string): BaselineDistillation {
   const record = parseJsonObject(raw, "续写基线蒸馏")
   const styleRaw = isRecord(record.style) ? record.style : {}
   const rulesRaw = isRecord(styleRaw.rules) ? styleRaw.rules : {}

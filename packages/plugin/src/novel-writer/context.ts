@@ -624,7 +624,7 @@ function fallbackCharacterTokens(
  * 无活跃角色状态时的回退选取：排除退场角色，按「主角优先 → 档案完整度 → 创建时间 → ID」
  * 稳定排序，在 8 人与 1.5K token 双重上限内纳入；首位角色自身超预算时仍保底保留。
  */
-export function selectFallbackActiveCharacters(
+function selectFallbackActiveCharacters(
   characters: Array<(typeof CharacterTable.$inferSelect)>,
 ): ActiveCharacter[] {
   const P1_BUDGET = 1500

@@ -4,6 +4,7 @@ import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { eq } from "drizzle-orm"
 import {
+  ChapterSummaryTable,
   ChapterTable,
   CharacterStateTable,
   CharacterTable,
@@ -96,10 +97,53 @@ describe("全书续写基线蒸馏", () => {
     }
     const ctx = buildContinuationBaselinePrompt(db, NOVEL)
     expect(ctx).not.toBeNull()
-    expect(ctx!.corpusChars).toBeLessThanOrEqual(BASELINE_CORPUS_CHAR_CAP + 2000)
+    expect(ctx!.corpusChars).toBeLessThanOrEqual(BASELINE_CORPUS_CHAR_CAP)
     expect(ctx!.prompt).toContain("第1章")
     expect(ctx!.prompt).toContain("第5章")
     expect(ctx!.missingSummaryChapters).toEqual([1, 2, 3, 4, 5])
+  })
+
+  test("多角色长档案 + 长摘要 + 密集逐章线索时总语料仍严格不超过 16000 字", () => {
+    const fullProfile = serializeCharacterProfile({
+      appearance: "容貌特征".repeat(30),
+      speech: "说话习惯".repeat(30),
+      tone: "语气特点".repeat(30),
+      personality: "个性描述".repeat(30),
+      mannerism: "习惯动作".repeat(30),
+    })
+    for (let i = 0; i < 19; i++) {
+      db.insert(CharacterTable).values({
+        id: `char-extra-${i}`,
+        novel_id: NOVEL,
+        name: `配角${i}`,
+        role: "配角",
+        description: "背景描述".repeat(40),
+        profile: fullProfile,
+      }).run()
+    }
+    for (let i = 1; i <= 5; i++) {
+      db.insert(ChapterSummaryTable).values({
+        id: `sum-${i}`,
+        chapter_id: `ch-${i}`,
+        summary: "本章详细摘要".repeat(40),
+        key_events: JSON.stringify(["事件".repeat(40)]),
+        char_changes: "[]",
+        baseline_clues: JSON.stringify({
+          profile_clues: Array.from({ length: 6 }, (_, j) => ({
+            name: `角色${i}-${j}`,
+            speech: "语癖线索".repeat(15),
+            tone: "语气线索".repeat(15),
+            personality: "个性线索".repeat(15),
+          })),
+          style_clues: Array.from({ length: 4 }, () => "文风线索".repeat(20)),
+        }),
+      }).run()
+    }
+    const ctx = buildContinuationBaselinePrompt(db, NOVEL)
+    expect(ctx).not.toBeNull()
+    expect(ctx!.corpusChars).toBeLessThanOrEqual(BASELINE_CORPUS_CHAR_CAP)
+    expect(ctx!.prompt).toContain("第1章")
+    expect(ctx!.prompt).toContain("第5章")
   })
 
   test("可追溯锚点与台词落库，编造内容被丢弃；既有维度不被覆盖", async () => {
