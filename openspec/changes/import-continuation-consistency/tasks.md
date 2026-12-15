@@ -49,7 +49,7 @@
 ## 9. 同人异称归并与拆章角色名册（novel-store / plugin）
 
 - [x] 9.1 在 `novel-store/src/profile.ts` 实现 `normalizeCharacterName`、`parseCharacterAliases`、`mergeCharacterAliases`（复用 `profile.extensions.aliases`），在 plugin 实现统一解析 `resolveCharacterByNameOrAlias` 并接入 `save_novel_settings`（含 `resolveCharRef` 预加载全库角色）、`manage_characters`、`persistChapterMemoryTx`、`applyContinuationBaseline` 与 `resolveCharacterReference`；验证唯一别名命中复用、共享别名报歧义、跨批次关系引用成功。
-- [ ] 9.2 在 `import_split_extract` 输出本书已有角色名册（≤60 人、约 2000 字硬上限），更新 `director.ts` 拆章步骤与 `cleaner.ts` 指引：同指人物复用正式名、新称谓写入 `profile.extensions.aliases`、关系使用正式名；验证「安香茹 / 大国母亲 / 安老师」拆章归并为同一角色。
+- [x] 9.2 在 `import_split_extract` 输出本书已有角色名册（≤60 人、约 2000 字硬上限），更新 `director.ts` 拆章步骤与 `cleaner.ts` 指引：同指人物复用正式名、新称谓写入 `profile.extensions.aliases`、关系使用正式名；验证「安香茹 / 大国母亲 / 安老师」拆章归并为同一角色。
 - [ ] 9.3 实现 `mergeCharactersIntoTarget` 单事务合并（非破坏合并描述与档案、写入别名、迁移状态/关系/弧光/地图图钉/引用/记忆事实/描述历史并处理唯一约束与自环重复边），修复既有同名合并漏迁移问题；扩展 `deduplicate_characters` 支持疑似同指候选报告与 `keep_id + merge_ids + aliases` 指定合并；补充聚焦单测。
 - [ ] 9.4 在快照两个渲染面与角色绑定视图中展示并绑定称谓别名；运行 `openspec validate import-continuation-consistency --strict`、受影响包 `bun typecheck`、oxlint 与单测，补充实现提交并执行全量质量门。
 
@@ -79,6 +79,8 @@
 - 2df10728a6 test(server): 更新 upgrade-scope 升级入队计数断言以纳入 Phase 3 基线条目
 - 63445e8012 feat(novel-store): 新增角色名归一化与称谓别名解析并纳入引用扫描
 - 9b7d588f33 feat(plugin): 接入角色正式名与称谓别名统一解析
+- 2fbdee0470 fix(plugin): save_novel_settings 兼容 char_a_name 与 char_b_name 关系引用
+- a1af65e4bf feat(plugin): 拆章注入已有角色名册并指引同指复用正式名
 
 ## Workflow follow-up
 
