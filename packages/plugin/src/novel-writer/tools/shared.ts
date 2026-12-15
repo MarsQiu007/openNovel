@@ -78,8 +78,8 @@ export async function resolveNovelId(db: ReturnType<typeof getDb>, novelId: stri
 }
 
 /**
- * 解析 relationship 中的角色引用。优先级：char_a_ref/char_b_ref -> char_a_id/char_b_id（UUID 或姓名）。
- * 姓名匹配到多个角色时报错（同名歧义），需用 ref 区分。
+ * 解析 relationship 中的角色引用。优先级：char_a_ref/char_b_ref -> char_a_id/char_b_id（UUID 或姓名） -> char_a_name/char_b_name。
+ * 姓名/称谓按归一化正式名与唯一别名匹配；匹配到多个角色时报歧义错误，需用 ref 或先合并重复角色。
  */
 export function resolveCharRef(
   d: Record<string, unknown>,
@@ -92,7 +92,7 @@ export function resolveCharRef(
     const id = refToId.get(ref)
     return id ? { id } : { error: `ref "${ref}" 未匹配到任何角色` }
   }
-  const raw = d[`${prefix}_id`]
+  const raw = d[`${prefix}_id`] ?? d[`${prefix}_name`]
   if (typeof raw === "string" && raw) {
     if (raw.length === 36 && raw.includes("-")) return { id: raw }
     const ids = nameToIds.get(normalizeCharacterName(raw))
@@ -100,7 +100,7 @@ export function resolveCharRef(
     if (ids && ids.length > 1) return { error: `姓名 "${raw}" 匹配到 ${ids.length} 个角色，存在歧义，请使用 ref` }
     return { error: `姓名 "${raw}" 未匹配到任何角色` }
   }
-  return { error: "未提供 ref 或 id" }
+  return { error: "未提供 ref、id 或 name" }
 }
 
 export function searchSnippet(text: string, query: string): string {
