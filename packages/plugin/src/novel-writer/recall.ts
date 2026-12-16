@@ -598,7 +598,10 @@ export async function assembleWriterSnapshot(
     const mentionedNames = new Set(
       activeCharacterIds.flatMap((id) => allChars.filter((c) => c.id === id).map((c) => c.name)),
     )
-    raw.activeCharacters = raw.activeCharacters.filter((c) => mentionedNames.has(c.name))
+    // 软优先：章纲/focus 提及的角色排前（预算裁剪时优先保留），未提及的活跃角色保留在后不硬删
+    const mentionedActive = raw.activeCharacters.filter((c) => mentionedNames.has(c.name))
+    const otherActive = raw.activeCharacters.filter((c) => !mentionedNames.has(c.name))
+    raw.activeCharacters = [...mentionedActive, ...otherActive]
   }
 
   // 收集最近章节 ID 和序号（P2 已有，召回排除这些）

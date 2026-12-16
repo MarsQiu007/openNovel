@@ -28,10 +28,39 @@ export const NovelContextValue = Schema.Struct({
   soul: Schema.optional(Schema.String),
   novelId: Schema.optional(Schema.String),
   snapshot: Schema.optional(Schema.String),
+  /** 角色签名：活跃角色/角色名单/称谓/退场角色变化时触发全量重渲（9.x character-context-visibility） */
+  charactersKey: Schema.optional(Schema.String),
 })
 export type NovelContextValue = typeof NovelContextValue.Type
 
 const SNAPSHOT_UPDATED_NOTICE = "【小说写作上下文快照已更新】需要最新细节请调用 assemble_context_snapshot 获取完整快照。"
+
+type LoadedSnapshot = NonNullable<Awaited<ReturnType<typeof loadNovelSnapshot>>>
+
+/** 角色信息签名：活跃角色、全量角色名单与称谓、称谓绑定、退场角色；不含随章纲变化的 outlineRelevant。 */
+function buildCharactersKey(snapshot: LoadedSnapshot): string {
+  const active = snapshot.activeCharacters
+    .map((c) =>
+      [
+        c.name,
+        c.role,
+        c.description,
+        c.location,
+        c.mood,
+        c.summary,
+        (c.aliases ?? []).join("/"),
+        c.profile ? JSON.stringify(c.profile) : "",
+      ].join("\u0000"),
+    )
+    .join("\u0001")
+  const binding = snapshot.characterBindingView
+  const whitelist = (binding?.characters ?? [])
+    .map((c) => [c.name, (c.aliases ?? []).join("/")].join("\u0000"))
+    .join("\u0001")
+  const bindings = (binding?.aliasBindings ?? []).map((b) => `${b.alias}->${b.characterName}`).join("\u0001")
+  const ambiguous = (binding?.ambiguousAliases ?? []).join("/")
+  return [active, whitelist, bindings, ambiguous, snapshot.departedCharacters.join("/")].join("\u0002")
+}
 
 async function loadValue(
   deps: { session: SessionDomain; directory: string; configDir: string },
@@ -54,11 +83,13 @@ async function loadValue(
     recordMetrics(deps.directory, { domain: "c4-context", key: "context.snapshot.chars", delta: snapshotSection.length })
   }
 
+  const charactersKey = snapshot ? buildCharactersKey(snapshot) : undefined
   return Option.some({
     mode,
     ...(soul ? { soul: renderSoulSection(soul) } : {}),
     ...(novelId ? { novelId } : {}),
     ...(snapshotSection ? { snapshot: snapshotSection } : {}),
+    ...(charactersKey !== undefined ? { charactersKey } : {}),
   })
 }
 
@@ -73,7 +104,8 @@ function renderUpdate(previous: NovelContextValue, current: NovelContextValue, d
   if (
     previous.mode !== current.mode ||
     previous.soul !== current.soul ||
-    previous.novelId !== current.novelId
+    previous.novelId !== current.novelId ||
+    previous.charactersKey !== current.charactersKey
   ) {
     if (directory) recordMetrics(directory, { domain: "c4-context", key: "context.render.full", delta: 1 })
     return renderBaseline(current)

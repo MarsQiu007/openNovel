@@ -160,4 +160,18 @@ describe("context-source 渲染分支埋点", () => {
     expect(sumByKey(c4, "context.render.full")).toBe(2)
     expect(sumByKey(c4, "context.render.incremental")).toBe(1)
   })
+
+  test("charactersKey 变化触发全量重渲；仅其他快照内容变化仍走增量通知", () => {
+    const source = createNovelContextSource({
+      session: { get: async () => undefined },
+      directory: projectDir,
+      configDir: projectDir,
+    })
+    const base = { mode: "【模式】", snapshot: "【快照v1】", charactersKey: "A" }
+    const full = source.update(base, { mode: "【模式】", snapshot: "【快照v2】", charactersKey: "B" })
+    expect(full).toContain("【快照v2】")
+    const incremental = source.update(base, { mode: "【模式】", snapshot: "【快照v2】", charactersKey: "A" })
+    expect(incremental).toContain("快照已更新")
+    expect(incremental).not.toContain("【快照v2】")
+  })
 })

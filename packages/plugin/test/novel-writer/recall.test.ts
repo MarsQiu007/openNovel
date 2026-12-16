@@ -192,3 +192,38 @@ describe("recallByQuery", () => {
     expect(results[0].chapterNumber).toBe(5)
   })
 })
+describe("章纲提及软优先（character-context-visibility）", () => {
+  test("章纲只提及部分角色时，其余活跃角色保留在后；被提及者排前", async () => {
+    const db = await setupDb()
+    const { ChapterTable, CharacterTable, CharacterStateTable } = await import("../../src/novel-writer/session-store.js")
+    const { assembleWriterSnapshot } = await import("../../src/novel-writer/recall.js")
+    db.delete(CharacterStateTable).run()
+    db.insert(ChapterTable).values({
+      id: "ch-1",
+      novel_id: NOVEL,
+      title: "第一章",
+      order: 1,
+      content: "正文",
+      outline: "陆沉独自赶路，途中遇到旧友。",
+    }).run()
+    db.insert(CharacterTable).values([
+      { id: "c1", novel_id: NOVEL, name: "陆沉", role: "主角", description: "剑客" },
+      { id: "c2", novel_id: NOVEL, name: "苏婉", role: "配角", description: "医者", status: "active" },
+    ]).run()
+    db.insert(CharacterStateTable).values({
+      id: "st-1",
+      character_id: "c2",
+      chapter_id: "ch-1",
+      active: 1,
+      location: "药庐",
+      mood: "平静",
+      summary: "整理药草",
+    }).run()
+
+    const snapshot = await assembleWriterSnapshot(NOVEL, 1, testDir)
+    expect(snapshot).not.toBeNull()
+    // 陆沉（章纲提及）排前；苏婉（未提及但有活跃状态）保留在后，不被硬删
+    expect(snapshot!.activeCharacters.map((c) => c.name)).toEqual(["陆沉", "苏婉"])
+    expect(snapshot!.activeCharacters[1]).toMatchObject({ name: "苏婉", location: "药庐", mood: "平静" })
+  })
+})

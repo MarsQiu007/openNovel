@@ -624,15 +624,32 @@ function fallbackCharacterTokens(
   return Math.ceil((char.name + char.role + char.description + profileText + aliasesText).length / 1.5)
 }
 
-/**
- * 无活跃角色状态时的回退选取：排除退场角色，按「主角优先 → 档案完整度 → 创建时间 → ID」
- * 稳定排序，在 8 人与 1.5K token 双重上限内纳入；首位角色自身超预算时仍保底保留。
- */
-function selectFallbackActiveCharacters(
+/** 活跃角色 token 估算（含状态与别名；与 budget.ts 的 1 token ≈ 1.5 中文字符口径一致）。 */
+function activeCharacterTokens(c: ActiveCharacter): number {
+  const profile = c.profile
+  const profileText = profile
+    ? [
+        profile.appearance,
+        profile.speech,
+        profile.tone,
+        profile.personality,
+        profile.mannerism,
+        ...Object.values(profile.extensions ?? {}),
+      ]
+        .filter((value): value is string => typeof value === "string")
+        .join("")
+    : ""
+  const aliasesText = (c.aliases ?? []).join("")
+  return Math.ceil(
+    (c.name + c.role + c.description + c.location + c.mood + c.summary + profileText + aliasesText).length / 1.5,
+  )
+}
+
+/** 回退候选排序：主角优先 → 档案完整度 → 创建时间 → ID（稳定确定性）。 */
+function rankFallbackCharacters(
   characters: Array<(typeof CharacterTable.$inferSelect)>,
-): ActiveCharacter[] {
-  const P1_BUDGET = 1500
-  const ranked = characters
+): Array<{ char: (typeof CharacterTable.$inferSelect); profile: CharacterProfile }> {
+  return characters
     .filter((char) => char.status !== "departed")
     .map((char) => ({ char, profile: parseCharacterProfile(char.profile) }))
     .sort((a, b) => {
@@ -643,24 +660,65 @@ function selectFallbackActiveCharacters(
       if (a.char.created_at !== b.char.created_at) return a.char.created_at - b.char.created_at
       return a.char.id.localeCompare(b.char.id)
     })
+}
 
+function toActiveCharacter(
+  char: (typeof CharacterTable.$inferSelect),
+  profile: CharacterProfile,
+  state?: { location: string; mood: string; summary: string },
+): ActiveCharacter {
+  return {
+    name: char.name,
+    role: char.role,
+    description: char.description,
+    profile,
+    aliases: parseCharacterAliases(profile, char.name),
+    location: state?.location ?? "",
+    mood: state?.mood ?? "",
+    summary: state?.summary ?? "",
+  }
+}
+
+/**
+ * 无活跃角色状态时的回退选取：排除退场角色，按「主角优先 → 档案完整度 → 创建时间 → ID」
+ * 稳定排序，在 8 人与 1.5K token 双重上限内纳入；首位角色自身超预算时仍保底保留。
+ */
+function selectFallbackActiveCharacters(
+  characters: Array<(typeof CharacterTable.$inferSelect)>,
+): ActiveCharacter[] {
+  const P1_BUDGET = 1500
   const selected: ActiveCharacter[] = []
   let usedTokens = 0
-  for (const { char, profile } of ranked) {
+  for (const { char, profile } of rankFallbackCharacters(characters)) {
     if (selected.length >= FALLBACK_ACTIVE_CHARACTER_LIMIT) break
     const tokens = fallbackCharacterTokens(char, profile)
     if (selected.length > 0 && usedTokens + tokens > P1_BUDGET) continue
     usedTokens += tokens
-    selected.push({
-      name: char.name,
-      role: char.role,
-      description: char.description,
-      profile,
-      aliases: parseCharacterAliases(profile, char.name),
-      location: "",
-      mood: "",
-      summary: "",
-    })
+    selected.push(toActiveCharacter(char, profile))
+  }
+  return selected
+}
+
+/**
+ * 活跃角色并集补充：已有 active=1 状态角色时，把「从未有过任何 character_states 记录」的未退场角色
+ * 按同一排序并入活跃列表，受剩余人数（8 人上限）与剩余 P1 1500 token 预算约束。
+ * 最新状态明确为 active != 1 的角色不在补充范围（尊重显式非活跃）。
+ */
+function selectStatelessActiveCharacters(
+  characters: Array<(typeof CharacterTable.$inferSelect)>,
+  alreadyActive: readonly ActiveCharacter[],
+): ActiveCharacter[] {
+  const P1_BUDGET = 1500
+  const remainingSlots = Math.max(0, FALLBACK_ACTIVE_CHARACTER_LIMIT - alreadyActive.length)
+  if (remainingSlots === 0) return []
+  let usedTokens = alreadyActive.reduce((sum, c) => sum + activeCharacterTokens(c), 0)
+  const selected: ActiveCharacter[] = []
+  for (const { char, profile } of rankFallbackCharacters(characters)) {
+    if (selected.length >= remainingSlots) break
+    const tokens = fallbackCharacterTokens(char, profile)
+    if (usedTokens + tokens > P1_BUDGET) continue
+    usedTokens += tokens
+    selected.push(toActiveCharacter(char, profile))
   }
   return selected
 }
@@ -704,8 +762,9 @@ export async function assembleSnapshot(
   const activeCharacters: ActiveCharacter[] = []
   const departedCharacters: string[] = []
   const presentCharacters: typeof characters = []
+  const statelessCharacters: typeof characters = []
   if (characters.length > 0) {
-    // 逐个查询每个角色的最新状态，过滤 active = 1
+    // 逐个查询每个角色的最新状态：active=1 进活跃；无任何状态行的进并集补充候选
     for (const char of characters) {
       // 已退场角色不进活跃列表，但记录名字告知 director 不要再安排出场
       if (char.status === "departed") {
@@ -720,24 +779,22 @@ export async function assembleSnapshot(
         .orderBy(desc(sql`rowid`))
         .limit(1)
         .all()
-      if (latestState && latestState.active === 1) {
-        const profile = parseCharacterProfile(char.profile)
-        activeCharacters.push({
-          name: char.name,
-          role: char.role,
-          description: char.description,
-          profile,
-          aliases: parseCharacterAliases(profile, char.name),
-          location: latestState.location,
-          mood: latestState.mood,
-          summary: latestState.summary,
-        })
+      if (!latestState) {
+        // 从未有过任何 character_states 记录（导入/手动新建、尚未出场）：并集补充阶段纳入候选
+        statelessCharacters.push(char)
+        continue
+      }
+      if (latestState.active === 1) {
+        activeCharacters.push(toActiveCharacter(char, parseCharacterProfile(char.profile), latestState))
       }
     }
     // 导入书尚无状态行、或状态全部非活跃时：回退纳入主角与主要配角（含五维档案），
     // 位置/情绪/状态摘要留空由渲染层省略空标签；一旦有 active=1 状态即恢复状态驱动。
     if (activeCharacters.length === 0 && presentCharacters.length > 0) {
       activeCharacters.push(...selectFallbackActiveCharacters(presentCharacters))
+    } else if (statelessCharacters.length > 0) {
+      // 并集模型：已有活跃状态角色时，无状态未退场角色仍可进入活跃角色段（受剩余预算/人数约束）
+      activeCharacters.push(...selectStatelessActiveCharacters(statelessCharacters, activeCharacters))
     }
   }
 

@@ -117,6 +117,22 @@ export function renderSnapshotSection(snapshot: WriterSnapshot): string {
     lines.push("")
   }
 
+  // 角色名单（窄体）：确保未进入活跃角色段的已落库角色（含称谓别名）仍对 writer 可见
+  const departedNames = new Set(snapshot.departedCharacters)
+  const roster = (snapshot.characterBindingView?.characters ?? []).filter((c) => !departedNames.has(c.name))
+  if (roster.length > 0) {
+    lines.push("【角色名单】")
+    for (const character of roster) {
+      const tags = [
+        character.outlineRelevant ? "章纲相关" : "",
+        character.aliases && character.aliases.length > 0 ? `称谓：${character.aliases.join("、")}` : "",
+      ].filter(Boolean)
+      lines.push(`- ${character.name}${tags.length > 0 ? `（${tags.join("；")}）` : ""}`)
+    }
+    lines.push("（完整描述、五维档案与当前状态请调用 assemble_context_snapshot）")
+    lines.push("")
+  }
+
   if (snapshot.volumeSummary) {
     lines.push(`【当前卷摘要】\n${snapshot.volumeSummary}`)
     lines.push("")

@@ -26,6 +26,7 @@ import {
   STYLE_GUIDE_TRUNCATED_HINT,
 } from "../../src/novel-writer/context.js"
 import { renderSnapshotSection } from "../../src/novel-writer/tools/context-render.js"
+import { assembleWriterSnapshot } from "../../src/novel-writer/recall.js"
 import { applyBudget } from "../../src/novel-writer/budget.js"
 import type { ContextPacket, StyleGuideInfo } from "../../src/novel-writer/context.js"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
@@ -153,17 +154,118 @@ describe("快照活跃角色空状态回退", () => {
       summary: "眺望江面",
     }).run()
 
+    // 并集模型：有 active=1 状态时，从未有过状态记录的未退场角色（主角）仍并入活跃角色段（排在后）
+    await db.insert(CharacterTable).values({
+      id: "c3",
+      novel_id: "novel-import",
+      name: "歇业掌柜",
+      role: "配角",
+      description: "上一章已明确退场休息",
+    }).run()
+    await db.insert(CharacterStateTable).values({
+      id: "st-explicit-inactive",
+      character_id: "c3",
+      chapter_id: "ch-1",
+      active: 0,
+      location: "客栈",
+    }).run()
     const activeSnap = await assembleSnapshot("novel-import", 1, dir)
-    expect(activeSnap!.activeCharacters).toHaveLength(1)
+    expect(activeSnap!.activeCharacters.map((c) => c.name)).toEqual(["同伴", "主角"])
     expect(activeSnap!.activeCharacters[0]).toMatchObject({
       name: "同伴",
       location: "渡口",
       mood: "警觉",
       summary: "眺望江面",
     })
+    expect(activeSnap!.activeCharacters[1]).toMatchObject({ name: "主角", location: "", mood: "", summary: "" })
     const out = formatSnapshotToolOutput(activeSnap!, { hooks: [] }).output
     expect(out).toContain("位置：渡口 | 情绪：警觉")
-    expect(out).not.toContain("- 主角（")
+    expect(out).toContain("- 主角（主角）：剑客")
+    // 最新状态明确为 active=0 的角色不因并集补充进入活跃角色段
+    expect(out).not.toContain("- 歇业掌柜（")
+  })
+
+
+  test("已有活跃状态时，无状态新角色仍进入活跃角色段（并集模型）", async () => {
+    const db = await seedNovel("novel-union")
+    await db.insert(CharacterTable).values([
+      {
+        id: "lead",
+        novel_id: "novel-union",
+        name: "主角",
+        role: "主角",
+        description: "剑客",
+        profile: JSON.stringify({ speech: "话少" }),
+      },
+      {
+        id: "newcomer",
+        novel_id: "novel-union",
+        name: "新角色",
+        role: "配角",
+        description: "刚建档、尚未出场",
+        profile: JSON.stringify({ personality: "谨慎" }),
+      },
+      { id: "gone", novel_id: "novel-union", name: "旧掌门", role: "配角", status: "departed" },
+    ]).run()
+    await db.insert(CharacterStateTable).values({
+      id: "st-lead",
+      character_id: "lead",
+      chapter_id: "ch-1",
+      active: 1,
+      location: "山门",
+      mood: "平静",
+      summary: "准备下山",
+    }).run()
+
+    const snapshot = await assembleSnapshot("novel-union", 1, dir)
+    expect(snapshot).not.toBeNull()
+    expect(snapshot!.activeCharacters.map((c) => c.name)).toEqual(["主角", "新角色"])
+    expect(snapshot!.activeCharacters[1]).toMatchObject({ name: "新角色", location: "", mood: "", summary: "" })
+    expect(snapshot!.departedCharacters).toEqual(["旧掌门"])
+    const out = formatSnapshotToolOutput(snapshot!, { hooks: [] }).output
+    expect(out).toContain("- 主角（主角）：剑客")
+    expect(out).toContain("- 新角色（配角）：刚建档、尚未出场")
+    expect(out).toContain("个性：谨慎")
+  })
+
+  test("系统注入段包含窄体角色名单：列出未进活跃段的角色与称谓，排除已退场角色", async () => {
+    const db = await seedNovel("novel-roster")
+    const aliasProfile = JSON.stringify({ extensions: { aliases: "大国母亲；安老师" } })
+    await db.insert(CharacterTable).values([
+      { id: "an", novel_id: "novel-roster", name: "安香茹", role: "主角", description: "中学语文老师", profile: aliasProfile },
+      {
+        id: "zhou",
+        novel_id: "novel-roster",
+        name: "周建国",
+        role: "配角",
+        description: "已明确歇业",
+      },
+      { id: "old", novel_id: "novel-roster", name: "旧掌门", role: "配角", description: "已坐化", status: "departed" },
+    ]).run()
+    await db.insert(CharacterStateTable).values({
+      id: "st-an",
+      character_id: "an",
+      chapter_id: "ch-1",
+      active: 1,
+      location: "学校",
+      mood: "平静",
+      summary: "上课中",
+    }).run()
+    await db.insert(CharacterStateTable).values({
+      id: "st-zhou",
+      character_id: "zhou",
+      chapter_id: "ch-1",
+      active: 0,
+    }).run()
+
+    const snapshot = await assembleWriterSnapshot("novel-roster", 1, dir)
+    expect(snapshot!.activeCharacters.map((c) => c.name)).toEqual(["安香茹"])
+    const section = renderSnapshotSection(snapshot!)
+    expect(section).toContain("【角色名单】")
+    expect(section).toContain("- 安香茹（称谓：大国母亲、安老师）")
+    expect(section).toContain("- 周建国")
+    expect(section).not.toContain("- 旧掌门（")
+    expect(section).toContain("assemble_context_snapshot")
   })
 
   test("回退受最大人数与 P1 1.5K token 双重预算约束，首位主角超预算仍保底保留", async () => {
