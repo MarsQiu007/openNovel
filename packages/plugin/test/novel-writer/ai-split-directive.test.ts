@@ -1,7 +1,7 @@
 /**
  * AI 拆章 director 编排指令测试（narrative-unit-split 任务 4.5，design D6）
  *
- * 覆盖：建队形态（N+1 恒定与预估口径）、逐章四步闭环、熔断暂停与恢复、
+ * 覆盖：建队形态（N+1 恒定与预估口径）、逐章五步闭环、熔断暂停与恢复、
  * MUST NOT 静默降级、跳过与吸收、无存档书入口不可用、设定/技法自动入库口径；
  * 游标续跑不重复组章由 import_split_commit 游标单调与 window 耗尽测试覆盖。
  */
@@ -18,7 +18,7 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("除以 2500")
   })
 
-  test("逐章四步闭环：组章 → 清洗 → 落章 → 入库", () => {
+  test("逐章五步闭环：组章 → 清洗 → 设定入库 → 落章 → 技法入库", () => {
     expect(prompt).toContain("import_split_window")
     expect(prompt).toContain("@cutter")
     expect(prompt).toContain("import_split_extract")
@@ -26,6 +26,17 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("import_split_commit")
     expect(prompt).toContain("save_novel_settings")
     expect(prompt).toContain("save_chapter_techniques")
+    // 设定入库必须先于落章，落章事务的 character_states 才能解析到本章新角色
+    expect(prompt).toContain("逐章推进（组章 → 清洗 → 设定入库 → 落章 → 技法入库）")
+    expect(prompt).toContain("按五步处理")
+    expect(prompt).toContain("必须先于落章执行")
+    const loop = prompt.slice(
+      prompt.indexOf("2. **逐章推进（组章 → 清洗 → 设定入库"),
+      prompt.indexOf("3. **失败语义"),
+    )
+    expect(loop.indexOf("save_novel_settings")).toBeGreaterThan(-1)
+    expect(loop.indexOf("save_novel_settings")).toBeLessThan(loop.indexOf("import_split_commit"))
+    expect(loop.indexOf("import_split_commit")).toBeLessThan(loop.indexOf("save_chapter_techniques(chapter_id="))
   })
 
   test("章题强边界与结构清洗降级语义", () => {
