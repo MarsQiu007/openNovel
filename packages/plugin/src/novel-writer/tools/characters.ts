@@ -14,6 +14,7 @@ import {
   CharacterTable,
   getDb,
   mergeCharacterAliases,
+  RelationshipTable,
   normalizeCharacterName,
   parseCharacterAliases,
   parseCharacterProfile,
@@ -22,6 +23,7 @@ import {
 } from "../session-store.js"
 import { resolveNovelId } from "./shared.js"
 import { collectIncomingAliases, isGenericAddressTerm, resolveCharacterByNameOrAlias } from "../character-resolver.js"
+import { findCharacterIdentityCandidates } from "../character-identity.js"
 
 export const charactersTools = {
   manage_characters: defineTool({
@@ -149,6 +151,26 @@ export const charactersTools = {
           }
         }
 
+        const existingRelationships = db
+          .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+          .from(RelationshipTable)
+          .where(eq(RelationshipTable.novel_id, patch.novel_id))
+          .all()
+        const identityCandidates = findCharacterIdentityCandidates({
+          candidate: { name: patch.name, description: patch.description ?? "", aliases: collectIncomingAliases(patch) },
+          existing: novelCharacters,
+          existingRelationships,
+        })
+        const strongIdentity = identityCandidates.find((candidate) => candidate.strength === "strong")
+        if (strongIdentity) {
+          throw toolFailure(
+            "param_error",
+            `角色「${patch.name}」疑似与既有角色「${strongIdentity.characterName}」同指（${strongIdentity.reason}）；如为同一人请直接使用既有正式名并把「${patch.name}」写入 aliases，如确为不同角色请改用本名或代号区分。`,
+          )
+        }
+        const weakWarnings = identityCandidates.map(
+          (candidate) => `疑似与既有角色「${candidate.characterName}」同指：${candidate.reason}`,
+        )
         const op = resolveProfileOperation({})
         if (op.error) throw toolFailure("param_error", op.error)
         const nextProfile = mergeCharacterAliases(op.profile ?? {}, patch.name, collectIncomingAliases(patch))
@@ -167,7 +189,7 @@ export const charactersTools = {
           .run()
         return {
           title: "manage_characters",
-          output: `已新增角色「${patch.name}」：${id}`,
+          output: `已新增角色「${patch.name}」：${id}${weakWarnings.length > 0 ? `\n⚠ 疑似同指提示（如为同一人请合并并写入 aliases）：\n- ${weakWarnings.join("\n- ")}` : ""}`,
           metadata: { character_id: id },
         }
       }
@@ -213,9 +235,10 @@ export const charactersTools = {
 
       let nextName = existing.name
       const extraAliases: string[] = collectIncomingAliases(patch)
+      const renameWarnings: string[] = []
       if (patch.name && patch.name !== existing.name) {
         const novelCharacters = await db
-          .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
+          .select({ id: CharacterTable.id, name: CharacterTable.name, description: CharacterTable.description, profile: CharacterTable.profile })
           .from(CharacterTable)
           .where(eq(CharacterTable.novel_id, existing.novel_id))
           .all()
@@ -239,6 +262,26 @@ export const charactersTools = {
               `「${patch.name}」是泛称，不能作为角色正式名。请改用本名、代号或特定化称谓，或保留正式名并把该称谓写入 aliases。`,
             )
           }
+          const existingRelationships = db
+            .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+            .from(RelationshipTable)
+            .where(eq(RelationshipTable.novel_id, existing.novel_id))
+            .all()
+          const renameIdentity = findCharacterIdentityCandidates({
+            candidate: { name: patch.name, description: newDesc, aliases: collectIncomingAliases(patch) },
+            existing: novelCharacters.filter((c) => c.id !== existing.id),
+            existingRelationships,
+          })
+          const strongIdentity = renameIdentity.find((candidate) => candidate.strength === "strong")
+          if (strongIdentity) {
+            throw toolFailure(
+              "param_error",
+              `角色「${existing.name}」改名为「${patch.name}」后疑似与既有角色「${strongIdentity.characterName}」同指（${strongIdentity.reason}）；请改用既有正式名、并入 aliases 或先合并重复角色。`,
+            )
+          }
+          renameWarnings.push(
+            ...renameIdentity.map((candidate) => `疑似与既有角色「${candidate.characterName}」同指：${candidate.reason}`),
+          )
           // 真正改名：旧正式名保留为别名，避免正文/章纲/关系描述中的旧引用失配
           extraAliases.push(existing.name)
           nextName = patch.name
@@ -297,7 +340,7 @@ export const charactersTools = {
 
       return {
         title: "manage_characters",
-        output: `已更新角色「${nextName}」${impact && impact.task_count > 0 ? `（联动任务 ${impact.task_count} 个，待处理 ${impact.pending_count} 个）` : ""}`,
+        output: `已更新角色「${nextName}」${impact && impact.task_count > 0 ? `（联动任务 ${impact.task_count} 个，待处理 ${impact.pending_count} 个）` : ""}${renameWarnings.length > 0 ? `\n⚠ 疑似同指提示（如为同一人请合并并写入 aliases）：\n- ${renameWarnings.join("\n- ")}` : ""}`,
         metadata: { character_id: args.character_id, impact },
       }
     },

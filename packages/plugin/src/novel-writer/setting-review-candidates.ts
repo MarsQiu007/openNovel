@@ -17,6 +17,7 @@ import {
   getDb,
 } from "./session-store.js"
 import { collectIncomingAliases, isGenericAddressTerm, resolveCharacterByNameOrAlias } from "./character-resolver.js"
+import { findCharacterIdentityCandidates } from "./character-identity.js"
 import { normalizeSettingText, settingTextFormatError } from "./setting-text.js"
 import { validateWorldCategory } from "./world-category.js"
 import { applyImpact, buildImpactReport, planImpact, type ImpactReport } from "./setting-impact.js"
@@ -26,9 +27,17 @@ type Db = ReturnType<typeof getDb>
 
 function loadNovelCharacters(db: Db, novelId: string) {
   return db
-    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
+    .select({ id: CharacterTable.id, name: CharacterTable.name, description: CharacterTable.description, profile: CharacterTable.profile })
     .from(CharacterTable)
     .where(eq(CharacterTable.novel_id, novelId))
+    .all()
+}
+
+function loadNovelRelationships(db: Db, novelId: string) {
+  return db
+    .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+    .from(RelationshipTable)
+    .where(eq(RelationshipTable.novel_id, novelId))
     .all()
 }
 
@@ -161,7 +170,8 @@ export async function acceptPendingSetting(
   try {
     if (row.candidate_type === "character") {
       const charName = String(payload.name ?? row.display_title)
-      const resolution = resolveCharacterByNameOrAlias(loadNovelCharacters(db, row.novel_id), charName)
+      const novelCharacters = loadNovelCharacters(db, row.novel_id)
+      const resolution = resolveCharacterByNameOrAlias(novelCharacters, charName)
       if (resolution.status === "ambiguous") {
         return {
           ok: false,
@@ -178,6 +188,21 @@ export async function acceptPendingSetting(
         return {
           ok: false,
           error: `「${charName}」是泛称，不能作为角色正式名。请改为本名、代号或特定化称谓（如「大国母亲」「安老师」），或将此称谓登记为既有角色的 aliases。`,
+        }
+      }
+      const identityStrong = findCharacterIdentityCandidates({
+        candidate: {
+          name: charName,
+          description: typeof payload.description === "string" ? payload.description : "",
+          aliases: collectIncomingAliases(payload),
+        },
+        existing: novelCharacters,
+        existingRelationships: loadNovelRelationships(db, row.novel_id),
+      }).find((candidate) => candidate.strength === "strong")
+      if (identityStrong) {
+        return {
+          ok: false,
+          error: `「${charName}」疑似与既有角色「${identityStrong.characterName}」同指（${identityStrong.reason}）；如为同一人请合并并写入 aliases，如确为不同角色请改用本名或代号。`,
         }
       }
       const profileJson = buildCandidateCharacterProfile(charName, [payload])
@@ -433,7 +458,8 @@ export async function mergePendingSettings(
   try {
     if (ct === "character") {
       const charName = String(merged.name ?? rows[0]!.display_title)
-      const resolution = resolveCharacterByNameOrAlias(loadNovelCharacters(db, novelId), charName)
+      const novelCharacters = loadNovelCharacters(db, novelId)
+      const resolution = resolveCharacterByNameOrAlias(novelCharacters, charName)
       if (resolution.status === "ambiguous") {
         return {
           ok: false,
@@ -459,6 +485,22 @@ export async function mergePendingSettings(
           return []
         }
       })
+      const candidateAliases = [merged, ...payloadList].flatMap((payload) => collectIncomingAliases(payload))
+      const identityStrong = findCharacterIdentityCandidates({
+        candidate: {
+          name: charName,
+          description: typeof merged.description === "string" ? merged.description : "",
+          aliases: candidateAliases,
+        },
+        existing: novelCharacters,
+        existingRelationships: loadNovelRelationships(db, novelId),
+      }).find((candidate) => candidate.strength === "strong")
+      if (identityStrong) {
+        return {
+          ok: false,
+          error: `「${charName}」疑似与既有角色「${identityStrong.characterName}」同指（${identityStrong.reason}）；如为同一人请合并并写入 aliases，如确为不同角色请改用本名或代号。`,
+        }
+      }
       const profileJson = buildCandidateCharacterProfile(charName, [merged, ...payloadList])
       await db.insert(CharacterTable).values({
         id: createdId,

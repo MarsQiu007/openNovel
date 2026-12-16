@@ -39,6 +39,7 @@ import {
   isGenericAddressTerm,
   resolveCharacterByNameOrAlias,
 } from "../character-resolver.js"
+import { findCharacterIdentityCandidates } from "../character-identity.js"
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -166,10 +167,36 @@ export const settingsTools = {
         .from(CharacterTable)
         .where(eq(CharacterTable.novel_id, novelId))
         .all()
+      const existingRelationships = db
+        .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+        .from(RelationshipTable)
+        .where(eq(RelationshipTable.novel_id, novelId))
+        .all()
+      // 批内关系线索：本批 relationship 若以候选角色为端点，解析其另一端点用于同指关系重叠分析
+      const batchPartnerRelationships = (charName: string): Array<{ otherCharacterId: string; type: string }> => {
+        const normalizedName = normalizeCharacterName(charName)
+        const partners: Array<{ otherCharacterId: string; type: string }> = []
+        for (const setting of settings) {
+          if (setting.type !== "relationship") continue
+          const rawA = setting.data.char_a_name ?? setting.data.char_a_id
+          const rawB = setting.data.char_b_name ?? setting.data.char_b_id
+          const a = typeof rawA === "string" ? rawA : ""
+          const b = typeof rawB === "string" ? rawB : ""
+          const type = typeof setting.data.type === "string" ? setting.data.type : ""
+          if (!type || !a || !b) continue
+          const otherRaw =
+            normalizeCharacterName(a) === normalizedName ? b : normalizeCharacterName(b) === normalizedName ? a : ""
+          if (!otherRaw) continue
+          const other = resolveCharacterByNameOrAlias(allCharacters, otherRaw)
+          if (other.status === "resolved") partners.push({ otherCharacterId: other.character.id, type })
+        }
+        return partners
+      }
       const refToId = new Map<string, string>()
       const nameToIds = buildCharacterNameAliasIndex(allCharacters)
       let count = 0
       const errors: string[] = []
+      const warnings: string[] = []
       const impactIntents: { entityType: string; entityId: string; field: string; oldValue: string; newValue: string; reason: string }[] = []
 
       for (const [i, s] of settings.entries()) {
@@ -225,6 +252,24 @@ export const settingsTools = {
           // 落库生效的描述：更新分支 description 缺省时保留原描述，
           // 批量建档可能只补档案，不该把描述抹空并误触压缩拦截
           const effectiveDesc = existing && d.description === undefined ? existing.description : requestedDesc
+          if (!existing) {
+            const identityCandidates = findCharacterIdentityCandidates({
+              candidate: { name, description: requestedDesc, aliases: incomingAliases },
+              existing: allCharacters,
+              existingRelationships,
+              candidateRelationships: batchPartnerRelationships(name),
+            })
+            const strong = identityCandidates.filter((candidate) => candidate.strength === "strong")
+            if (strong.length > 0) {
+              errors.push(
+                `第${i}条（character「${name}」）：疑似与既有角色「${strong[0].characterName}」同指（${strong[0].reason}）；如为同一人请复用既有正式名并把「${name}」写入 aliases，如确为不同角色请改用本名或代号区分`,
+              )
+              continue
+            }
+            for (const candidate of identityCandidates) {
+              warnings.push(`第${i}条（character「${name}」）疑似与既有角色「${candidate.characterName}」同指：${candidate.reason}`)
+            }
+          }
           if (existing) {
             id = existing.id
             const oldDesc = existing.description
@@ -446,9 +491,10 @@ export const settingsTools = {
         title: "save_novel_settings",
         output:
           `已保存 ${count} 条设定${errors.length > 0 ? "，错误：" + errors.join("; ") : ""}\n` +
+          (warnings.length > 0 ? `⚠ 疑似同指提示（已按新角色建档，如为同一人请合并并写入 aliases）：\n- ${warnings.join("\n- ")}\n` : "") +
           (totalCreated > 0 ? `⚠ 已生成 ${totalCreated} 个联动任务（待处理 ${lastReport?.pending_count ?? 0} 个），用 cascade_list_pending 查看\n` : "") +
           `💡 建议：保存设定后调用 check_settings_consistency 验证设定内部自洽性（避免不同条目定义同一概念但数字/术语不一致）`,
-        metadata: { count, errors, impact: lastReport },
+        metadata: { count, errors, warnings, impact: lastReport },
       }
     },
   }),

@@ -59,7 +59,8 @@ import {
 } from "./session-store.js"
 import { validateWorldCategory } from "./world-category.js"
 import { applyImpact } from "./setting-impact.js"
-import { isGenericAddressTerm } from "./character-resolver.js"
+import { collectIncomingAliases, isGenericAddressTerm } from "./character-resolver.js"
+import { findCharacterIdentityCandidates, findCharacterPairCandidates } from "./character-identity.js"
 import {
   findRelationshipConflicts,
   isKinshipTerm,
@@ -558,8 +559,46 @@ function applyToMaterializedView(
         const reference = bindingView
           ? resolveCharacterReference(bindingView, { entityId: resolvedId, name: displayName, kinshipTerm: displayName })
           : null
-        if (bindingView && reference?.status === "unresolved" && (isKinshipTerm(displayName) || isGenericAddressTerm(displayName))) {
-          const pendingData = { ...data, unresolved_reason: reference.reason }
+        const incomingAliases = collectIncomingAliases(data)
+        const identityStrong =
+          bindingView && reference?.status === "unresolved"
+            ? findCharacterIdentityCandidates({
+                candidate: {
+                  name: displayName,
+                  description: typeof data.description === "string" ? data.description : "",
+                  aliases: incomingAliases,
+                },
+                existing: db
+                  .select({
+                    id: CharacterTable.id,
+                    name: CharacterTable.name,
+                    description: CharacterTable.description,
+                    profile: CharacterTable.profile,
+                  })
+                  .from(CharacterTable)
+                  .where(eq(CharacterTable.novel_id, novelId))
+                  .all(),
+                existingRelationships: db
+                  .select({
+                    charAId: RelationshipTable.char_a_id,
+                    charBId: RelationshipTable.char_b_id,
+                    type: RelationshipTable.type,
+                  })
+                  .from(RelationshipTable)
+                  .where(eq(RelationshipTable.novel_id, novelId))
+                  .all(),
+              }).filter((candidate) => candidate.strength === "strong")
+            : []
+        if (
+          bindingView &&
+          reference?.status === "unresolved" &&
+          (isKinshipTerm(displayName) || isGenericAddressTerm(displayName) || identityStrong.length > 0)
+        ) {
+          const unresolvedReason =
+            identityStrong.length > 0
+              ? `疑似与既有角色「${identityStrong[0].characterName}」同指：${identityStrong[0].reason}；如为同一人请改用既有正式名并写入 aliases`
+              : reference.reason
+          const pendingData = { ...data, unresolved_reason: unresolvedReason }
           const pendingId = enqueueToPending(
             db,
             novelId,
@@ -612,13 +651,17 @@ function applyToMaterializedView(
           // characters 是书级实体），跳过插入保持幂等
           const exists = db.select({ id: CharacterTable.id }).from(CharacterTable).where(eq(CharacterTable.id, entity_id)).get()
           if (!exists) {
+            const profileJson = serializeCharacterProfile(
+              mergeCharacterAliases({}, typeof data.name === "string" ? data.name : displayName, incomingAliases),
+            )
             db.insert(CharacterTable).values({
               id: entity_id,
               novel_id: novelId,
               name: String(data.name ?? ""),
               role: String(data.role ?? ""),
               description: String(data.description ?? ""),
-            } as any).run()
+              profile: profileJson,
+            }).run()
           }
           // 插入初始角色状态
           insertCharacterStateRow(db, entity_id, chapterId, data, null)
@@ -1913,9 +1956,6 @@ export interface DuplicateGroup {
   records: DuplicateRecord[]
 }
 
-/** 疑似同指线索词（描述含这些词并提及另一角色名时进入候选报告，仅报告不自动合并）。 */
-const SAME_REF_CLUE_PATTERN = /(本名|原名|即|也就是)/
-
 export interface CharacterMergeCandidate {
   /** 疑似同指的一方 */
   id: string
@@ -1929,57 +1969,6 @@ export interface CharacterMergeCandidate {
   description: string
   other_role: string
   other_description: string
-}
-
-/**
- * 疑似同指候选扫描（import-continuation-consistency D7）：
- * 1) 姓名归一化后互相包含且描述互证；2) 描述含「本名/原名/即/也就是」同指线索并提及另一角色名。
- * 候选只进报告，MUST NOT 自动合并——子串与线索都可能误指不同人物（如母子、同名不同人）。
- */
-function findSimilarCharacterCandidates(
-  chars: readonly { id: string; name: string; role: string; description: string; profile: string }[],
-): CharacterMergeCandidate[] {
-  const normalized = chars.map((c) => ({ ...c, normName: normalizeCharacterName(c.name) }))
-  const candidates: CharacterMergeCandidate[] = []
-  const seen = new Set<string>()
-  for (let i = 0; i < normalized.length; i++) {
-    for (let j = i + 1; j < normalized.length; j++) {
-      const a = normalized[i]
-      const b = normalized[j]
-      if (!a.normName || !b.normName || a.normName === b.normName) continue
-      const contains = a.normName.includes(b.normName) || b.normName.includes(a.normName)
-      const mutualEvidence =
-        a.description.trim().length > 0 &&
-        b.description.trim().length > 0 &&
-        (a.description.includes(b.name) || b.description.includes(a.name))
-      const clueInA = a.description.match(SAME_REF_CLUE_PATTERN)?.[0]
-      const clueInB = b.description.match(SAME_REF_CLUE_PATTERN)?.[0]
-      const clueHit = clueInA !== undefined && a.description.includes(b.name)
-      const clueHitOther = clueInB !== undefined && b.description.includes(a.name)
-      let reason = ""
-      if (clueHit) reason = `「${a.name}」描述含同指线索「${clueInA}」并提及「${b.name}」`
-      else if (clueHitOther) reason = `「${b.name}」描述含同指线索「${clueInB}」并提及「${a.name}」`
-      else if (contains && mutualEvidence) {
-        reason = `名称互相包含且描述互证（${a.normName.includes(b.normName) ? `${b.name} ⊂ ${a.name}` : `${a.name} ⊂ ${b.name}`}）`
-      }
-      if (!reason) continue
-      const key = [a.id, b.id].sort().join("\u0000")
-      if (seen.has(key)) continue
-      seen.add(key)
-      candidates.push({
-        id: a.id,
-        name: a.name,
-        other_id: b.id,
-        other_name: b.name,
-        reason,
-        role: a.role,
-        description: a.description,
-        other_role: b.role,
-        other_description: b.description,
-      })
-    }
-  }
-  return candidates
 }
 
 export interface CharacterMergeResult {
@@ -2386,7 +2375,12 @@ export async function deduplicateCharacters(
     .orderBy(CharacterTable.created_at)
     .all()
 
-  const candidates = findSimilarCharacterCandidates(chars)
+  const relationships = db
+    .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+    .from(RelationshipTable)
+    .where(eq(RelationshipTable.novel_id, novelId))
+    .all()
+  const candidates: CharacterMergeCandidate[] = findCharacterPairCandidates(chars, relationships)
 
   const byName = new Map<string, typeof chars>()
   for (const c of chars) {

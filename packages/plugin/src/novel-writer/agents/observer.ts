@@ -74,6 +74,7 @@ type_strength 字段（"strong" / "weak"），决定下游 commitState 怎么入
 提取章节中出现的角色信息变化：
 - 首次出场的角色 → action: "create"，data 包含 name、role（角色定位，如主角/配角/反派）、description（外貌性格描述）、importance（0-3，见上文）
 - **角色命名契约（硬规则）**：data.name 只能是原文出现的本名/全名、无本名时的代号/绰号、或带限定可唯一指向的特定化称谓（如「大国母亲」「安老师」「王掌柜」）；禁止把裸泛称（母亲、父亲、老师、掌柜、那人、女子、老人、少年等）作为 name——原文只有泛称时，能唯一归属既有角色就更新该角色（同名/称谓命中）或写入其 aliases，不能归属时输出候选（importance=1）或忽略，MUST NOT 新建泛称角色。
+- **同一人物多称呼规则**：同一人物出现本名、简称、亲属称谓、职业称谓等多个称呼时，必须归到同一角色（使用正式名，其他称呼写入/补充到该角色 aliases）；不得为同一人物拆建多张角色卡，也不要因同一章同时出现两个称呼就分别 create。
 - 已有角色的状态变化 → action: "update"，data 包含变化的字段（如 location、mood、summary、active），**update 时不输出 importance**（已有角色不需要重评）
 - 角色退场或死亡 → action: "delete"
 - entity_id 建议格式：char_<角色名拼音>

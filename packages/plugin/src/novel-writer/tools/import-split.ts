@@ -23,10 +23,11 @@ import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } f
 import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
-import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, CharacterTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
+import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, CharacterTable, RelationshipTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
 import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
+import { findCharacterPairCandidates } from "../character-identity.js"
 
 /** 句流窗口字数硬上限：目标章上限 3000 字 + 50% 缓冲（design D3）。 */
 const WINDOW_WORD_CAP = 4500
@@ -1284,15 +1285,32 @@ export const importSplitTools = {
         .where(eq(NovelTable.id, context.novelId))
         .run()
       const totalWords = chapters.reduce((total, row) => total + row.word_count, 0)
+      const db = getDb(ctx.directory)
+      const characters = db
+        .select({ id: CharacterTable.id, name: CharacterTable.name, role: CharacterTable.role, description: CharacterTable.description, profile: CharacterTable.profile })
+        .from(CharacterTable)
+        .where(eq(CharacterTable.novel_id, context.novelId))
+        .all()
+      const relationships = db
+        .select({ charAId: RelationshipTable.char_a_id, charBId: RelationshipTable.char_b_id, type: RelationshipTable.type })
+        .from(RelationshipTable)
+        .where(eq(RelationshipTable.novel_id, context.novelId))
+        .all()
+      const identityCandidates = findCharacterPairCandidates(characters, relationships)
+      const identitySection = identityCandidates.length > 0
+        ? "\n【角色同指候选】（仅报告，不自动合并；确认同指后用 deduplicate_characters(keep_id=?, merge_ids=[...], aliases=\"...\") 合并）：\n" +
+          identityCandidates.map((c) => `- 「${c.name}」(${c.id.slice(0, 8)}, ${c.role || "无定位"}) 与「${c.other_name}」(${c.other_id.slice(0, 8)}, ${c.other_role || "无定位"})：${c.reason}`).join("\n")
+        : ""
       return {
         title: "import_split_finalize",
-        output: "已落库书籍简介（" + synopsis.length + " 字）与类型「" + genre + "」。全书共 " + chapters.length + " 章、约 " + totalWords + " 字。请继续输出全书汇总（预估/实际章数偏差、修复对照、设定与技法入库清单、失败记录）。",
+        output: "已落库书籍简介（" + synopsis.length + " 字）与类型「" + genre + "」。全书共 " + chapters.length + " 章、约 " + totalWords + " 字。请继续输出全书汇总（预估/实际章数偏差、修复对照、设定与技法入库清单、失败记录" + (identityCandidates.length > 0 ? "、角色同指候选 " + identityCandidates.length + " 组（请提示用户确认合并，不自动合并）" : "") + "）。" + identitySection,
         metadata: {
           novel_id: context.novelId,
           chapter_count: chapters.length,
           total_word_count: totalWords,
           genre,
           synopsis_length: synopsis.length,
+          identity_candidates: identityCandidates.length,
         },
       }
     },
