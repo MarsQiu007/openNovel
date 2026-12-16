@@ -53,6 +53,8 @@
 - [x] 9.3 实现 `mergeCharactersIntoTarget` 单事务合并（非破坏合并描述与档案、写入别名、迁移状态/关系/弧光/地图图钉/引用/记忆事实/描述历史并处理唯一约束与自环重复边），修复既有同名合并漏迁移问题；扩展 `deduplicate_characters` 支持疑似同指候选报告与 `keep_id + merge_ids + aliases` 指定合并；补充聚焦单测。
 - [x] 9.4 在快照两个渲染面与角色绑定视图中展示并绑定称谓别名；运行 `openspec validate import-continuation-consistency --strict`、受影响包 `bun typecheck`、oxlint 与单测，补充实现提交并执行全量质量门。
 
+- [x] 9.5 整理计划与收件箱的 character merge 复用 `mergeCharactersIntoTarget`：放开同名与未出场/活跃引用限定（保留主角源保护与显式描述长度保护），异名合并要求非空身份依据；更新批量整理编排提示词与 director 指引；补 setting-reorganization MODIFIED delta 与聚焦测试（异名已出场合并全量迁移、主角源拒绝、缺依据拒绝、收件箱接受路径）。
+
 ## Implementation Commits
 
 - b1abf60cb6 feat(core): 同步全局库 novels 续写基线列与迁移
@@ -84,6 +86,8 @@
 - 4ec30d07f7 feat(plugin): 新增单事务角色合并与全量引用迁移
 - 158fa931ee feat(plugin): deduplicate_characters 支持疑似同指候选与显式合并
 - 1071885717 feat(plugin): 快照与角色绑定视图展示称谓别名并计入预算
+- d61b3daf2c feat(plugin): 整理计划角色合并复用单事务迁移并放开异名已出场限制
+- 1d967bad04 feat(app): 批量整理编排指引疑似同指候选生成合并草案
 
 ## Workflow follow-up
 
