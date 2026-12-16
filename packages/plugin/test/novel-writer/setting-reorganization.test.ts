@@ -4,16 +4,24 @@ import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { eq } from "drizzle-orm"
 import {
+  ChapterTable,
+  CharacterMapPinTable,
+  CharacterStateTable,
   CharacterTable,
   DescriptionHistoryTable,
   EntityRefTable,
   ForeshadowingTable,
   getDb,
   NovelTable,
+  parseCharacterAliases,
+  parseCharacterProfile,
   PlotThreadTable,
   RelationshipTable,
+  serializeCharacterProfile,
   StagedChangeTable,
+  StoryArcTable,
   WorldEntryTable,
+  WorldMapTable,
 } from "../../src/novel-writer/session-store.js"
 import type { ToolContext } from "../../src/v2/effect/tool.js"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
@@ -28,6 +36,7 @@ import {
   type WorldEntryRecord,
 } from "../../src/novel-writer/setting-reorganization.js"
 import { directorAgent } from "../../src/novel-writer/agents/director.js"
+import { createStagedChangesFromPlan, acceptStagedChange } from "../../src/novel-writer/setting-review-staged.js"
 
 let projectDir: string
 
@@ -615,5 +624,145 @@ describe("director organization prompt", () => {
     const prompt = directorAgent.prompt
     expect(prompt).toContain("| list_conflicts |")
     expect(prompt).toContain("| resolve_conflict |")
+  })
+})
+
+describe("角色异名合并复用单事务迁移（9.5）", () => {
+  const NOVEL = "novel-reorg-alias"
+  const AN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  const MUQIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  const LAOSHI = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+  async function seedAliasBook() {
+    const db = getDb(projectDir)
+    db.insert(NovelTable).values({ id: NOVEL, title: "异称整理书", genre: "现实", synopsis: "" }).run()
+    db.insert(ChapterTable).values([
+      { id: "ch-1", novel_id: NOVEL, title: "第一章", order: 1, content: "安老师走进教室。" },
+      { id: "ch-2", novel_id: NOVEL, title: "第二章", order: 2, content: "大国母亲准备晚饭。" },
+    ]).run()
+    db.insert(CharacterTable).values([
+      { id: AN, novel_id: NOVEL, name: "安香茹", role: "support", description: "中学语文老师。", profile: serializeCharacterProfile({ speech: "语速平缓" }) },
+      { id: MUQIN, novel_id: NOVEL, name: "大国母亲", role: "support", description: "本名安香茹，大国的母亲。", profile: serializeCharacterProfile({ personality: "外柔内刚" }) },
+      { id: LAOSHI, novel_id: NOVEL, name: "安老师", role: "support", description: "同学们对安老师的称呼。" },
+      { id: "char-daguo", novel_id: NOVEL, name: "大国", role: "support", description: "安香茹的儿子。" },
+    ]).run()
+    // 已出场：安香茹 ch-1 状态（同章冲突基准）、大国母亲 ch-2 状态（应迁移）、安老师 ch-1 状态（应删除）
+    db.insert(CharacterStateTable).values([
+      { id: "st-an", character_id: AN, chapter_id: "ch-1", location: "教室" },
+      { id: "st-muqin", character_id: MUQIN, chapter_id: "ch-2", mood: "欣慰" },
+      { id: "st-laoshi", character_id: LAOSHI, chapter_id: "ch-1", mood: "平静" },
+    ]).run()
+    db.insert(RelationshipTable).values({ id: "rel-muqin", novel_id: NOVEL, char_a_id: MUQIN, char_b_id: "char-daguo", type: "母子", description: "安香茹是大国的母亲" }).run()
+    db.insert(StoryArcTable).values({ id: "arc-laoshi", novel_id: NOVEL, arc_type: "character", title: "安老师职业线", target_character_id: LAOSHI }).run()
+    db.insert(WorldMapTable).values({ id: "map-1", novel_id: NOVEL, title: "学校" }).run()
+    db.insert(CharacterMapPinTable).values([
+      { id: "pin-an", map_id: "map-1", novel_id: NOVEL, character_id: AN, x: 100, y: 100 },
+      { id: "pin-laoshi", map_id: "map-1", novel_id: NOVEL, character_id: LAOSHI, x: 200, y: 200 },
+    ]).run()
+    // 活跃引用：安老师被章节正文引用（旧守卫会因此拒绝合并）
+    db.insert(EntityRefTable).values({ id: "ref-laoshi", novel_id: NOVEL, source_type: "chapter", source_id: "ch-1", target_type: "character", target_id: LAOSHI, ref_field: "content" }).run()
+    return db
+  }
+
+  function mergePlan(reason = "大国母亲与安老师均为安香茹的称谓，本名安香茹") {
+    return {
+      version: 2 as const,
+      operations: [
+        { entity_type: "character" as const, action: "merge" as const, target_id: AN, source_ids: [MUQIN, LAOSHI], fields: {}, reason },
+      ],
+    }
+  }
+
+  function toolCtx() {
+    return createToolContext(projectDir, { sessionID: "ses-reorg-alias", agent: "director" })
+  }
+
+  test("异名已出场合并：dry_run 放行，apply 全量迁移并登记别名", async () => {
+    const db = await seedAliasBook()
+    const tool = createWritingTools()
+    const dry = await tool.organize_settings!.execute({ action: "dry_run", novel_id: NOVEL, plan: mergePlan() }, toolCtx())
+    expect(dry.output).toContain("校验通过")
+    const applied = await tool.organize_settings!.execute({ action: "apply", novel_id: NOVEL, plan: mergePlan() }, toolCtx())
+    expect(applied.output).toContain("执行完成")
+
+    const names = (db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).map((c) => c.name).sort()
+    expect(names).toEqual(["大国", "安香茹"].sort())
+    const keep = (db.select().from(CharacterTable).where(eq(CharacterTable.id, AN)).all())[0]
+    expect(parseCharacterAliases(parseCharacterProfile(keep.profile), "安香茹")).toEqual(["大国母亲", "安老师"])
+    expect(parseCharacterProfile(keep.profile).speech).toBe("语速平缓")
+    expect(parseCharacterProfile(keep.profile).personality).toBe("外柔内刚")
+    expect(keep.description).toContain("本名安香茹")
+
+    const states = db.select().from(CharacterStateTable).all()
+    expect(states.map((s) => s.id).sort()).toEqual(["st-an", "st-muqin"].sort())
+    expect(states.every((s) => s.character_id === AN)).toBe(true)
+    const rel = (db.select().from(RelationshipTable).where(eq(RelationshipTable.id, "rel-muqin")).all())[0]
+    expect(rel.char_a_id).toBe(AN)
+    expect((db.select().from(StoryArcTable).where(eq(StoryArcTable.id, "arc-laoshi")).all())[0].target_character_id).toBe(AN)
+    const pins = db.select().from(CharacterMapPinTable).all()
+    expect(pins).toHaveLength(1)
+    expect(pins[0].id).toBe("pin-an")
+    expect((db.select().from(EntityRefTable).where(eq(EntityRefTable.id, "ref-laoshi")).all())[0].target_id).toBe(AN)
+    const history = db.select().from(DescriptionHistoryTable).where(eq(DescriptionHistoryTable.entity_id, AN)).all()
+    expect(history.length).toBeGreaterThan(0)
+  })
+
+  test("主角作为合并源仍被拒绝", async () => {
+    const db = await seedAliasBook()
+    db.update(CharacterTable).set({ role: "protagonist" }).where(eq(CharacterTable.id, MUQIN)).run()
+    const tool = createWritingTools()
+    const err = await tool.organize_settings!.execute({ action: "apply", novel_id: NOVEL, plan: mergePlan() }, toolCtx()).then(() => null, (e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+    expect(err?.message).toContain("主角")
+    expect(db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).toHaveLength(4)
+  })
+
+  test("异名合并缺少身份依据被拒绝", async () => {
+    const db = await seedAliasBook()
+    const plan = mergePlan("")
+    const context = { directory: projectDir, novelId: NOVEL }
+    const entries = (db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).map((c) => toOrganizeEntity("character", c))
+    const validation = validateOrganizePlan({ plan, entries, referencedKeys: new Set() })
+    expect(validation.errors.join("\n")).toContain("同指依据")
+    const execution = await executeOrganizePlan(plan, context)
+    expect(execution.results[0].status).toBe("failed")
+    expect(execution.results[0].error).toContain("同指依据")
+    expect(db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).toHaveLength(4)
+  })
+
+  test("收件箱接受路径：staged merge 草案批准后执行全量迁移", async () => {
+    const db = await seedAliasBook()
+    const staged = await createStagedChangesFromPlan(projectDir, NOVEL, mergePlan(), { source: "agent" })
+    expect(staged.ok).toBe(true)
+    if (!staged.ok) throw new Error("staged failed")
+    expect(staged.staged_ids).toHaveLength(1)
+    // 未接受前不修改任何正式数据
+    expect(db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).toHaveLength(4)
+    const accepted = await acceptStagedChange(projectDir, staged.staged_ids[0])
+    expect(accepted.ok).toBe(true)
+    const names = (db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL)).all()).map((c) => c.name).sort()
+    expect(names).toEqual(["大国", "安香茹"].sort())
+    const keep = (db.select().from(CharacterTable).where(eq(CharacterTable.id, AN)).all())[0]
+    expect(parseCharacterAliases(parseCharacterProfile(keep.profile), "安香茹")).toEqual(["大国母亲", "安老师"])
+    const states = db.select().from(CharacterStateTable).all()
+    expect(states.every((s) => s.character_id === AN)).toBe(true)
+  })
+
+  test("world_entry 合并源仍被活跃引用拦截（守卫不变）", async () => {
+    const db = await seedAliasBook()
+    db.insert(WorldEntryTable).values([
+      { id: "we-target", novel_id: NOVEL, category: "地理", title: "学校", content: "目标内容。" },
+      { id: "we-source", novel_id: NOVEL, category: "地理", title: "学校", content: "源内容。" },
+    ]).run()
+    db.insert(EntityRefTable).values({ id: "ref-we", novel_id: NOVEL, source_type: "chapter", source_id: "ch-1", target_type: "world_entry", target_id: "we-source", ref_field: "content" }).run()
+    const plan = {
+      version: 2 as const,
+      operations: [
+        { entity_type: "world_entry" as const, action: "merge" as const, target_id: "we-target", source_ids: ["we-source"], fields: { content: "目标内容。\n\n源内容。" }, reason: "合并重复" },
+      ],
+    }
+    const tool = createWritingTools()
+    const err = await tool.organize_settings!.execute({ action: "apply", novel_id: NOVEL, plan }, toolCtx()).then(() => null, (e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+    expect(err?.message).toContain("仍被活跃引用")
+    expect(db.select().from(WorldEntryTable).where(eq(WorldEntryTable.id, "we-source")).all()).toHaveLength(1)
   })
 })

@@ -20,7 +20,7 @@ import {
   updateWorldEntry,
   WorldEntryTable,
 } from "./session-store.js"
-import { archiveDescription, scanReferences } from "./state-commit.js"
+import { archiveDescription, mergeCharactersIntoTarget, scanReferences } from "./state-commit.js"
 import { applyImpact } from "./setting-impact.js"
 import { normalizeSettingText, plainTextFormatError, settingTextFormatError } from "./setting-text.js"
 import { validateWorldCategory } from "./world-category.js"
@@ -654,7 +654,8 @@ export function validateOrganizePlan(input: {
     const sourceIds = operation.action === "delete" ? [operation.id] : operation.action === "merge" ? operation.source_ids : []
     for (const id of sourceIds) {
       const key = `${operation.entity_type}:${id}`
-      if (input.referencedKeys.has(key)) errors.push(`operations[${index}] ${operation.entity_type} ${id} 仍被活跃引用，不能删除`)
+      const isCharacterMerge = operation.action === "merge" && operation.entity_type === "character"
+      if (!isCharacterMerge && input.referencedKeys.has(key)) errors.push(`operations[${index}] ${operation.entity_type} ${id} 仍被活跃引用，不能删除`)
       if (operation.entity_type === "character" && operation.action === "delete" && relatedCharacterIds.has(id)) {
         errors.push(`operations[${index}] character ${id} 仍参与关系，不能直接删除`)
       }
@@ -665,9 +666,12 @@ export function validateOrganizePlan(input: {
         const source = entriesById.get(`${operation.entity_type}:${sourceId}`)
         if (!target || !source) continue
         if (operation.entity_type === "character") {
-          if (target.name.trim() !== source.name.trim()) errors.push(`operations[${index}] character 合并身份不一致：${target.name} != ${source.name}`)
-          if (source.role === "protagonist" || input.referencedKeys.has(`character:${source.id}`)) {
-            errors.push(`operations[${index}] character 源 ${source.id} 受主角或活跃引用保护`)
+          // 异名同指允许合并（单事务全量迁移），但必须携带身份依据；主角仍受保护
+          if (target.name.trim() !== source.name.trim() && !operation.reason.trim()) {
+            errors.push(`operations[${index}] character 异名合并必须在 reason 说明同指依据：${target.name} != ${source.name}`)
+          }
+          if (source.role === "protagonist") {
+            errors.push(`operations[${index}] character 源 ${source.id} 受主角保护`)
           }
         }
         if (operation.entity_type === "relationship") {
@@ -677,7 +681,7 @@ export function validateOrganizePlan(input: {
             target.relationship_type === source.relationship_type
           if (!sameIdentity) errors.push(`operations[${index}] relationship 合并身份不一致`)
         }
-        if (input.referencedKeys.has(`${operation.entity_type}:${sourceId}`)) {
+        if (operation.entity_type !== "character" && input.referencedKeys.has(`${operation.entity_type}:${sourceId}`)) {
           errors.push(`operations[${index}] ${operation.entity_type} 源 ${sourceId} 仍被活跃引用`)
         }
       }
@@ -920,41 +924,16 @@ function mergedDescription(target: string, sources: string[], explicit?: string)
   return unique.join("\n\n")
 }
 
-async function redirectCharacterReferences(directory: string, sourceIds: string[], targetId: string): Promise<void> {
-  const db = getDb(directory)
-  await db.update(RelationshipTable).set({ char_a_id: targetId }).where(inArray(RelationshipTable.char_a_id, sourceIds)).run()
-  await db.update(RelationshipTable).set({ char_b_id: targetId }).where(inArray(RelationshipTable.char_b_id, sourceIds)).run()
-  await db
-    .update(EntityRefTable)
-    .set({ source_id: targetId })
-    .where(and(eq(EntityRefTable.source_type, "character"), inArray(EntityRefTable.source_id, sourceIds)))
-    .run()
-  await db
-    .update(EntityRefTable)
-    .set({ target_id: targetId })
-    .where(and(eq(EntityRefTable.target_type, "character"), inArray(EntityRefTable.target_id, sourceIds)))
-    .run()
-  await db
-    .update(PendingUpdateTable)
-    .set({ source_id: targetId })
-    .where(and(eq(PendingUpdateTable.source_type, "character"), inArray(PendingUpdateTable.source_id, sourceIds)))
-    .run()
-  await db
-    .update(PendingUpdateTable)
-    .set({ trigger_id: targetId })
-    .where(and(eq(PendingUpdateTable.trigger_type, "character"), inArray(PendingUpdateTable.trigger_id, sourceIds)))
-    .run()
-}
-
 async function ensureMergeSourceSafe(operation: OrganizeMergeOperation, id: string, context: OperationContext): Promise<void> {
-  if (await hasEntityReference(context.directory, operation.entity_type, id)) {
-    throw new Error(`${operation.entity_type} 源仍被活跃引用：${id}`)
-  }
   if (operation.entity_type === "character") {
+    // character 合并走单事务全量迁移：已出场与活跃引用不再拦截，仅保留主角保护
     const row = await getDb(context.directory).select().from(CharacterTable).where(eq(CharacterTable.id, id)).get()
     if (!row) throw new Error(`character 不存在：${id}`)
     if (row.role === "protagonist") throw new Error(`主角不能作为合并源：${id}`)
-    if (await hasCharacterState(context.directory, id)) throw new Error(`已出场角色不能作为合并源：${id}`)
+    return
+  }
+  if (await hasEntityReference(context.directory, operation.entity_type, id)) {
+    throw new Error(`${operation.entity_type} 源仍被活跃引用：${id}`)
   }
 }
 
@@ -1021,17 +1000,37 @@ export async function executeOrganizePlan(
           if (!target) throw new Error(`character 目标不存在：${operation.target_id}`)
           const sources = await db.select().from(CharacterTable).where(inArray(CharacterTable.id, operation.source_ids)).all()
           if (sources.length !== operation.source_ids.length) throw new Error("character 合并源不存在")
-          for (const source of sources) {
-            if (source.name.trim() !== target.name.trim()) throw new Error(`character 合并身份不一致：${source.id}`)
+          const hasDifferentName = sources.some((source) => source.name.trim() !== target.name.trim())
+          if (hasDifferentName && !operation.reason.trim()) {
+            throw new Error("character 异名合并必须在 reason 中说明同指依据")
           }
-          const description = mergedDescription(
-            target.description,
-            sources.map((source) => source.description),
-            operation.fields.description,
-          )
-          const effect = await updateCharacterFields(operation, operation.target_id, context, description)
-          await redirectCharacterReferences(context.directory, operation.source_ids, operation.target_id)
-          for (const id of operation.source_ids) await deleteCharacter(id, context.directory)
+          // 单事务全量迁移：描述/档案非破坏合并 + 别名登记 + 状态/关系/弧光/图钉/引用迁移 + 删除源
+          const preDescription = target.description
+          await mergeCharactersIntoTarget(context.directory, context.novelId, operation.target_id, operation.source_ids)
+          const effect = { changed_fields: [] as string[], history_count: 0, cascade_tasks: 0 }
+          const post = await db.select().from(CharacterTable).where(eq(CharacterTable.id, operation.target_id)).get()
+          if (post && post.description !== preDescription) {
+            await archiveDescription(context.directory, context.novelId, "character", operation.target_id, preDescription, post.description)
+            await scanReferences(db, context.novelId, "character", operation.target_id, "description", post.description)
+            effect.changed_fields.push("description")
+            effect.history_count += 1
+            effect.cascade_tasks += await applyImpact(db, {
+              novelId: context.novelId,
+              entityType: "character",
+              entityId: operation.target_id,
+              field: "description",
+              oldValue: preDescription,
+              newValue: post.description,
+              reason: `角色「${target.name}」合并 ${sources.map((source) => source.name).join("、")}（设定整理）`,
+            })
+          }
+          // 显式统一描述/改名：在合并后的目标上按白名单字段生效（走历史与影响面）
+          if (operation.fields.name !== undefined || operation.fields.description !== undefined) {
+            const explicit = await updateCharacterFields(operation, operation.target_id, context)
+            effect.changed_fields.push(...explicit.changed_fields)
+            effect.history_count += explicit.history_count
+            effect.cascade_tasks += explicit.cascade_tasks
+          }
           results.push({
             index,
             action: "merge",

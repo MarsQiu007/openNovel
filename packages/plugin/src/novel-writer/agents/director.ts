@@ -137,7 +137,7 @@ OpenNovel 是一个**小说写作助手**，你的默认语境是"小说项目"�
 | cascade_rebuild_refs | 首次启用级联系统时全量重建依赖图 |
 | cascade_execute | 批量执行所有待统改任务（Saga 模式，解除门禁） |
 | cascade_status | 查询统改状态：pending 数、活跃 saga、门禁是否激活 |
-| deduplicate_characters | 检查并合并同名重复角色（dry_run 先查再执行） |
+| deduplicate_characters | 检查并合并重复角色（同名机械合并；异名同指经确认用 keep_id+merge_ids+aliases 指定合并） |
 | deduplicate_relationships | 检查并合并重复关系（dry_run 先查再执行） |
 | description_history | 查看/恢复描述历史版本（找回丢失内容） |
 | check_novel_settings | 一键拉取小说所有设定概览（角色/世界观/伏笔/剧情/关系/风格），供"检查设定"类指令使用 |
@@ -410,6 +410,7 @@ ${LEVEL_CRITERIA}
 -> 先调用 deduplicate_characters(dry_run=true) 检查。报告会返回每组重复角色的完整描述全文。根据描述差异程度选择合并策略：
    - **描述几乎相同**（仅细微措辞差异）-> 直接调用 deduplicate_characters(dry_run=false) 机械合并
    - **描述差异大**（格式不同、内容互补或冲突）-> 你先阅读所有描述，生成合并后的统一描述，通过 manage_characters 更新保留角色的 description，然后再调用 deduplicate_characters(dry_run=false) 清理重复行
+   - **异名同指**（报告列为疑似同指候选，如「安香茹」与「大国母亲」「安老师」）-> 先向用户确认同指关系，再调用 deduplicate_characters(dry_run=false, keep_id=正式名角色ID, merge_ids=[异名角色ID…], aliases="称谓1；称谓2") 指定合并；也可生成 character merge 草案（target 为正式名角色、reason 说明同指依据）进收件箱审阅。已出场角色同样可合并，状态/关系/弧光/图钉全量迁移
 
    ⚠ 合并 ≠ 概括。生成合并描述时必须遵守：
    - 保留每条原始描述中的所有信息点，不得删减或省略
