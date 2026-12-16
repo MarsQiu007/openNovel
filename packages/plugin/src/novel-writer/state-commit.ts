@@ -59,6 +59,7 @@ import {
 } from "./session-store.js"
 import { validateWorldCategory } from "./world-category.js"
 import { applyImpact } from "./setting-impact.js"
+import { isGenericAddressTerm } from "./character-resolver.js"
 import {
   findRelationshipConflicts,
   isKinshipTerm,
@@ -557,7 +558,7 @@ function applyToMaterializedView(
         const reference = bindingView
           ? resolveCharacterReference(bindingView, { entityId: resolvedId, name: displayName, kinshipTerm: displayName })
           : null
-        if (bindingView && reference?.status === "unresolved" && isKinshipTerm(displayName)) {
+        if (bindingView && reference?.status === "unresolved" && (isKinshipTerm(displayName) || isGenericAddressTerm(displayName))) {
           const pendingData = { ...data, unresolved_reason: reference.reason }
           const pendingId = enqueueToPending(
             db,
@@ -635,7 +636,19 @@ function applyToMaterializedView(
       } else if (action === "update") {
         // 更新角色基本信息
         const charFields: Record<string, unknown> = {}
-        if (data.name !== undefined) charFields.name = data.name
+        const incomingName = typeof data.name === "string" ? normalizeCharacterName(data.name) : ""
+        const existingRow = db.select().from(CharacterTable).where(eq(CharacterTable.id, resolvedId)).get()
+        const currentName = existingRow ? normalizeCharacterName(existingRow.name) : ""
+        const matchedAliasOrKinship =
+          incomingName.length > 0 &&
+          incomingName !== currentName &&
+          bindingView !== undefined &&
+          ((bindingView.aliasBindings ?? []).some((b) => b.alias === incomingName && b.characterId === resolvedId) ||
+            (bindingView.ambiguousAliases ?? []).includes(incomingName) ||
+            (bindingView.kinshipBindings ?? []).some((b) => b.term === incomingName) ||
+            (bindingView.ambiguousKinshipTerms ?? []).includes(incomingName))
+        // observer delta 的 data.name 常作为身份引用：别名/称谓命中时不得把正式名覆盖成导出称谓
+        if (data.name !== undefined && incomingName && !matchedAliasOrKinship) charFields.name = data.name
         if (data.role !== undefined) charFields.role = data.role
         if (data.description !== undefined) charFields.description = data.description
         if (Object.keys(charFields).length > 0) {
@@ -662,27 +675,49 @@ function applyToMaterializedView(
           insertCharacterStateRow(db, resolvedId, chapterId, data, prev)
         }
       } else if (action === "delete") {
+        const existingRow = db.select().from(CharacterTable).where(eq(CharacterTable.id, resolvedId)).get()
+        const aliasHints = existingRow
+          ? parseCharacterAliases(parseCharacterProfile(existingRow.profile), existingRow.name)
+          : []
         db.delete(CharacterTable).where(eq(CharacterTable.id, resolvedId)).run()
-        // 记忆生命周期（agent-memory-system §3）：设定被删 → 关联事实 retired（留痕不删行）
+        // 记忆生命周期（agent-memory-system §3）：设定被删 → 关联事实 retired（留痕不删行）；含称谓别名与旧正式名
         retireFactsForEntityTx(db, novelId, resolvedId)
         if (typeof data.name === "string" && data.name.length > 0) retireFactsForEntityTx(db, novelId, data.name)
+        if (existingRow && existingRow.name !== data.name) retireFactsForEntityTx(db, novelId, existingRow.name)
+        for (const alias of aliasHints) retireFactsForEntityTx(db, novelId, alias)
       }
       break
     }
 
     case "relationship": {
+      // observer 可能输出角色名/称谓/本地引用：统一经 bindingView 解析为真实角色 ID（与 character 分支同口径）
+      const resolveEndpoint = (value: unknown): string | undefined => {
+        if (typeof value !== "string" || !value.trim() || !bindingView) return undefined
+        const raw = value.trim()
+        const reference = resolveCharacterReference(bindingView, { entityId: raw, name: raw, kinshipTerm: raw })
+        return reference.status === "resolved" ? reference.characterId : undefined
+      }
+      const resolvedCharA = resolveEndpoint(data.char_a_id)
+      const resolvedCharB = resolveEndpoint(data.char_b_id)
+      const charAId = resolvedCharA ?? String(data.char_a_id ?? "")
+      const charBId = resolvedCharB ?? String(data.char_b_id ?? "")
+      const resolvedData = {
+        ...data,
+        ...(resolvedCharA !== undefined && resolvedCharA !== data.char_a_id ? { char_a_id: resolvedCharA } : {}),
+        ...(resolvedCharB !== undefined && resolvedCharB !== data.char_b_id ? { char_b_id: resolvedCharB } : {}),
+      }
       if (action === "create") {
         // 关系强度分流：weak 入候选区（避免点头之交污染关系网）
         const typeStrength = getEntryTypeStrength(data)
         if (typeStrength === "weak") {
-          const displayTitle = `${data.char_a_id ?? "?"} ↔ ${data.char_b_id ?? "?"} [${data.type ?? "未分类"}]`
+          const displayTitle = `${charAId || "?"} ↔ ${charBId || "?"} [${data.type ?? "未分类"}]`
           const pendingId = enqueueToPending(
             db,
             novelId,
             chapterId,
             "relationship",
             entity_id,
-            data,
+            resolvedData,
             1,
             typeStrength,
             displayTitle,
@@ -698,8 +733,8 @@ function applyToMaterializedView(
         }
         const candidateRelationship = {
           id: entity_id,
-          charAId: String(data.char_a_id ?? ""),
-          charBId: String(data.char_b_id ?? ""),
+          charAId,
+          charBId,
           type: String(data.type ?? ""),
           description: String(data.description ?? ""),
         }
@@ -708,7 +743,7 @@ function applyToMaterializedView(
           : []
         if (relationshipConflicts.length > 0) {
           const pendingData = {
-            ...data,
+            ...resolvedData,
             unresolved_reason: relationshipConflicts.map((conflict) => conflict.reason).join("；"),
           }
           const displayTitle = `${candidateRelationship.charAId} ↔ ${candidateRelationship.charBId} [${candidateRelationship.type}]`
@@ -732,21 +767,21 @@ function applyToMaterializedView(
           })
           break
         }
-        const resolvedId = resolveEntityId(db, novelId, "relationship", entity_id, data)
+        const resolvedId = resolveEntityId(db, novelId, "relationship", entity_id, resolvedData)
         if (resolvedId === entity_id) {
           db.insert(RelationshipTable).values({
             id: entity_id,
             novel_id: novelId,
-            char_a_id: String(data.char_a_id ?? ""),
-            char_b_id: String(data.char_b_id ?? ""),
+            char_a_id: charAId,
+            char_b_id: charBId,
             type: String(data.type ?? ""),
             description: String(data.description ?? ""),
           } as any).run()
         } else {
           // 同双方+类型的关系已存在，把新描述合并更新，不重复建
           const fields: Record<string, unknown> = {}
-          if (data.char_a_id !== undefined) fields.char_a_id = data.char_a_id
-          if (data.char_b_id !== undefined) fields.char_b_id = data.char_b_id
+          if (data.char_a_id !== undefined) fields.char_a_id = charAId
+          if (data.char_b_id !== undefined) fields.char_b_id = charBId
           if (data.type !== undefined) fields.type = data.type
           if (data.description !== undefined) fields.description = data.description
           if (Object.keys(fields).length > 0) {
@@ -758,8 +793,8 @@ function applyToMaterializedView(
         }
       } else if (action === "update") {
         const fields: Record<string, unknown> = {}
-        if (data.char_a_id !== undefined) fields.char_a_id = data.char_a_id
-        if (data.char_b_id !== undefined) fields.char_b_id = data.char_b_id
+        if (data.char_a_id !== undefined) fields.char_a_id = charAId
+        if (data.char_b_id !== undefined) fields.char_b_id = charBId
         if (data.type !== undefined) fields.type = data.type
         if (data.description !== undefined) fields.description = data.description
         if (Object.keys(fields).length > 0) {

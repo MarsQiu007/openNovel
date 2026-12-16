@@ -22,6 +22,8 @@ import {
   VolumeTable,
   VolumeSummaryTable,
   WorldEntryTable,
+  parseCharacterAliases,
+  parseCharacterProfile,
 } from "./session-store.js"
 
 // ─── 导出类型 ───
@@ -85,19 +87,17 @@ export async function lookupDormantCharacters(
   // 去重后的角色 ID 列表
   const uniqueIds = [...new Set(dormantRows.map((r) => r.character_id))]
 
-  // 按角色名模糊匹配
-  const characters = await db
-    .select()
-    .from(CharacterTable)
-    .where(
-      and(
-        eq(CharacterTable.novel_id, novelId),
-        inArray(CharacterTable.id, uniqueIds),
-        like(CharacterTable.name, `%${query}%`),
-      ),
-    )
-    .limit(3)
-    .all()
+  // 按角色名/称谓别名模糊匹配
+  const characters = (
+    await db
+      .select()
+      .from(CharacterTable)
+      .where(and(eq(CharacterTable.novel_id, novelId), inArray(CharacterTable.id, uniqueIds)))
+      .all()
+  ).filter((char) => {
+    if (char.name.includes(query)) return true
+    return parseCharacterAliases(parseCharacterProfile(char.profile), char.name).some((alias) => alias.includes(query))
+  }).slice(0, 3)
 
   if (characters.length === 0) return []
 

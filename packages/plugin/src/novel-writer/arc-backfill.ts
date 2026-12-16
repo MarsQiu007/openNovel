@@ -20,6 +20,9 @@ import {
   ArcBeatTable,
   CharacterTable,
   ChapterTable,
+  normalizeCharacterName,
+  parseCharacterAliases,
+  parseCharacterProfile,
 } from "./session-store.js"
 
 export type BackfillBeatInput = {
@@ -61,7 +64,7 @@ export function resolveArcsToDelete(
   if (mode === "replace_all") return existingArcs
   if (mode !== "replace_matching" || !replaceMatch) return []
   const targetCharId = replaceMatch.target_character_name
-    ? (nameToId.get(replaceMatch.target_character_name) ?? null)
+    ? (nameToId.get(normalizeCharacterName(replaceMatch.target_character_name)) ?? null)
     : null
   if (replaceMatch.target_character_name && !targetCharId) {
     throw new Error(`角色「${replaceMatch.target_character_name}」不存在`)
@@ -144,11 +147,16 @@ export async function backfillStoryArcs(
 
   // 角色名 -> ID 映射
   const characters = await db
-    .select({ id: CharacterTable.id, name: CharacterTable.name })
+    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
     .from(CharacterTable)
     .where(eq(CharacterTable.novel_id, novelId))
     .all()
-  const nameToId = new Map(characters.map((c) => [c.name, c.id]))
+  const nameToId = new Map<string, string>()
+  for (const c of characters) {
+    const profile = parseCharacterProfile(c.profile)
+    nameToId.set(normalizeCharacterName(c.name), c.id)
+    for (const alias of parseCharacterAliases(profile, c.name)) nameToId.set(normalizeCharacterName(alias), c.id)
+  }
 
   // 章节序号 -> ID 映射
   const chapters = await db
@@ -218,7 +226,7 @@ export async function backfillStoryArcs(
       }
 
       const targetCharacterId = arcInput.target_character_name
-        ? (nameToId.get(arcInput.target_character_name) ?? null)
+        ? (nameToId.get(normalizeCharacterName(arcInput.target_character_name)) ?? null)
         : null
       if (arcInput.arc_type === "character" && arcInput.target_character_name && !targetCharacterId) {
         throw new Error(

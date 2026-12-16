@@ -34,7 +34,7 @@ import {
 } from "./session-store.js"
 import { buildCharacterBindingView, detectKinshipEntityDrift } from "./drift-guards.js"
 import { selectProtectedRelationships } from "./relationship-context.js"
-import { parseCharacterProfile } from "./session-store.js"
+import { parseCharacterAliases, parseCharacterProfile } from "./session-store.js"
 import { recordMetricsBatch } from "./evaluate/metrics.js"
 
 // ─── 类型定义 ───
@@ -505,7 +505,10 @@ function findTicMissings(ctx: CheckContext, content: string): string[] {
   const missings: string[] = []
   for (const c of ctx.characters) {
     const profile = parseCharacterProfile(c.profile)
-    if (!profile.speech || !content.includes(c.name)) continue
+    if (!profile.speech) continue
+    const aliases = parseCharacterAliases(profile, c.name)
+    const mentioned = content.includes(c.name) || aliases.some((alias) => alias.length > 0 && content.includes(alias))
+    if (!mentioned) continue
     const cues = speechCues(profile.speech)
     if (cues.length === 0) continue
     if (cues.every((cue) => !dialogue.includes(cue))) {
@@ -522,6 +525,12 @@ function checkRelationshipContinuity(ctx: CheckContext): ContinuityResult[] {
 
   // 确定性称谓守卫样例：正文把亲属称谓实体化且无法绑定既有角色时，关系维度必须 FAIL
   if (ctx.currentChapterContent && ctx.relationships.length > 0) {
+    const characterAliases = new Map(
+      ctx.characters.map((character) => [
+        character.id,
+        parseCharacterAliases(parseCharacterProfile(character.profile), character.name),
+      ]),
+    )
     const protectedRelationships = selectProtectedRelationships({
       relationships: ctx.relationships.map((row) => {
         const nameById = new Map(ctx.characters.map((character) => [character.id, character.name]))
@@ -537,6 +546,7 @@ function checkRelationshipContinuity(ctx: CheckContext): ContinuityResult[] {
       }),
       activeCharacterIds: ctx.characterStates.filter((state) => state.active === 1).map((state) => state.character_id),
       relatedText: ctx.currentChapterContent,
+      characterAliases,
     })
     const bindingView = buildCharacterBindingView({
       characters: ctx.characters.map((character) => ({ id: character.id, name: character.name, profile: character.profile })),

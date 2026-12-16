@@ -21,7 +21,7 @@ import {
   type CharacterProfile,
 } from "../session-store.js"
 import { resolveNovelId } from "./shared.js"
-import { collectIncomingAliases, resolveCharacterByNameOrAlias } from "../character-resolver.js"
+import { collectIncomingAliases, isGenericAddressTerm, resolveCharacterByNameOrAlias } from "../character-resolver.js"
 
 export const charactersTools = {
   manage_characters: defineTool({
@@ -109,6 +109,12 @@ export const charactersTools = {
           throw toolFailure(
             "param_error",
             `名称/称谓「${patch.name}」同时匹配 ${resolution.candidates.length} 个既有角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义，请先通过 deduplicate_characters 合并重复角色。`,
+          )
+        }
+        if (resolution.status === "not_found" && isGenericAddressTerm(patch.name)) {
+          throw toolFailure(
+            "param_error",
+            `「${patch.name}」是泛称，不能作为角色正式名。请改用本名、代号或特定化称谓（如「大国母亲」「安老师」），或将其登记为既有角色的 aliases。`,
           )
         }
         if (resolution.status === "resolved") {
@@ -227,6 +233,14 @@ export const charactersTools = {
           // patch.name 命中的是本角色已有别名：保持正式名不变，仅补充登记称谓
           extraAliases.push(patch.name)
         } else {
+          if (isGenericAddressTerm(patch.name)) {
+            throw toolFailure(
+              "param_error",
+              `「${patch.name}」是泛称，不能作为角色正式名。请改用本名、代号或特定化称谓，或保留正式名并把该称谓写入 aliases。`,
+            )
+          }
+          // 真正改名：旧正式名保留为别名，避免正文/章纲/关系描述中的旧引用失配
+          extraAliases.push(existing.name)
           nextName = patch.name
         }
       }

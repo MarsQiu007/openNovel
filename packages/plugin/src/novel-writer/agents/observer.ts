@@ -73,12 +73,13 @@ type_strength 字段（"strong" / "weak"），决定下游 commitState 怎么入
 ## 1. character（角色）
 提取章节中出现的角色信息变化：
 - 首次出场的角色 → action: "create"，data 包含 name、role（角色定位，如主角/配角/反派）、description（外貌性格描述）、importance（0-3，见上文）
+- **角色命名契约（硬规则）**：data.name 只能是原文出现的本名/全名、无本名时的代号/绰号、或带限定可唯一指向的特定化称谓（如「大国母亲」「安老师」「王掌柜」）；禁止把裸泛称（母亲、父亲、老师、掌柜、那人、女子、老人、少年等）作为 name——原文只有泛称时，能唯一归属既有角色就更新该角色（同名/称谓命中）或写入其 aliases，不能归属时输出候选（importance=1）或忽略，MUST NOT 新建泛称角色。
 - 已有角色的状态变化 → action: "update"，data 包含变化的字段（如 location、mood、summary、active），**update 时不输出 importance**（已有角色不需要重评）
 - 角色退场或死亡 → action: "delete"
 - entity_id 建议格式：char_<角色名拼音>
 - data 必须始终包含 name 字段（提交端会按姓名将 char_<拼音> 引用解析到已存在的真实角色，避免重复创建；状态字段 location/mood/summary 会按章节记录到角色状态）
 
-**查重规则（必做）**：在标 action="create" 之前，**必须**用前置动作里 \`check_novel_settings scope="characters"\` 返回的角色列表做名字匹配。如果某新角色在已有列表里**名字完全相同**或**名字明显是别名/同一人**（如"李明"和"李铭"），**改为 action="update"** 而非 create，并在 data 中只输出状态字段（不要重新输出 role/description，避免覆盖已有设定）。不确定时优先 update（反射器会兜底查重）。
+**查重规则（必做）**：在标 action="create" 之前，**必须**用前置动作里 \`check_novel_settings scope="characters"\` 返回的角色列表做名字匹配。如果某新角色在已有列表里**名字完全相同**、**出现在既有角色的 aliases/称谓中**或**名字明显是别名/同一人**（如"李明"和"李铭"），**改为 action="update"** 而非 create，并在 data 中只输出状态字段（不要重新输出 role/description，避免覆盖已有设定）。不确定时优先 update（反射器会兜底查重）。
 
 **重要度判断**：
 - 主角/重要配角（贯穿全书） → importance 3
@@ -293,7 +294,7 @@ type_strength 字段（"strong" / "weak"），决定下游 commitState 怎么入
 4. data 字段必须是对象（键值对），不能是 null、数组或基本类型
 5. 同一实体在同一章节中多次出现时，只输出最终状态（合并为一条 update 或 create）
 6. 必须先识别已有的实体（通过上下文快照判断），再区分 create 和 update
-7. 无法确认实体是否已存在时，先在快照中查找同名/同标题实体；确实找不到再 create，且 name/title 必须与原文逐字一致（系统会按名称去重）
+7. 无法确认实体是否已存在时，先在快照中查找同名/同标题实体；确实找不到再 create，且本名/代号取原文专名（系统会按名称与称谓别名去重）；原文仅有裸泛称时不得新建角色
 8. 所有字段名和值使用中文描述，但 fact_type、action、entity_id 使用英文标识符
 9. 输出必须是合法的 JSON 数组，不包含任何其他文字、注释或 Markdown 标记
 10. **character / world_entry / location 的 create 必须带 importance 字段**；update/delete 不需要

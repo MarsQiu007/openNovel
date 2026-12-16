@@ -36,6 +36,7 @@ import { SETTING_ENTITY_TYPES, resolveCharRef, resolveNovelId, searchSnippet } f
 import {
   buildCharacterNameAliasIndex,
   collectIncomingAliases,
+  isGenericAddressTerm,
   resolveCharacterByNameOrAlias,
 } from "../character-resolver.js"
 
@@ -196,6 +197,12 @@ export const settingsTools = {
             continue
           }
           const existing = resolution.status === "resolved" ? resolution.character : undefined
+          if (!existing && isGenericAddressTerm(name)) {
+            errors.push(
+              `第${i}条（character「${name}」）：泛称不能作为角色正式名；请改用本名、代号或特定化称谓（如「大国母亲」「安老师」），或将其登记为既有角色的 aliases`,
+            )
+            continue
+          }
 
           // 别名属于人物身份键：无论整包替换还是增量更新，均保留既有别名并合并新称谓
           let nextProfile = existing ? parseCharacterProfile(existing.profile) : {}
@@ -501,7 +508,11 @@ export const settingsTools = {
               profile[dim] ? [`${CHARACTER_PROFILE_DIMENSION_LABELS[dim]}：${profile[dim]}`] : [],
             )
             if (dimTexts.length > 0) lines.push(`  档案：${dimTexts.join("；")}`)
-            const extTexts = Object.entries(profile.extensions ?? {}).map(([key, value]) => `${key}=${value}`)
+            const aliases = parseCharacterAliases(profile, r.name)
+            if (aliases.length > 0) lines.push(`  称谓：${aliases.join("、")}`)
+            const extTexts = Object.entries(profile.extensions ?? {})
+              .filter(([key]) => key !== "aliases" && key !== "称谓")
+              .map(([key, value]) => `${key}=${value}`)
             if (extTexts.length > 0) lines.push(`  档案扩展：${extTexts.join("；")}`)
           }
           lines.push("")
@@ -618,13 +629,16 @@ export const settingsTools = {
       let count = 0
       if (type === "character") {
         const rows = await db
-          .select({ id: CharacterTable.id, name: CharacterTable.name, role: CharacterTable.role })
+          .select({ id: CharacterTable.id, name: CharacterTable.name, role: CharacterTable.role, profile: CharacterTable.profile })
           .from(CharacterTable)
           .where(eq(CharacterTable.novel_id, novelId))
           .orderBy(CharacterTable.name)
           .all()
         count = rows.length
-        lines = rows.map((r) => `- [${r.id}] ${r.name}（${r.role}）`)
+        lines = rows.map((r) => {
+          const aliases = parseCharacterAliases(parseCharacterProfile(r.profile), r.name)
+          return `- [${r.id}] ${r.name}（${r.role}）${aliases.length > 0 ? `｜称谓：${aliases.join("、")}` : ""}`
+        })
       } else if (type === "world_entry") {
         const rows = await db
           .select({ id: WorldEntryTable.id, category: WorldEntryTable.category, title: WorldEntryTable.title })
@@ -866,21 +880,28 @@ export const settingsTools = {
         const rows = await db
           .select()
           .from(CharacterTable)
-          .where(
-            and(
-              eq(CharacterTable.novel_id, novelId),
-              or(
-                like(CharacterTable.name, `%${query}%`),
-                like(CharacterTable.role, `%${query}%`),
-                like(CharacterTable.description, `%${query}%`),
-              ),
-            ),
-          )
+          .where(eq(CharacterTable.novel_id, novelId))
           .orderBy(CharacterTable.name)
           .all()
-        rows.forEach((row) =>
-          addResult("character", row.id, row.name, { name: row.name, role: row.role, description: row.description }),
-        )
+        const q = query.toLowerCase()
+        const matched = rows.filter((row) => {
+          const aliases = parseCharacterAliases(parseCharacterProfile(row.profile), row.name)
+          return (
+            row.name.toLowerCase().includes(q) ||
+            row.role.toLowerCase().includes(q) ||
+            row.description.toLowerCase().includes(q) ||
+            aliases.some((alias) => alias.toLowerCase().includes(q))
+          )
+        })
+        matched.forEach((row) => {
+          const aliases = parseCharacterAliases(parseCharacterProfile(row.profile), row.name)
+          addResult("character", row.id, row.name, {
+            name: row.name,
+            role: row.role,
+            description: row.description,
+            ...(aliases.length > 0 ? { aliases: aliases.join("、") } : {}),
+          })
+        })
       }
       if (types.includes("world_entry")) {
         const rows = await db

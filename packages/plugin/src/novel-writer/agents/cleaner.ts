@@ -52,6 +52,7 @@ const CLEANER_PROMPT = `# 角色定位
 
 - 只抽信息足够的事实（sufficient=true）；信息不足或仅背景提及的不产出。
 - type 限定五种：character（data：name/role/description/aliases 可选）、world_entry（data：category/title/content）、relationship（data：char_a_name/char_b_name/type/description，用正式角色名）、plot_thread（data：title/description）、foreshadowing（data：content）。
+- **角色命名契约（硬规则）**：character.data.name 只允许取：① 原文出现的本名/全名；② 无本名时的代号/绰号；③ 带限定、可唯一指向的特定化称谓（如「大国母亲」「安老师」「王掌柜」）。禁止把裸泛称（母亲、父亲、老师、掌柜、那人、女子、老人、少年等）作为 name。原文只出现泛称时，能确定指向名册既有角色 → 用该角色正式名并把称谓写入其 aliases；不能确定 → 不产出该角色的 character 条目，MUST NOT 以泛称新建角色。
 - **同指复用硬规则（防止一人多卡）**：当本章出现的人物与【已有角色名册】中某角色本质是同一人（包括本名、简称、亲属称谓、职业或社交称谓，例如名册「安香茹」在正文被称为「大国母亲」「安老师」）时：
   1. character、relationship 以及 chapter_memory 的 char_changes / character_states / profile_clues 中的姓名，一律使用名册中的正式名（如「安香茹」），MUST NOT 为不同称呼另建角色。
   2. 本章新出现的有效称谓写入该角色 character 的 data.aliases（字符串数组，如 ["大国母亲","安老师"]），已有称谓可一并保留。

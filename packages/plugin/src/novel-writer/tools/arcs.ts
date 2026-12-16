@@ -21,6 +21,7 @@ import {
   updateStoryArc,
 } from "../session-store.js"
 import { resolveSessionNovel } from "./session-novel.js"
+import { buildCharacterNameAliasIndex, resolveCharacterByNameOrAlias } from "../character-resolver.js"
 
 export function createArcsTools(deps: { session: SessionDomain }) {
   const requireNovelId = async (sessionID: string, directory: string): Promise<string> => {
@@ -115,19 +116,25 @@ export function createArcsTools(deps: { session: SessionDomain }) {
           if (byId) {
             resolvedCharacterId = byId.id
           } else {
-            const [byName] = await db
-              .select({ id: CharacterTable.id })
+            const novelCharacters = await db
+              .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
               .from(CharacterTable)
-              .where(and(eq(CharacterTable.novel_id, novelId), eq(CharacterTable.name, ref)))
-              .limit(1)
+              .where(eq(CharacterTable.novel_id, novelId))
               .all()
-            if (!byName) {
+            const resolution = resolveCharacterByNameOrAlias(novelCharacters, ref)
+            if (resolution.status === "ambiguous") {
               throw toolFailure(
-                "not_found",
-                `未找到角色「${ref}」。请先用 save_novel_settings 创建该角色，或传入正确的角色 ID。`,
+                "param_error",
+                `名称/称谓「${ref}」匹配到 ${resolution.candidates.length} 个角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义。请改用角色 ID 或先合并重复角色。`,
               )
             }
-            resolvedCharacterId = byName.id
+            if (resolution.status !== "resolved") {
+              throw toolFailure(
+                "not_found",
+                `未找到角色「${ref}」。请确认角色名/称谓是否正确，或传入正确的角色 ID。`,
+              )
+            }
+            resolvedCharacterId = resolution.character.id
           }
         }
         if (args.action === "update" && args.arc_id) {
@@ -323,15 +330,19 @@ export function createArcsTools(deps: { session: SessionDomain }) {
             .where(eq(StoryArcTable.novel_id, novelId))
             .all()
           const characters = await db
-            .select({ id: CharacterTable.id, name: CharacterTable.name })
+            .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
             .from(CharacterTable)
             .where(eq(CharacterTable.novel_id, novelId))
             .all()
+          const nameToId = new Map<string, string>()
+          for (const [key, ids] of buildCharacterNameAliasIndex(characters)) {
+            if (ids.length === 1) nameToId.set(key, ids[0])
+          }
           const arcsToDelete = resolveArcsToDelete(
             existingArcs,
             mode,
             args.replace_match,
-            new Map(characters.map((c) => [c.name, c.id])),
+            nameToId,
           )
           await ctx.ask({
             permission: "arc_rebuild",

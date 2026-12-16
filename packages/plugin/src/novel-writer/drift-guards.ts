@@ -268,7 +268,11 @@ export function detectKinshipEntityDrift(content: string, view: CharacterBinding
     for (const term of new Set(terms)) {
       if (!sentence.includes(term) || !entityMarkers(sentence)) continue
       const binding = view.kinshipBindings.find((candidate) => candidate.term === term)
-      const explicitBinding = binding ? sentence.includes(binding.characterName) : false
+      const boundCharacter = binding ? view.characters.find((candidate) => candidate.id === binding.characterId) : undefined
+      const explicitBinding = binding
+        ? sentence.includes(binding.characterName) ||
+          (boundCharacter?.aliases ?? []).some((alias) => alias.length > 0 && sentence.includes(alias))
+        : false
       if (binding && explicitBinding) continue
 
       const evidence = sentence

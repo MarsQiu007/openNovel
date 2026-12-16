@@ -11,11 +11,12 @@ import { applyImpact, buildImpactReport, planImpact } from "../setting-impact.js
 import { normalizeSettingText, SETTING_TEXT_FORMAT_RULE, settingTextFormatError } from "../setting-text.js"
 import { CharacterTable, getDb, RelationshipTable } from "../session-store.js"
 import { resolveNovelId } from "./shared.js"
+import { resolveCharacterByNameOrAlias } from "../character-resolver.js"
 
 export const relationshipsTools = {
   create_relationship: defineTool({
     description:
-      "建立两个角色之间的单条关系。char_a 和 char_b 都可以是角色名（需在本小说内唯一）或角色 UUID；type 必填，描述关系类型（如 friend/enemy/mentor/亲人/师徒/宿敌）。这是单条创建入口，比 save_novel_settings 批量模式更直接；如需批量创建或多条设定一起落库，请用 save_novel_settings。\n\n" + SETTING_TEXT_FORMAT_RULE,
+      "建立两个角色之间的单条关系。char_a 和 char_b 可以是角色 UUID、正式名或已登记的称谓别名（名称/称谓需在本小说内唯一；共享别名报歧义）；type 必填，描述关系类型（如 friend/enemy/mentor/亲人/师徒/宿敌）。这是单条创建入口，比 save_novel_settings 批量模式更直接；如需批量创建或多条设定一起落库，请用 save_novel_settings。\n\n" + SETTING_TEXT_FORMAT_RULE,
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       char_a: Schema.String.annotate({ description: "角色 A 的名称或 UUID" }),
@@ -47,21 +48,22 @@ export const relationshipsTools = {
             `${label}：ID "${trimmed}" 不属于本小说或不存在。请改用角色名，或确认 ID 来自真实返回。`,
           )
         }
-        const rows = await db
-          .select({ id: CharacterTable.id })
+        const novelCharacters = await db
+          .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
           .from(CharacterTable)
-          .where(and(eq(CharacterTable.novel_id, novelId), eq(CharacterTable.name, trimmed)))
+          .where(eq(CharacterTable.novel_id, novelId))
           .all()
-        if (rows.length === 1) return rows[0].id
-        if (rows.length > 1) {
+        const resolution = resolveCharacterByNameOrAlias(novelCharacters, trimmed)
+        if (resolution.status === "resolved") return resolution.character.id
+        if (resolution.status === "ambiguous") {
           throw toolFailure(
             "param_error",
-            `${label}：姓名 "${trimmed}" 匹配到 ${rows.length} 个角色，存在歧义。请改用角色 UUID。`,
+            `${label}：名称/称谓 "${trimmed}" 匹配到 ${resolution.candidates.length} 个角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义。请改用角色 UUID 或先合并重复角色。`,
           )
         }
         throw toolFailure(
           "not_found",
-          `${label}：姓名 "${trimmed}" 未匹配到任何角色。请先用 save_novel_settings 创建该角色，或检查名字是否正确。`,
+          `${label}：名称/称谓 "${trimmed}" 未匹配到任何角色。请确认名字/称谓是否正确，或先用 save_novel_settings 创建该角色。`,
         )
       }
 

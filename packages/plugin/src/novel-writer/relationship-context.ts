@@ -149,6 +149,8 @@ export type RelationshipSelectionInput = {
   relationships: RelationshipSummary[]
   activeCharacterIds: string[]
   relatedText: string
+  /** 角色 ID → 已登记称谓别名：relatedText 仅出现别名时仍能命中关系 */
+  characterAliases?: ReadonlyMap<string, readonly string[]>
 }
 
 /**
@@ -187,9 +189,13 @@ export function selectProtectedRelationships(input: RelationshipSelectionInput):
   for (const relationship of input.relationships) {
     const aActive = activeIds.has(relationship.charAId)
     const bActive = activeIds.has(relationship.charBId)
+    const aliasesA = input.characterAliases?.get(relationship.charAId) ?? []
+    const aliasesB = input.characterAliases?.get(relationship.charBId) ?? []
     const keywordHit =
       input.relatedText.includes(relationship.charAName) ||
       input.relatedText.includes(relationship.charBName) ||
+      aliasesA.some((alias) => alias.length > 0 && input.relatedText.includes(alias)) ||
+      aliasesB.some((alias) => alias.length > 0 && input.relatedText.includes(alias)) ||
       relationshipKeywords(relationship).some((keyword) => keyword.length > 0 && input.relatedText.includes(keyword))
     const priority = aActive && bActive ? 0 : aActive || bActive ? 1 : keywordHit ? 2 : -1
     if (priority < 0) continue

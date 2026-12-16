@@ -6,6 +6,9 @@ import { Schema } from "effect"
 import { and, eq } from "drizzle-orm"
 import {
   CharacterTable,
+  normalizeCharacterName,
+  parseCharacterAliases,
+  parseCharacterProfile,
   deleteCharacter,
   deleteForeshadowing,
   deletePlotThread,
@@ -35,6 +38,7 @@ import { validateWorldCategory, WORLD_ENTRY_CATEGORY_HINT } from "../world-categ
 import { defineTool } from "../../v2/effect/tool.js"
 import { isToolErrorCategory, toolFailure } from "../../v2/effect/tool-failure.js"
 import { resolveNovelId } from "./shared.js"
+import { isGenericAddressTerm } from "../character-resolver.js"
 
 export const settingsOpsTools = {
   check_settings_consistency: defineTool({
@@ -146,6 +150,54 @@ export const settingsOpsTools = {
         }
       }
 
+      // ── 4b) 泛称角色名 / 共享别名 / 别名撞正式名（别名体检，仅报告不修改） ──
+      const genericNameChars = characters.filter((c) => isGenericAddressTerm(c.name))
+      if (genericNameChars.length > 0) {
+        issues.push({
+          severity: "WARN",
+          kind: "generic_character_name",
+          message: `有 ${genericNameChars.length} 个角色使用裸泛称作正式名，建议改为本名/代号/特定化称谓，或合并到对应角色`,
+          entries: genericNameChars.map((c) => `[${c.id.slice(0, 8)}] ${c.name}（${c.role}）`),
+        })
+      }
+      const aliasOwners = new Map<string, Array<{ id: string; name: string }>>()
+      const namesByNormalized = new Map<string, Array<{ id: string; name: string }>>()
+      for (const c of characters) {
+        const norm = normalizeCharacterName(c.name)
+        const formal = namesByNormalized.get(norm) ?? []
+        formal.push({ id: c.id, name: c.name })
+        namesByNormalized.set(norm, formal)
+        for (const alias of parseCharacterAliases(parseCharacterProfile(c.profile), c.name)) {
+          const key = normalizeCharacterName(alias)
+          const list = aliasOwners.get(key) ?? []
+          list.push({ id: c.id, name: c.name })
+          aliasOwners.set(key, list)
+        }
+      }
+      for (const [alias, owners] of aliasOwners) {
+        if (owners.length > 1) {
+          issues.push({
+            severity: "WARN",
+            kind: "shared_character_alias",
+            message: `称谓「${alias}」同时被 ${owners.length} 个角色登记，检索/解析会判歧义，建议仅在明确同指时保留`,
+            entries: owners.map((o) => `[${o.id.slice(0, 8)}] ${o.name}`),
+          })
+        }
+      }
+      for (const [alias, owners] of aliasOwners) {
+        const formalOwners = namesByNormalized.get(alias)
+        if (!formalOwners) continue
+        const collision = owners.filter((o) => !formalOwners.some((f) => f.id === o.id))
+        if (collision.length > 0) {
+          issues.push({
+            severity: "WARN",
+            kind: "alias_collides_with_name",
+            message: `称谓「${alias}」与既有角色正式名冲突（正式名：${formalOwners.map((f) => f.name).join("、")}），建议改名或移除该别名`,
+            entries: [...collision, ...formalOwners].map((o) => `[${o.id.slice(0, 8)}] ${o.name}`),
+          })
+        }
+      }
+
       // ── 5) 关系表：自引用 (char_a == char_b) ──
       for (const r of relationships) {
         if (r.char_a_id === r.char_b_id) {
@@ -228,6 +280,15 @@ export const settingsOpsTools = {
         issues += emptyItems.length
         lines.push("## 空字段条目（建议用 update_setting 补全或 delete_setting 清理）")
         for (const item of emptyItems) lines.push(`- ${item}`)
+        lines.push("")
+      }
+
+      // 2b) 泛称角色名（命名契约：裸泛称不得作为正式名）
+      const genericNames = characters.filter((c) => isGenericAddressTerm(c.name))
+      if (genericNames.length > 0) {
+        issues += genericNames.length
+        lines.push("## 泛称角色名（不得作为角色正式名，建议改为本名/代号/特定化称谓或合并到对应角色）")
+        for (const c of genericNames) lines.push(`- character「${c.name}」[${c.id.slice(0, 8)}]`)
         lines.push("")
       }
 
@@ -536,11 +597,13 @@ export const settingsOpsTools = {
       async function entityHintKeys(): Promise<string[]> {
         if (type === "character") {
           const row = await db
-            .select({ name: CharacterTable.name })
+            .select({ name: CharacterTable.name, profile: CharacterTable.profile })
             .from(CharacterTable)
             .where(eq(CharacterTable.id, id))
             .get()
-          return row ? [id, row.name] : [id]
+          if (!row) return [id]
+          const aliases = parseCharacterAliases(parseCharacterProfile(row.profile), row.name)
+          return [id, row.name, ...aliases]
         }
         if (type === "world_entry") {
           const row = await db

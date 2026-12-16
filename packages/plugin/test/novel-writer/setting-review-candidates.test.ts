@@ -111,7 +111,7 @@ describe("acceptPendingSetting", () => {
     const result = await acceptPendingSetting(getDb(), pendingId)
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.error).toContain("已存在同名角色")
+    expect(result.error).toContain("已存在同指角色")
   })
 
   test("非 pending 状态不可接受；不存在候选报错", async () => {

@@ -654,10 +654,14 @@ export async function assembleWriterSnapshot(
     chapterOutline ?? "",
     ...raw.recentChapterSummaries.map((chapter) => `${chapter.chapterTitle} ${chapter.summary} ${chapter.keyEvents.join("")}`),
   ].join("\n")
+  const characterAliases = new Map(
+    allChars.map((c) => [c.id, parseCharacterAliases(parseCharacterProfile(c.profile), c.name)]),
+  )
   const protectedRelationships = selectProtectedRelationships({
     relationships: raw.relationships,
     activeCharacterIds,
     relatedText,
+    characterAliases,
   })
   const protectedRelationshipIds = new Set(protectedRelationships.map((r) => r.id))
   raw.protectedRelationships = protectedRelationships

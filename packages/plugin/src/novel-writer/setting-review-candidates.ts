@@ -9,17 +9,34 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import {
   CharacterTable,
+  mergeCharacterAliases,
   PendingSettingTable,
   RelationshipTable,
+  serializeCharacterProfile,
   WorldEntryTable,
   getDb,
 } from "./session-store.js"
+import { collectIncomingAliases, isGenericAddressTerm, resolveCharacterByNameOrAlias } from "./character-resolver.js"
 import { normalizeSettingText, settingTextFormatError } from "./setting-text.js"
 import { validateWorldCategory } from "./world-category.js"
 import { applyImpact, buildImpactReport, planImpact, type ImpactReport } from "./setting-impact.js"
 import { scanReferences } from "./state-commit.js"
 
 type Db = ReturnType<typeof getDb>
+
+function loadNovelCharacters(db: Db, novelId: string) {
+  return db
+    .select({ id: CharacterTable.id, name: CharacterTable.name, profile: CharacterTable.profile })
+    .from(CharacterTable)
+    .where(eq(CharacterTable.novel_id, novelId))
+    .all()
+}
+
+function buildCandidateCharacterProfile(charName: string, payloads: Record<string, unknown>[]): string {
+  const aliases = payloads.flatMap((payload) => collectIncomingAliases(payload))
+  if (aliases.length === 0) return ""
+  return serializeCharacterProfile(mergeCharacterAliases({}, charName, aliases))
+}
 
 export type PendingSettingRow = typeof PendingSettingTable.$inferSelect
 
@@ -144,24 +161,33 @@ export async function acceptPendingSetting(
   try {
     if (row.candidate_type === "character") {
       const charName = String(payload.name ?? row.display_title)
-      const [existingChar] = await db
-        .select({ id: CharacterTable.id })
-        .from(CharacterTable)
-        .where(and(eq(CharacterTable.novel_id, row.novel_id), eq(CharacterTable.name, charName)))
-        .limit(1)
-        .all()
-      if (existingChar) {
+      const resolution = resolveCharacterByNameOrAlias(loadNovelCharacters(db, row.novel_id), charName)
+      if (resolution.status === "ambiguous") {
         return {
           ok: false,
-          error: "已存在同名角色「" + charName + "」，不重复创建。请用 merge_pending_settings 合并或更新已有条目。",
+          error: `名称/称谓「${charName}」同时匹配多个既有角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义。请先合并重复角色或补充别名后再处理。`,
         }
       }
+      if (resolution.status === "resolved") {
+        return {
+          ok: false,
+          error: `已存在同指角色「${resolution.character.name}」（名称/称谓命中「${charName}」），不重复创建。请用 merge_pending_settings 合并、或为该角色补充 aliases/更新已有条目。`,
+        }
+      }
+      if (isGenericAddressTerm(charName)) {
+        return {
+          ok: false,
+          error: `「${charName}」是泛称，不能作为角色正式名。请改为本名、代号或特定化称谓（如「大国母亲」「安老师」），或将此称谓登记为既有角色的 aliases。`,
+        }
+      }
+      const profileJson = buildCandidateCharacterProfile(charName, [payload])
       await db.insert(CharacterTable).values({
         id: newId,
         novel_id: row.novel_id,
         name: charName,
         role: String(payload.role ?? ""),
         description: String(payload.description ?? ""),
+        ...(profileJson ? { profile: profileJson } : {}),
         status: "active",
       } as any)
     } else if (row.candidate_type === "world_entry") {
@@ -282,6 +308,8 @@ async function resolveCharacterId(
   // 1. 直接查找：角色候选的 suggested_entity_id 非空时，接受时使用了同一 ID
   const [direct] = await db.select({ id: CharacterTable.id }).from(CharacterTable).where(eq(CharacterTable.id, tempId)).limit(1).all()
   if (direct) return { ok: true, id: direct.id }
+  const refResolution = resolveCharacterByNameOrAlias(loadNovelCharacters(db, novelId), tempId)
+  if (refResolution.status === "resolved") return { ok: true, id: refResolution.character.id }
   // 2. 角色候选反查：找已接受角色候选的 suggested_entity_id 与临时 ID 匹配，取其角色名再按名查找
   const [acceptedCandidate] = await db
     .select({ payload_json: PendingSettingTable.payload_json, display_title: PendingSettingTable.display_title })
@@ -302,13 +330,8 @@ async function resolveCharacterId(
       const candidatePayload = JSON.parse(acceptedCandidate.payload_json) as Record<string, unknown>
       if (typeof candidatePayload.name === "string" && candidatePayload.name.trim() !== "") charName = candidatePayload.name
     } catch {}
-    const [byName] = await db
-      .select({ id: CharacterTable.id })
-      .from(CharacterTable)
-      .where(and(eq(CharacterTable.novel_id, novelId), eq(CharacterTable.name, charName)))
-      .limit(1)
-      .all()
-    if (byName) return { ok: true, id: byName.id }
+    const byName = resolveCharacterByNameOrAlias(loadNovelCharacters(db, novelId), charName)
+    if (byName.status === "resolved") return { ok: true, id: byName.character.id }
   }
   return {
     ok: false,
@@ -409,12 +432,41 @@ export async function mergePendingSettings(
   const novelId = rows[0]!.novel_id
   try {
     if (ct === "character") {
+      const charName = String(merged.name ?? rows[0]!.display_title)
+      const resolution = resolveCharacterByNameOrAlias(loadNovelCharacters(db, novelId), charName)
+      if (resolution.status === "ambiguous") {
+        return {
+          ok: false,
+          error: `名称/称谓「${charName}」同时匹配多个既有角色（${resolution.candidates.map((c) => c.name).join("、")}），存在歧义，无法合并建档。`,
+        }
+      }
+      if (resolution.status === "resolved") {
+        return {
+          ok: false,
+          error: `已存在同指角色「${resolution.character.name}」（名称/称谓命中「${charName}」），不重复创建。请改用 manage_characters 补充别名或更新已有角色。`,
+        }
+      }
+      if (isGenericAddressTerm(charName)) {
+        return {
+          ok: false,
+          error: `「${charName}」是泛称，不能作为角色正式名。请改为本名、代号或特定化称谓，或登记为既有角色的 aliases。`,
+        }
+      }
+      const payloadList = rows.flatMap((r) => {
+        try {
+          return [JSON.parse(r.payload_json) as Record<string, unknown>]
+        } catch {
+          return []
+        }
+      })
+      const profileJson = buildCandidateCharacterProfile(charName, [merged, ...payloadList])
       await db.insert(CharacterTable).values({
         id: createdId,
         novel_id: novelId,
-        name: String(merged.name ?? rows[0]!.display_title),
+        name: charName,
         role: String(merged.role ?? ""),
         description: String(merged.description ?? ""),
+        ...(profileJson ? { profile: profileJson } : {}),
         status: "active",
       } as any)
     } else if (ct === "world_entry" || ct === "location") {
@@ -431,11 +483,15 @@ export async function mergePendingSettings(
         content: String(merged.content ?? merged.description ?? ""),
       } as any)
     } else if (ct === "relationship") {
+      const charAId = await resolveCharacterId(db, novelId, String(merged.char_a_id ?? ""))
+      if (!charAId.ok) return charAId
+      const charBId = await resolveCharacterId(db, novelId, String(merged.char_b_id ?? ""))
+      if (!charBId.ok) return charBId
       await db.insert(RelationshipTable).values({
         id: createdId,
         novel_id: novelId,
-        char_a_id: String(merged.char_a_id ?? ""),
-        char_b_id: String(merged.char_b_id ?? ""),
+        char_a_id: charAId.id,
+        char_b_id: charBId.id,
         type: String(merged.type ?? ""),
         description: String(merged.description ?? ""),
       } as any)

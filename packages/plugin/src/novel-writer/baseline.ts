@@ -12,6 +12,7 @@ import {
   CharacterStateTable,
   normalizeStyleRules,
   NovelTable,
+  parseCharacterAliases,
   parseCharacterProfile,
   serializeCharacterProfile,
   StyleGuideTable,
@@ -197,7 +198,8 @@ export function buildContinuationBaselinePrompt(db: Db, novelId: string): Baseli
     const filled = Object.entries(profile)
       .filter(([k, v]) => k !== "extensions" && typeof v === "string" && v.length > 0)
       .map(([k, v]) => `${k}=${v}`)
-    return `- ${c.name}（${c.role || "配角"}${c.status === "departed" ? "，已退场" : ""}）：${c.description.slice(0, 120)}${filled.length > 0 ? "；已有档案：" + filled.join("；").slice(0, 200) : ""}`
+    const aliases = parseCharacterAliases(profile, c.name)
+    return `- ${c.name}（${c.role || "配角"}${c.status === "departed" ? "，已退场" : ""}）：${c.description.slice(0, 120)}${aliases.length > 0 ? "；称谓：" + aliases.join("、") : ""}${filled.length > 0 ? "；已有档案：" + filled.join("；").slice(0, 200) : ""}`
   })
   const fixedHeader = [
     `书名：《${novel.title}》 类型：${novel.genre}`,

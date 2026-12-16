@@ -26,6 +26,36 @@ export type CharacterResolution<T extends CharacterIdentityRow> =
   | { status: "ambiguous"; candidates: T[] }
   | { status: "not_found" }
 
+/**
+ * 裸泛称/泛性称谓词典（角色命名契约）：不得作为角色正式名，只能作为称谓别名或身份未明候选。
+ * 仅匹配归一化后完全相等的裸词；带限定词的特定化称谓（大国母亲、安老师、王掌柜）不在词典内。
+ */
+const GENERIC_ADDRESS_TERMS = new Set([
+  // 亲属称谓
+  "母亲", "父亲", "妈妈", "爸爸", "老妈", "老爸", "妈", "爸", "儿子", "女儿", "孩子",
+  "哥哥", "姐姐", "弟弟", "妹妹", "哥", "姐", "弟", "妹", "爷爷", "奶奶", "外公", "外婆",
+  "姥爷", "姥姥", "叔叔", "阿姨", "舅舅", "姑姑", "婶婶", "伯伯", "嫂子", "姐夫", "妹夫",
+  "妻子", "丈夫", "老婆", "老公", "媳妇", "师父", "师傅", "师娘", "师母", "师兄", "师姐",
+  "师弟", "师妹", "徒弟", "孙子", "孙女", "外孙", "外孙女", "侄子", "侄女", "岳父", "岳母",
+  // 职业/身份称谓
+  "老师", "教师", "先生", "医生", "大夫", "护士", "掌柜", "老板", "店主", "小二", "店小二",
+  "伙计", "司机", "警察", "捕快", "官员", "皇帝", "皇后", "太子", "公主", "将军", "士兵",
+  "丫鬟", "管家", "仆人", "学生", "同学", "校长", "村长", "镇长", "县长", "知府", "县令",
+  "少爷", "小姐", "夫人", "老爷", "太太", "老太爷", "老太太",
+  // 泛称/泛指人物
+  "那人", "那个人", "这人", "这个人", "此人", "男人", "女人", "老人", "老者", "少年",
+  "少女", "男子", "女子", "年轻人", "中年人", "陌生人", "黑衣人", "白衣人", "路人",
+])
+
+const GENERIC_ADDRESS_PATTERN = /^(?:那|这|该|此)(?:个|名|位)?(?:人|男人|女人|男子|女子|老人|老者|少年|少女|孩子|姑娘|小伙)$/
+
+/** 是否为不得作为角色正式名的裸泛称（如「母亲」「老师」「那人」；「大国母亲」「安老师」不算）。 */
+export function isGenericAddressTerm(name: string): boolean {
+  const normalized = normalizeCharacterName(name)
+  if (!normalized) return false
+  return GENERIC_ADDRESS_TERMS.has(normalized) || GENERIC_ADDRESS_PATTERN.test(normalized)
+}
+
 /** 从设定/工具入参中提取显式别名（支持字符串或字符串数组，以及 profile.extensions 内的别名）。 */
 export function collectIncomingAliases(data: Record<string, unknown>): string[] {
   const out: string[] = []
