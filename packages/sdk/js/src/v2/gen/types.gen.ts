@@ -6648,12 +6648,21 @@ export type NovelUpgradeTaskInfo = {
   id: string
   version: string
   kind: "deterministic" | "ai"
-  target: "fingerprints" | "segment_summaries" | "entity_refs" | "spine_entries" | "chapter_summaries"
+  target:
+    | "fingerprints"
+    | "segment_summaries"
+    | "entity_refs"
+    | "spine_entries"
+    | "chapter_summaries"
+    | "continuation_baseline"
+    | "technique_scope"
 }
 
 export type NovelUpgradeCostEstimate = {
   deterministicTasks: number
   aiChapters: number
+  aiBaselineCalls: number
+  aiTechniqueBatches: number
 }
 
 export type NovelUpgradeStatusResult = {
@@ -6670,6 +6679,7 @@ export type NovelUpgradeStartResult = {
     spineEntries: number
   }
   queuedChapters: number
+  queuedBaseline: boolean
 }
 
 export type NovelUpgradeFailureItem = {
@@ -6698,6 +6708,7 @@ export type NovelUpgradeProgressResult = {
   }>
   running?: number
   waitingRetry?: number
+  baselinePending?: boolean
 }
 
 export type NovelUpgradeGateResult = {
@@ -6802,6 +6813,11 @@ export type NovelCreateTechniqueInput = {
 
 export type NovelTechniqueInjection = {
   enabled: boolean
+}
+
+export type NovelTechniqueRescopeResult = {
+  queued: boolean
+  pendingCount: number
 }
 
 export type NovelTechniqueFeedback = {
@@ -19176,6 +19192,40 @@ export type V2TechniqueConfigSetResponses = {
 }
 
 export type V2TechniqueConfigSetResponse = V2TechniqueConfigSetResponses[keyof V2TechniqueConfigSetResponses]
+
+export type V2TechniqueRescopeData = {
+  body?: never
+  path?: never
+  query?: {
+    location?: {
+      directory?: string
+      workspace?: string
+    }
+  }
+  url: "/api/techniques/rescope"
+}
+
+export type V2TechniqueRescopeErrors = {
+  /**
+   * TechniqueValidationError | InvalidRequestError
+   */
+  400: TechniqueValidationError | InvalidRequestError
+  /**
+   * UnauthorizedError
+   */
+  401: UnauthorizedError
+}
+
+export type V2TechniqueRescopeError = V2TechniqueRescopeErrors[keyof V2TechniqueRescopeErrors]
+
+export type V2TechniqueRescopeResponses = {
+  /**
+   * Novel.TechniqueRescopeResult
+   */
+  200: NovelTechniqueRescopeResult
+}
+
+export type V2TechniqueRescopeResponse = V2TechniqueRescopeResponses[keyof V2TechniqueRescopeResponses]
 
 export type V2TechniqueDeleteData = {
   body?: never

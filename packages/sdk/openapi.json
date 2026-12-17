@@ -26250,6 +26250,81 @@
         ]
       }
     },
+    "/api/techniques/rescope": {
+      "post": {
+        "tags": ["technique"],
+        "operationId": "v2.technique.rescope",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "type": "string"
+                },
+                "workspace": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Novel.TechniqueRescopeResult",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NovelTechniqueRescopeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "TechniqueValidationError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TechniqueValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedError"
+                }
+              }
+            }
+          }
+        },
+        "description": "将当前书籍库中未重判的受限分级技法加入后台队列，批量重判内容性质；仅保留成人专用技法，其余改回通用写法，证据与置信度不变。",
+        "summary": "重判技法内容性质",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpenNovelClient } from \"@opennovel-ai/sdk\"\n\nconst client = createOpenNovelClient()\nawait client.v2.technique.rescope({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/api/techniques/{techniqueID}": {
       "get": {
         "tags": ["technique"],
@@ -47688,7 +47763,15 @@
           },
           "target": {
             "type": "string",
-            "enum": ["fingerprints", "segment_summaries", "entity_refs", "spine_entries", "chapter_summaries"]
+            "enum": [
+              "fingerprints",
+              "segment_summaries",
+              "entity_refs",
+              "spine_entries",
+              "chapter_summaries",
+              "continuation_baseline",
+              "technique_scope"
+            ]
           }
         },
         "required": ["id", "version", "kind", "target"],
@@ -47702,9 +47785,15 @@
           },
           "aiChapters": {
             "type": "integer"
+          },
+          "aiBaselineCalls": {
+            "type": "integer"
+          },
+          "aiTechniqueBatches": {
+            "type": "integer"
           }
         },
-        "required": ["deterministicTasks", "aiChapters"],
+        "required": ["deterministicTasks", "aiChapters", "aiBaselineCalls", "aiTechniqueBatches"],
         "additionalProperties": false
       },
       "NovelUpgradeStatusResult": {
@@ -47751,9 +47840,12 @@
           },
           "queuedChapters": {
             "type": "integer"
+          },
+          "queuedBaseline": {
+            "type": "boolean"
           }
         },
-        "required": ["phase1", "queuedChapters"],
+        "required": ["phase1", "queuedChapters", "queuedBaseline"],
         "additionalProperties": false
       },
       "NovelUpgradeFailureItem": {
@@ -47838,6 +47930,9 @@
           },
           "waitingRetry": {
             "type": "integer"
+          },
+          "baselinePending": {
+            "type": "boolean"
           }
         },
         "required": ["synced", "pending", "failed", "total", "failures"],
@@ -48172,6 +48267,19 @@
           }
         },
         "required": ["enabled"],
+        "additionalProperties": false
+      },
+      "NovelTechniqueRescopeResult": {
+        "type": "object",
+        "properties": {
+          "queued": {
+            "type": "boolean"
+          },
+          "pendingCount": {
+            "type": "integer"
+          }
+        },
+        "required": ["queued", "pendingCount"],
         "additionalProperties": false
       },
       "NovelTechniqueFeedback": {

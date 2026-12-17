@@ -687,6 +687,8 @@ import type {
   V2TechniqueDetailResponses,
   V2TechniqueListErrors,
   V2TechniqueListResponses,
+  V2TechniqueRescopeErrors,
+  V2TechniqueRescopeResponses,
   V2TechniqueUpdateErrors,
   V2TechniqueUpdateResponses,
   VcsApplyErrors,
@@ -11377,6 +11379,28 @@ export class Technique extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * 重判技法内容性质
+   *
+   * 将当前书籍库中未重判的受限分级技法加入后台队列，批量重判内容性质；仅保留成人专用技法，其余改回通用写法，证据与置信度不变。
+   */
+  public rescope<ThrowOnError extends boolean = false>(
+    parameters?: {
+      location?: {
+        directory?: string
+        workspace?: string
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams([parameters], [{ args: [{ in: "query", key: "location" }] }])
+    return (options?.client ?? this.client).post<V2TechniqueRescopeResponses, V2TechniqueRescopeErrors, ThrowOnError>({
+      url: "/api/techniques/rescope",
+      ...options,
+      ...params,
     })
   }
 
