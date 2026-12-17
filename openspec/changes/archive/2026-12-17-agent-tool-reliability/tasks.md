@@ -33,6 +33,9 @@
 - 真实 V2 会话级人工冒烟（`SessionV2` + `PluginHost` + `novel-writer-v2` + 假 LLM + SQLite）5/5 通过、73 个断言：覆盖插件权限提示与 always allow、精确 deny、`arc_rebuild` / `organize_settings.apply` 子操作审批、observer 结构化 delta 与章节回填、多书会话绑定与章节序号技法入库、设定 Schema 与删除指引、评审维度枚举。
 - 聚焦回归：`test/permission.test.ts`、`test/plugin/tool.test.ts` 38 项通过；插件 19 个聚焦测试文件 210 项通过；均为 0 失败。
 - 全量回归：仓库根 `bun turbo typecheck` 31/31 成功；`packages/core` 1507 通过、7 跳过、0 失败；`packages/plugin` 1616 通过、0 失败；仓库根 `bunx oxlint packages/core packages/plugin` 0 error（1860 条既有风格 warning）。
+- Bun 1.3.14（CI 同版本）复核：`bun turbo typecheck --concurrency=1` 31/31 成功；`bun turbo test` 12/12 任务成功（core 1500 通过/14 跳过、novel-store 370 通过、app 单测 1091 通过 + 浏览器测试 47 通过、client 16 通过、session-ui 102 通过、ui 12 通过、opennovel 4 个分片全通过；0 失败）；`bun ./script/generate.ts` 与 `packages/client` `check:generated` 无差异。
+- 附加门禁：`packages/opennovel` `test:httpapi` 三模式通过（coverage 348/348、effect 348/348、auth 链成功）；`test:technique-e2e` 3/3；Node runtime 8/8；`packages/app` Windows Playwright e2e 150 通过/1 跳过（4 workers，含 `session-pagination-integrity.spec.ts`）。
+- 环境说明：本地 Bun 1.4.3 跑全仓 `bun turbo test` 会在未改动的 `packages/ui` 复现既有 `solid-js` `jsxDEV` 解析报错；Bun 1.3.14 下全仓通过。
 
 ## Implementation Commits
 
@@ -42,5 +45,7 @@
 ## Workflow follow-up
 
 - [x] 完成真实 V2 会话级人工冒烟与全量回归（验证记录见上）。
-- 分支 `tool-reliability`，实现提交均带 `OpenSpec-Change: agent-tool-reliability` trailer（2 个实现提交）。
-- 待执行 validate → sync specs → archive → ff-only 合并 `main` 并推送；确认 GitHub Actions（generate / typecheck / test）全绿后清理本地/远端分支与工作树。
+- 已执行 `openspec validate agent-tool-reliability --strict` → 同步主 specs → 归档至 `openspec/changes/archive/2026-12-17-agent-tool-reliability` → ff-only 合并 `main` 并推送。
+- 已 ff-only 合并至 `main`（`31edd87bdd`）并推送 `origin`；远端不存在功能分支，本地 `tool-reliability` 分支已删除，`git fetch --prune` / `git worktree prune` 后工作树干净。
+- GitHub Actions 在 `31edd87bdd` 全部通过：`generate`（[50007468267](https://github.com/MarsQiu007/openNovel/actions/runs/50007468267)）、`typecheck`（[50007468239](https://github.com/MarsQiu007/openNovel/actions/runs/50007468239)）、`CodeQL`（[50007461546](https://github.com/MarsQiu007/openNovel/actions/runs/50007461546)）、`test`（[50007468269](https://github.com/MarsQiu007/openNovel/actions/runs/50007468269)，attempt 2 全绿；5 个 jobs 均成功）。
+- 首轮 `test` 唯一失败为 Windows `e2e` 的 `session-pagination-integrity.spec.ts:175` 60s 整页超时（同批 6 个 flaky 用例，浏览器日志含 GPU `ContextResult::kTransientFailure`）；该用例及相关代码未改动，本机 Windows 4-worker 全量已通过，单次 `--failed` 重跑后全绿。
