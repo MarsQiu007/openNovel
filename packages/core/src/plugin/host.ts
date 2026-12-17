@@ -103,6 +103,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
         action: input.permission,
         resources: [...input.patterns],
         save: [...input.always],
+        exact: true,
         metadata: input.metadata,
         source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
         agent: context.agent,
@@ -203,42 +204,66 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
       }),
     )
 
-  const wrapTool = (spec: AnyToolSpec) => {
+  const wrapTool = (name: string, spec: AnyToolSpec) => {
+    const permissionKey = spec.permission ?? name
     const tool = Tool.make({
       description: spec.description,
       input: spec.args,
       output: ToolResult,
       execute: (input, context) =>
-        Effect.tryPromise({
-          try: () =>
-            spec.execute(input, {
+        Effect.gen(function* () {
+          yield* permission
+            .assert({
               sessionID: context.sessionID,
+              action: permissionKey,
+              resources: ["*"],
+              save: ["*"],
+              exact: true,
+              metadata: { toolId: name, title: spec.description, source: "plugin" },
+              source: { type: "tool", messageID: context.assistantMessageID, callID: context.toolCallID },
               agent: context.agent,
-              messageID: context.assistantMessageID,
-              directory: location.directory,
-              ask: (ask) => Effect.runPromise(askPermission(ask, context)),
-              ...(Option.isSome(questions)
-                ? {
-                    confirm: (confirm) => confirmRetest(confirm, context),
-                    confirmReorganize: (confirm) => confirmReorganize(confirm, context),
-                  }
-                : {}),
-            }),
-          catch: (cause) => {
-            // 词表门禁（design D4）：仅 rejected Error 的 name 命中类别词表时透传
-            // name/code，词表外（普通 Error、TypeError、Effect 类 tag）不填，
-            // 事件保持无类别，观测面标未分类。
-            const name = cause instanceof Error ? cause.name : undefined
-            const code = cause instanceof Error && "code" in cause ? cause.code : undefined
-            const metadata =
-              name !== undefined && isToolErrorCategory(name)
-                ? { name, ...(typeof code === "string" ? { code } : {}) }
-                : undefined
-            return new Tool.Failure({
-              message: cause instanceof Error ? cause.message : String(cause),
-              ...(metadata === undefined ? {} : { metadata }),
             })
-          },
+            .pipe(
+              Effect.mapError((error) => {
+                if (error instanceof PermissionV2.CorrectedError) return error
+                if (error instanceof PermissionV2.BlockedError)
+                  return new Tool.Failure({
+                    message: `权限规则拒绝执行插件工具 ${name}。请调整当前 agent 的精确权限或改用允许的工具。`,
+                  })
+                return new Tool.Failure({ message: `无法校验插件工具 ${name} 的权限：会话不存在。` })
+              }),
+            )
+          return yield* Effect.tryPromise({
+            try: () =>
+              spec.execute(input, {
+                sessionID: context.sessionID,
+                agent: context.agent,
+                messageID: context.assistantMessageID,
+                directory: location.directory,
+                ask: (ask) => Effect.runPromise(askPermission(ask, context)),
+                ...(Option.isSome(questions)
+                  ? {
+                      confirm: (confirm) => confirmRetest(confirm, context),
+                      confirmReorganize: (confirm) => confirmReorganize(confirm, context),
+                    }
+                  : {}),
+              }),
+            catch: (cause) => {
+              // 词表门禁（design D4）：仅 rejected Error 的 name 命中类别词表时透传
+              // name/code，词表外（普通 Error、TypeError、Effect 类 tag）不填，
+              // 事件保持无类别，观测面标未分类。
+              const failureName = cause instanceof Error ? cause.name : undefined
+              const code = cause instanceof Error && "code" in cause ? cause.code : undefined
+              const metadata =
+                failureName !== undefined && isToolErrorCategory(failureName)
+                  ? { name: failureName, ...(typeof code === "string" ? { code } : {}) }
+                  : undefined
+              return new Tool.Failure({
+                message: cause instanceof Error ? cause.message : String(cause),
+                ...(metadata === undefined ? {} : { metadata }),
+              })
+            },
+          })
         }),
       toModelOutput: ({ output }) => [
         { type: "text" as const, text: typeof output === "string" ? output : output.output },
@@ -374,7 +399,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
             const scope = yield* Scope.Scope
             const child = yield* Scope.fork(scope)
             yield* tools
-              .register(Object.fromEntries(Array.from(staged, ([name, spec]) => [name, wrapTool(spec)])))
+              .register(Object.fromEntries(Array.from(staged, ([name, spec]) => [name, wrapTool(name, spec)])))
               .pipe(Effect.orDie, Scope.provide(child))
             let active = true
             const dispose = Effect.uninterruptible(

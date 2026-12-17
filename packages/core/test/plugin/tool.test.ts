@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Option, Schema } from "effect"
-import { define, toolFailure } from "@opennovel-ai/plugin/v2/effect"
+import { define, toolFailure, type ToolContext } from "@opennovel-ai/plugin/v2/effect"
 import { AgentV2 } from "@opennovel-ai/core/agent"
 import { Database } from "@opennovel-ai/core/database/database"
 import { PermissionV2 } from "@opennovel-ai/core/permission"
@@ -62,9 +62,54 @@ const settle = (name: string, input: unknown) =>
     })
   })
 
+const setAgentRules = (rules: PermissionV2.Ruleset) =>
+  Effect.gen(function* () {
+    const agents = yield* AgentV2.Service
+    yield* agents.transform((editor) =>
+      editor.update(agent, (info) => {
+        info.permissions = [...rules]
+      }),
+    )
+  })
+
+const allowPluginTools = (...names: string[]) =>
+  setAgentRules([
+    { action: "*", resource: "*", effect: "allow" },
+    ...names.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+  ])
+
+const registerGateTool = (
+  id: string,
+  name: string,
+  execute: (context: ToolContext) => Promise<string>,
+  options: { description?: string; permission?: string } = {},
+) =>
+  Effect.gen(function* () {
+    const plugins = yield* PluginV2.Service
+    yield* plugins.add(
+      PluginV2.ID.make(id),
+      define({
+        id,
+        effect: (ctx) =>
+          ctx.tool
+            .transform((editor) => {
+              editor.add(name, {
+                description: options.description ?? "gated plugin tool",
+                args: Schema.Struct({}),
+                ...(options.permission === undefined ? {} : { permission: options.permission }),
+                execute: (_args, toolCtx) => execute(toolCtx),
+              })
+            })
+            .pipe(Effect.asVoid),
+      }).effect,
+    )
+  })
+
 describe("PluginHost tool domain", () => {
   it.effect("registers staged tools as canonical tools and settles them", () =>
     Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("plugin_echo", "plugin_struct")
       const plugins = yield* PluginV2.Service
       const seen: Array<{ sessionID: string; agent: string; messageID: string; directory: string }> = []
 
@@ -119,6 +164,8 @@ describe("PluginHost tool domain", () => {
 
   it.effect("applies the category vocabulary gate to plugin tool rejections", () =>
     Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("gate_factory", "gate_plain", "gate_type")
       const plugins = yield* PluginV2.Service
 
       yield* plugins.add(
@@ -163,6 +210,8 @@ describe("PluginHost tool domain", () => {
 
   it.effect("applies staging update/remove only within the current transform", () =>
     Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("staged_tool")
       const plugins = yield* PluginV2.Service
 
       yield* plugins.add(
@@ -214,6 +263,8 @@ describe("PluginHost tool domain", () => {
 
   it.effect("dispose removes the batch and reveals the previous registration", () =>
     Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("dup_tool")
       const plugins = yield* PluginV2.Service
       const disposes: Array<Effect.Effect<void>> = []
 
@@ -265,7 +316,10 @@ describe("PluginHost tool domain", () => {
             Effect.gen(function* () {
               yield* ctx.agent.transform((draft) => {
                 draft.update("tester", (info) => {
-                  info.permissions = [{ action: "*", resource: "*", effect: "ask" }]
+                  info.permissions = [
+                    { action: "*", resource: "*", effect: "ask" },
+                    { action: "ask_tool", resource: "*", effect: "allow" },
+                  ]
                 })
               })
               yield* ctx.tool
@@ -297,7 +351,7 @@ describe("PluginHost tool domain", () => {
         source: { type: "tool", messageID: assistantMessageID, callID: "call_ask_tool" },
       })
 
-      yield* permission.reply({ requestID: requests[0]!.id, reply: "once" })
+      yield* permission.reply({ requestID: requests[0].id, reply: "once" })
       expect((yield* Fiber.join(pending)).result).toEqual({ type: "text", value: "approved" })
       expect(yield* permission.list()).toHaveLength(0)
     }),
@@ -306,6 +360,7 @@ describe("PluginHost tool domain", () => {
   it.effect("重新整理确认复用原会话 QuestionV2，逐次批准且不产生永久权限", () =>
     Effect.gen(function* () {
       yield* insertSession(sessionID)
+      yield* allowPluginTools("reorganize_confirm_tool")
       const plugins = yield* PluginV2.Service
       const fingerprint = "0123456789abcdef"
       yield* plugins.add(
@@ -446,6 +501,212 @@ describe("PluginHost tool domain", () => {
         { id: sessionID, parentID: "ses_parent", location: "/project", projectID: "global", purpose: undefined },
         undefined,
       ])
+    }),
+  )
+})
+
+describe("PluginHost tool permission gate", () => {
+  it.effect("asks before executing a plugin tool when only wildcard allow exists", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools()
+      const state = { runs: 0 }
+      yield* registerGateTool(
+        "gated-ask",
+        "gated_ask_tool",
+        async () => {
+          state.runs++
+          return "ok"
+        },
+        { description: "gated ask tool" },
+      )
+
+      const pending = yield* settle("gated_ask_tool", {}).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const permission = yield* PermissionV2.Service
+      const requests = yield* permission.list()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        action: "gated_ask_tool",
+        resources: ["*"],
+        save: ["*"],
+        metadata: { toolId: "gated_ask_tool", title: "gated ask tool", source: "plugin" },
+        source: { type: "tool", messageID: assistantMessageID, callID: "call_gated_ask_tool" },
+      })
+      expect(state.runs).toBe(0)
+
+      yield* permission.reply({ requestID: requests[0].id, reply: "once" })
+      expect((yield* Fiber.join(pending)).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(1)
+    }),
+  )
+
+  it.effect("allows an exact plugin tool allow rule without prompting", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("gated_exact_tool")
+      const state = { runs: 0 }
+      yield* registerGateTool("gated-exact", "gated_exact_tool", async () => {
+        state.runs++
+        return "ok"
+      })
+
+      expect((yield* settle("gated_exact_tool", {})).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(1)
+      expect(yield* (yield* PermissionV2.Service).list()).toEqual([])
+    }),
+  )
+
+  it.effect("requests approval for an exact ask rule even with wildcard allow", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* setAgentRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "gated_exact_ask_tool", resource: "*", effect: "ask" },
+      ])
+      const state = { runs: 0 }
+      yield* registerGateTool("gated-exact-ask", "gated_exact_ask_tool", async () => {
+        state.runs++
+        return "ok"
+      })
+
+      const pending = yield* settle("gated_exact_ask_tool", {}).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const permission = yield* PermissionV2.Service
+      const requests = yield* permission.list()
+      expect(requests).toHaveLength(1)
+      expect(state.runs).toBe(0)
+      yield* permission.reply({ requestID: requests[0].id, reply: "once" })
+      expect((yield* Fiber.join(pending)).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(1)
+    }),
+  )
+
+  it.effect("does not execute a plugin tool when approval is declined", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools()
+      const state = { runs: 0 }
+      yield* registerGateTool("gated-decline", "gated_decline_tool", async () => {
+        state.runs++
+        return "ok"
+      })
+
+      const pending = yield* settle("gated_decline_tool", {}).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const permission = yield* PermissionV2.Service
+      const requests = yield* permission.list()
+      expect(requests).toHaveLength(1)
+      expect(state.runs).toBe(0)
+
+      yield* permission.reply({ requestID: requests[0].id, reply: "reject" })
+      const exit = yield* Fiber.await(pending)
+      expect(exit._tag).toBe("Failure")
+      expect(state.runs).toBe(0)
+      expect(yield* permission.list()).toEqual([])
+    }),
+  )
+
+  it.effect("does not execute a plugin tool blocked by an exact deny rule", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* setAgentRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "gated_deny_tool", resource: "*", effect: "deny" },
+      ])
+      const state = { runs: 0 }
+      yield* registerGateTool("gated-deny", "gated_deny_tool", async () => {
+        state.runs++
+        return "ok"
+      })
+
+      expect((yield* settle("gated_deny_tool", {})).result).toEqual({
+        type: "error",
+        value: "权限规则拒绝执行插件工具 gated_deny_tool。请调整当前 agent 的精确权限或改用允许的工具。",
+      })
+      expect(state.runs).toBe(0)
+    }),
+  )
+
+  it.effect("remembers always allow for a plugin tool", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools()
+      const state = { runs: 0 }
+      yield* registerGateTool("gated-always", "gated_always_tool", async () => {
+        state.runs++
+        return "ok"
+      })
+
+      const pending = yield* settle("gated_always_tool", {}).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const permission = yield* PermissionV2.Service
+      const requests = yield* permission.list()
+      expect(requests).toHaveLength(1)
+      yield* permission.reply({ requestID: requests[0].id, reply: "always" })
+      expect((yield* Fiber.join(pending)).result).toEqual({ type: "text", value: "ok" })
+
+      expect((yield* settle("gated_always_tool", {})).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(2)
+      expect(yield* permission.list()).toEqual([])
+    }),
+  )
+
+  it.effect("uses the explicit permission key override for plugin tools", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* setAgentRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "custom_plugin_permission", resource: "*", effect: "allow" },
+      ])
+      const state = { runs: 0 }
+      yield* registerGateTool(
+        "custom-permission",
+        "custom_identity_tool",
+        async () => {
+          state.runs++
+          return "ok"
+        },
+        { permission: "custom_plugin_permission" },
+      )
+
+      expect((yield* settle("custom_identity_tool", {})).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(1)
+      expect(yield* (yield* PermissionV2.Service).list()).toEqual([])
+    }),
+  )
+
+  it.effect("requires exact authorization for plugin-internal ask operations", () =>
+    Effect.gen(function* () {
+      yield* insertSession(sessionID)
+      yield* allowPluginTools("inner_ask_tool")
+      const state = { runs: 0 }
+      yield* registerGateTool("inner-ask", "inner_ask_tool", async (toolCtx) => {
+        await toolCtx.ask({
+          permission: "arc_rebuild",
+          patterns: ["replace_all"],
+          always: ["replace_all"],
+          metadata: { toolId: "inner_ask_tool", mode: "replace_all" },
+        })
+        state.runs++
+        return "ok"
+      })
+
+      const pending = yield* settle("inner_ask_tool", {}).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const permission = yield* PermissionV2.Service
+      const requests = yield* permission.list()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        action: "arc_rebuild",
+        resources: ["replace_all"],
+        save: ["replace_all"],
+        metadata: { toolId: "inner_ask_tool", mode: "replace_all" },
+      })
+      expect(state.runs).toBe(0)
+      yield* permission.reply({ requestID: requests[0].id, reply: "once" })
+      expect((yield* Fiber.join(pending)).result).toEqual({ type: "text", value: "ok" })
+      expect(state.runs).toBe(1)
     }),
   )
 })

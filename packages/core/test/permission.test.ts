@@ -353,6 +353,89 @@ describe("PermissionV2", () => {
     }),
   )
 
+  it.effect("exact plugin authorization ignores wildcard allow", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const service = yield* PermissionV2.Service
+
+      const result = yield* service.ask(
+        assertion({ action: "plugin_gate_tool", resources: ["*"], save: ["*"], exact: true }),
+      )
+      expect(result.effect).toBe("ask")
+      expect(yield* service.list()).toHaveLength(1)
+    }),
+  )
+
+  it.effect("exact plugin authorization allows an exact allow rule without prompting", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "plugin_gate_tool", resource: "*", effect: "allow" },
+      ])
+      const service = yield* PermissionV2.Service
+
+      const result = yield* service.ask(
+        assertion({ action: "plugin_gate_tool", resources: ["*"], save: ["*"], exact: true }),
+      )
+      expect(result.effect).toBe("allow")
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("exact plugin authorization preserves exact ask and deny precedence", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "plugin_gate_tool", resource: "*", effect: "ask" },
+      ])
+      const service = yield* PermissionV2.Service
+      expect(
+        (yield* service.ask(assertion({ action: "plugin_gate_tool", resources: ["*"], exact: true }))).effect,
+      ).toBe("ask")
+
+      yield* setRules([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "plugin_gate_tool", resource: "*", effect: "deny" },
+      ])
+      expect(
+        (yield* service.ask(assertion({ action: "plugin_gate_tool", resources: ["*"], exact: true }))).effect,
+      ).toBe("deny")
+    }),
+  )
+
+  it.effect("exact plugin authorization accepts saved exact allow rules", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "plugin_gate_tool", resources: ["*"] })
+      const service = yield* PermissionV2.Service
+
+      const result = yield* service.ask(
+        assertion({ action: "plugin_gate_tool", resources: ["*"], exact: true }),
+      )
+      expect(result.effect).toBe("allow")
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("exact plugin sub-action authorization matches saved resources per mode", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "arc_rebuild", resources: ["replace_all"] })
+      const service = yield* PermissionV2.Service
+
+      const allowed = yield* service.ask(
+        assertion({ action: "arc_rebuild", resources: ["replace_all"], exact: true }),
+      )
+      expect(allowed.effect).toBe("allow")
+      const asked = yield* service.ask(
+        assertion({ action: "arc_rebuild", resources: ["replace_matching"], exact: true }),
+      )
+      expect(asked.effect).toBe("ask")
+    }),
+  )
+
   it.effect("stores and removes saved resources for a project", () =>
     Effect.gen(function* () {
       yield* setup()

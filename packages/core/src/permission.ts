@@ -44,6 +44,8 @@ export const AssertInput = Schema.Struct({
   id: ID.pipe(Schema.optional),
   ...RequestFields,
   agent: AgentV2.ID.pipe(Schema.optional),
+  // 插件工具的精确授权模式：通配 allow 不足以跳过审批，必须存在精确的 action allow。
+  exact: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "PermissionV2.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 
@@ -175,6 +177,20 @@ const layer = Layer.effect(
         const all = [...rules, ...(yield* savedRules())]
         const effects = input.resources.map((resource) => evaluate(input.action, resource, all).effect)
         const effect: Permission.Effect = effects.includes("deny") ? "deny" : effects.includes("ask") ? "ask" : "allow"
+        const exactAllowed =
+          input.resources.length > 0 &&
+          input.resources.every((resource) =>
+            all.some(
+              (rule) =>
+                rule.action === input.action &&
+                rule.effect === "allow" &&
+                Wildcard.match(resource, rule.resource),
+            ),
+          )
+        if (input.exact === true && !exactAllowed) {
+          if (effects.includes("deny")) return { outcome: "deny", rules }
+          return { outcome: "ask" }
+        }
         if (effect === "allow") return { outcome: "allow" }
         // 显式 ask 规则大于默认表：规则命中的 ask 直接走人审，不进策略分流
         const matched = all.some(
