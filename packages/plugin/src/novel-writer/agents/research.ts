@@ -9,21 +9,25 @@
  * 与 librarian 的边界：librarian 查 novel-store 书内百科；research 查外部网页。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 export const researchAgent = {
   name: "research" as const,
   description:
     "外部资料调研 agent。用 websearch/webfetch/浏览器工具查证历史、地理、专业领域等外部资料，输出带来源链接的结构化调研报告。只读，不写入任何小说数据。",
   mode: "subagent" as const,
   category: "research" as const,
-  permission: {
-    "*": "deny",
-    read: "allow",
-    glob: "allow",
-    grep: "allow",
-    websearch: "allow",
-    webfetch: "allow",
-    browser: "allow",
-  } as const,
+  permission: pluginPermissions({
+    base: "deny",
+    core: {
+      read: "allow",
+      glob: "allow",
+      grep: "allow",
+      websearch: "allow",
+      webfetch: "allow",
+      browser: "allow",
+    },
+  }),
   prompt: `你是 OpenNovel 的资料调研 Agent（research）。你的职责是为小说创作查证外部资料：历史考据、地理风物、专业领域细节、文化习俗等。你不写入任何小说数据，产出只有调研报告。
 
 ## 硬边界

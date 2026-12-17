@@ -6,6 +6,7 @@
  */
 
 import { FEEDBACK_INTENT_AUDITOR_PROMPT } from "./feedback-intent.js"
+import { pluginPermissions } from "./permissions.js"
 
 const AUDITOR_PROMPT = `# 角色定位
 
@@ -176,24 +177,35 @@ export const auditorAgent = {
   description: "小说连续性审计员。对章节进行 38 维连续性检查，输出 PASS/WARN/FAIL 结果，捕获 90% 以上的矛盾。重点检查 worldEntries 设定的对照一致性。",
   mode: "subagent" as const,
   category: "review" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    read_chapter_content: "allow",
-    recall_history: "allow",
-    submit_chapter_review: "allow",
-    record_technique_feedback: "allow",
-    save_technique: "allow",
-    search_techniques: "allow",
-    confirm_techniques: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "check_novel_settings",
+      "confirm_techniques",
+      "foreshadow_list",
+      "list_chapter_reviews",
+      "list_chapters",
+      "list_novels",
+      "list_settings",
+      "read_chapter_content",
+      "read_chapter_outline",
+      "read_outline",
+      "read_setting",
+      "recall_history",
+      "record_technique_feedback",
+      "save_technique",
+      "search_settings",
+      "search_techniques",
+      "submit_chapter_review",
+    ],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: AUDITOR_PROMPT,
   options: {} as Record<string, unknown>,
 }

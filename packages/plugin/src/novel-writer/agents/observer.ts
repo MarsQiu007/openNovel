@@ -8,6 +8,8 @@
  * 观察者输出由反射器（reflector）校验格式和逻辑矛盾后，提交到状态日志。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 const OBSERVER_PROMPT = `# 角色定位
 
 你是小说状态观察者（Observer）。你的职责是阅读小说章节内容，从中提取 10 种事实类型的变化，输出结构化 JSON delta 数组，供下游的反射器（Reflector）校验和状态提交（commitState）使用。
@@ -147,7 +149,7 @@ type_strength 字段（"strong" / "weak"），决定下游 commitState 怎么入
 
 ## 6. chapter_summary（章节摘要）
 每章必须生成一条章节摘要：
-- action: "create"，data 包含 chapter_id（当前章节 ID）、summary（章节摘要，400-500 字）、key_events（关键事件列表，字符串数组）、char_changes（角色变化列表，字符串数组）
+- action: "create"，data 包含 summary（章节摘要，400-500 字）、key_events（关键事件列表，字符串数组）、char_changes（角色变化列表，字符串数组）；chapter_id 可省略（提交端使用工具参数 chapter_id，如提供必须与当前章节一致）
 - entity_id 建议格式：summary_<chapterId>
 
 **summary 结构化三要素（必做）**：摘要正文必须明确覆盖以下三要素，缺一不可：
@@ -320,19 +322,37 @@ export const observerAgent = {
     "小说状态观察者。从章节内容中提取 10 种事实类型（角色、关系、剧情线索、伏笔、世界观、章节摘要、风格、时间线、地点、张力），输出结构化 JSON delta 供反射器校验；同时通过工具维护结构线/弧光进度（推进已有节点、补录计划外节点、发现新弧光）。character/world_entry/location 必带 importance 字段（0-3），relationship 必带 type_strength 字段（strong/weak），冲突标注用 conflict_note 而非污染 content。",
   mode: "subagent" as const,
   category: "memory" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    read_chapter_content: "allow",
-    recall_history: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "cascade_execute",
+      "cascade_list_pending",
+      "cascade_resolve",
+      "check_novel_settings",
+      "impact_plan",
+      "impact_semantic_review",
+      "list_chapters",
+      "list_novels",
+      "list_settings",
+      "list_story_arcs",
+      "plan_story_arc",
+      "read_chapter_content",
+      "read_chapter_outline",
+      "read_outline",
+      "read_setting",
+      "recall_history",
+      "record_arc_beat",
+      "search_settings",
+    ],
+    ask: ["cascade_execute", "cascade_resolve", "impact_semantic_review"],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: OBSERVER_PROMPT,
   options: {} as Record<string, unknown>,
 }

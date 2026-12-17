@@ -25,7 +25,7 @@ import {
   VolumeTable,
 } from "../../src/novel-writer/session-store.js"
 import { createHash } from "crypto"
-import { chapterTools } from "../../src/novel-writer/tools/chapter.js"
+import { createChapterTools } from "../../src/novel-writer/tools/chapter.js"
 import { importSplitCommitFault } from "../../src/novel-writer/tools/import-split.js"
 import { scanReferences } from "../../src/novel-writer/state-commit.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
@@ -35,6 +35,7 @@ import { createToolContext } from "./runtime-assembly-helpers.js"
 
 const NOVEL_ID = "novel-ai-split"
 const ARCHIVE_PATH = ".opennovel/sources/" + NOVEL_ID + ".txt"
+const chapterTools = createChapterTools({ session: { get: async () => undefined } })
 
 // 无章题书：两段各两句，句流 4 单元
 const TEXT_PLAIN = ["他推开门。屋内一片漆黑。", "雨下了一整夜。他始终没有说话。"].join("\n\n")

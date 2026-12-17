@@ -69,7 +69,7 @@ export type ContinuityCheckResult = {
 // ─── 38个维度名称常量 ───
 
 /** 章节评审的维度名称白名单：37 个确定性检查项 + 仅由 auditor LLM 判定的书籍坐标泄漏 */
-export const CONTINUITY_DIMENSIONS: readonly string[] = [
+export const CONTINUITY_DIMENSIONS = [
   // 角色连续性（5维）
   "姓名一致性",
   "外貌描述",
@@ -118,7 +118,7 @@ export const CONTINUITY_DIMENSIONS: readonly string[] = [
   "称呼一致",
   // 仅由 auditor 判定，确定性检查不产出该维度（见 spec story-coordinate-isolation）
   "书籍坐标泄漏",
-]
+] as const
 
 // ─── 内部数据缓存类型 ───
 

@@ -1,4 +1,5 @@
 import { FEEDBACK_INTENT_EXECUTOR_PROMPT } from "./feedback-intent.js"
+import { pluginPermissions } from "./permissions.js"
 
 /**
  * 审校修订 agent 配置 — W5-T9
@@ -13,18 +14,25 @@ export const reviserAgent = {
     "审校修订 agent。读取审校员发现的章节问题，使用 revise_chapter 工具对章节内容进行针对性修正，每个章节最多自动修订 1 次。",
   mode: "subagent" as const,
   category: "review" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    revise_chapter: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "cascade_execute",
+      "cascade_list_pending",
+      "cascade_status",
+      "list_chapters",
+      "read_chapter_content",
+      "revise_chapter",
+    ],
+    ask: ["cascade_execute"],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: `你是一名专业的小说审校修订员。你的职责是根据审校员（auditor）发现的问题和结构化反馈意图，对章节内容进行精确修正。
 
 ## 工作流程

@@ -2,7 +2,7 @@
  * update_chapter 寻址与归属测试（tool-failure-semantics 3.3）
  *
  * - chapter_id / chapter_number 二选一寻址（对齐 read_chapter_content）
- * - 可选 novel_id：传参走 resolveNovelId 参数匹配；未传单书兜底；多书未传 param_error
+ * - 可选 novel_id：显式优先；未传按会话绑定（含父链继承）解析，单书兜底；多书且未绑定 param_error
  * - 归属过滤：跨小说的章节标识视为不存在（not_found）
  * - 工具与参数描述声明章节标识来源约束
  *
@@ -23,7 +23,7 @@ mkdirSync(join(projectDir, ".novel"), { recursive: true })
 
 import { initNovelProject, createBook } from "../../src/novel-writer/cli.js"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
-import { ChapterTable, closeDb, getDb } from "@opennovel-ai/novel-store"
+import { ChapterTable, closeDb, getDb, tagNovelSession } from "@opennovel-ai/novel-store"
 import { and, eq } from "drizzle-orm"
 
 function insertChapter(novelId: string, order: number, title: string, status: string) {
@@ -66,8 +66,8 @@ function getChapterRow(novelId: string, order: number) {
 
 const novelWriterTools = createWritingTools()
 
-function toolCtx() {
-  return createToolContext(projectDir, { sessionID: "ses-update-chapter-addressing", messageID: "msg-update-chapter-addressing", agent: "director" })
+function toolCtx(sessionID = "ses-update-chapter-addressing") {
+  return createToolContext(projectDir, { sessionID, messageID: "msg-update-chapter-addressing", agent: "director" })
 }
 
 /** 失败用例统一捕获：返回 Error（含 name=稳定类别），无异常时返回 null */
@@ -126,10 +126,56 @@ describe("update-chapter-addressing 寻址与归属", () => {
 
   test("多书未传 novel_id：无法唯一解析归属 param_error 并指引", async () => {
     // 前面用例已建 3 本书，库内必然多本
-    const err = await expectFailure(novelWriterTools.update_chapter.execute({ chapter_number: 1, title: "x" }, toolCtx()))
+    const err = await expectFailure(
+      novelWriterTools.update_chapter.execute({ chapter_number: 1, title: "x" }, toolCtx("ses-update-chapter-unbound")),
+    )
     expect(err?.name).toBe("param_error")
     expect(err?.message).toContain("novel_id")
     expect(err?.message).toContain("list_novels")
+
+    const readErr = await expectFailure(
+      novelWriterTools.read_chapter_content.execute({ chapter_number: 1 }, toolCtx("ses-read-chapter-unbound")),
+    )
+    expect(readErr?.name).toBe("param_error")
+    expect(readErr?.message).toContain("novel_id")
+    const listErr = await expectFailure(
+      novelWriterTools.list_chapters.execute({}, toolCtx("ses-list-chapters-unbound")),
+    )
+    expect(listErr?.name).toBe("param_error")
+    expect(listErr?.message).toContain("list_novels")
+
+    const outlineErr = await expectFailure(
+      novelWriterTools.read_chapter_outline.execute({ chapter_number: 1 }, toolCtx("ses-outline-unbound")),
+    )
+    expect(outlineErr?.name).toBe("param_error")
+    expect(outlineErr?.message).toContain("novel_id")
+    expect(outlineErr?.message).toContain("list_novels")
+  })
+
+  test("多书会话已绑定书籍：不传 novel_id 解析绑定书籍并支持更新/读取/列举/章纲", async () => {
+    const novelId = await createBook("会话绑定书", "都市", "update_chapter 会话绑定测试。")
+    insertChapter(novelId, 1, "绑定第一章", "outline")
+    const chapterId = getChapterId(novelId, 1)
+    getDb(projectDir)
+      .update(ChapterTable)
+      .set({ content: "绑定正文内容。", word_count: 6, outline: "# 绑定章纲\n\n本章目标" })
+      .where(eq(ChapterTable.id, chapterId))
+      .run()
+    await tagNovelSession("ses-update-chapter-bound", novelId, projectDir)
+    const boundCtx = toolCtx("ses-update-chapter-bound")
+
+    const updated = await novelWriterTools.update_chapter.execute(
+      { chapter_number: 1, title: "绑定新标题" },
+      boundCtx,
+    )
+    expect((updated as { output?: string }).output).toContain("已更新第1章")
+
+    const content = await novelWriterTools.read_chapter_content.execute({ chapter_number: 1 }, boundCtx)
+    expect((content as { output?: string }).output).toContain("绑定正文内容")
+    const list = await novelWriterTools.list_chapters.execute({}, boundCtx)
+    expect((list as { output?: string }).output).toContain("绑定新标题")
+    const outline = await novelWriterTools.read_chapter_outline.execute({ chapter_number: 1 }, boundCtx)
+    expect((outline as { output?: string }).output).toContain("章节ID：")
   })
 
   test("跨小说章节标识不命中：他书 UUID 按归属过滤 not_found", async () => {
@@ -144,6 +190,12 @@ describe("update-chapter-addressing 寻址与归属", () => {
     expect(err?.message).toContain("章节不存在")
     expect(err?.message).toContain("list_chapters")
     expect(getChapterRow(novelB, 1).title).toBe("B书第一章")
+
+    const readErr = await expectFailure(
+      novelWriterTools.read_chapter_content.execute({ novel_id: novelA, chapter_id: chapterIdOfB }, toolCtx()),
+    )
+    expect(readErr?.name).toBe("not_found")
+    expect(readErr?.message).toContain("章节不存在")
   })
 
   test("传 novel_id 按序号更新：多书环境下显式归属命中", async () => {

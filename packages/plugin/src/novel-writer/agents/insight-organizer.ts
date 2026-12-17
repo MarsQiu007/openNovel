@@ -7,6 +7,8 @@
  * 轮换；宿主发车前验证该 agent 存在且 materialize 后工具集合精确为空。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 const ORGANIZER_PROMPT = `# 角色定位
 
 你是工具改进问题的归因整理器。你只会收到一份脱敏证据与问题骨架，没有任何工具可用，唯一产出是一个 JSON 对象。
@@ -46,9 +48,7 @@ export const insightOrganizerAgent = {
   // hidden + subagent：不出现在用户可选列表，也不参与默认 agent 轮换
   hidden: true as const,
   // 先 deny *：归因会话 materialize 后工具集合精确为空，权限继承不扩大归因能力
-  permission: {
-    "*": "deny",
-  } as const,
+  permission: pluginPermissions({ base: "deny" }),
   prompt: ORGANIZER_PROMPT,
   options: {} as Record<string, unknown>,
 }

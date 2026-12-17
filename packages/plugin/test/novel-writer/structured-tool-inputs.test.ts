@@ -13,10 +13,12 @@ import { Schema } from "effect"
 import { eq, sql } from "drizzle-orm"
 import {
   ChapterTable,
+  ForeshadowingTable,
   getDb,
   NovelArchiveTable,
   NovelSplitDraftTable,
   NovelTable,
+  PlotThreadTable,
   tagNovelSession,
   TechniqueTable,
   CharacterTable,
@@ -161,9 +163,20 @@ describe("结构化批量设定写入（save_novel_settings）", () => {
     expect(db.select().from(WorldEntryTable).where(eq(WorldEntryTable.novel_id, NOVEL_ID)).all()).toHaveLength(0)
   })
 
-  test("字段类型错误精确定位到数组项与字段路径，且整批零写入", async () => {
+  test("模型可见 Schema 声明各设定类型必填字段与已知字段", () => {
+    const json = JSON.stringify(Schema.toJsonSchemaDocument(createWritingTools().save_novel_settings.args))
+    expect(json).toContain('"required":["name"]')
+    expect(json).toContain('"required":["category","title","content"]')
+    expect(json).toContain('"required":["title"]')
+    expect(json).toContain('"required":["content"]')
+    expect(json).toContain('"required":["type"]')
+    expect(json).toContain('"priority"')
+    expect(json).toContain('"rules"')
+  })
+
+  test("缺失/类型错误字段在解码期定位路径，直接执行仍返回 param_error 且整批零写入", async () => {
     const db = await seedNovel()
-    const err = await runTool(
+    const schemaErr = await runTool(
       "save_novel_settings",
       {
         novel_id: NOVEL_ID,
@@ -174,10 +187,63 @@ describe("结构化批量设定写入（save_novel_settings）", () => {
       },
       "architect",
     ).then(() => null, (e: Error) => e)
-    expect(err?.name).toBe("param_error")
-    expect(err?.message).toContain("settings[1]")
-    expect(err?.message).toContain("character")
-    expect(err?.message).toContain("name")
+    expect(schemaErr?.name).toBe("SchemaError")
+    expect(schemaErr?.message).toContain('["settings"][1]["data"]["name"]')
+    expect(db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL_ID)).all()).toHaveLength(0)
+
+    const missingField = await runTool(
+      "save_novel_settings",
+      {
+        novel_id: NOVEL_ID,
+        settings: [{ type: "world_entry", data: { title: "缺分类", content: "正文" } }],
+      },
+      "architect",
+    ).then(() => null, (e: Error) => e)
+    expect(missingField).not.toBeNull()
+    expect(missingField?.message).toContain('["settings"][0]["data"]["category"]')
+    expect(db.select().from(WorldEntryTable).where(eq(WorldEntryTable.novel_id, NOVEL_ID)).all()).toHaveLength(0)
+
+    const invalidFields = [
+      {
+        settings: [{ type: "plot_thread", data: { title: "类型错误", priority: 1 } }],
+        path: '["settings"][0]["data"]["priority"]',
+      },
+      {
+        settings: [{ type: "foreshadowing", content: "放在 data 之外", data: { state: "planted" } }],
+        path: '["settings"][0]["data"]["content"]',
+      },
+      {
+        settings: [{ type: "relationship", data: { char_a_ref: "a", char_b_ref: "b" } }],
+        path: '["settings"][0]["data"]["type"]',
+      },
+    ]
+    for (const invalid of invalidFields) {
+      const err = await runTool(
+        "save_novel_settings",
+        { novel_id: NOVEL_ID, settings: invalid.settings },
+        "architect",
+      ).then(() => null, (e: Error) => e)
+      expect(err?.name).toBe("SchemaError")
+      expect(err?.message).toContain(invalid.path)
+    }
+    expect(db.select().from(PlotThreadTable).all()).toHaveLength(0)
+    expect(db.select().from(ForeshadowingTable).all()).toHaveLength(0)
+    expect(db.select().from(RelationshipTable).where(eq(RelationshipTable.novel_id, NOVEL_ID)).all()).toHaveLength(0)
+
+    const directErr = await createWritingTools().save_novel_settings.execute(
+      {
+        novel_id: NOVEL_ID,
+        settings: [
+          { type: "character", data: { name: "合法角色", role: "主角" } },
+          { type: "character", data: { name: 123, role: "配角" } },
+        ],
+      } as never,
+      toolCtx("architect"),
+    ).then(() => null, (e: Error) => e)
+    expect(directErr?.name).toBe("param_error")
+    expect(directErr?.message).toContain("settings[1]")
+    expect(directErr?.message).toContain("character")
+    expect(directErr?.message).toContain("name")
     expect(db.select().from(CharacterTable).where(eq(CharacterTable.novel_id, NOVEL_ID)).all()).toHaveLength(0)
   })
 
@@ -367,6 +433,107 @@ describe("章节技法批量入库（save_chapter_techniques）", () => {
     const titleOnlyResults = titleOnly.metadata?.results as Array<{ action: string }>
     expect(titleOnlyResults[0]?.action).toBe("rejected")
     expect(db.select().from(TechniqueTable).all()).toHaveLength(1)
+  })
+
+  test("chapter_number 可定位章节并采用 IntegerInput，ID 与序号不一致时拒绝", async () => {
+    const { db, chapterId } = await seedChapter()
+    const byNumber = await runTool("save_chapter_techniques", {
+      chapter_number: "3",
+      techniques: [validTechnique({ name: "雨夜序号定位" })],
+    })
+    const byNumberResults = byNumber.metadata?.results as Array<{ action: string }>
+    expect(byNumberResults[0]?.action).toBe("created")
+
+    const mismatch = await runTool("save_chapter_techniques", {
+      chapter_id: chapterId,
+      chapter_number: 4,
+      techniques: [
+        validTechnique({
+          name: "错位定位技法",
+          evidence: [{ excerpt: "雨下了一整夜。", annotation: "持续雨声维持氛围" }],
+        }),
+      ],
+    }).then(() => null, (e: Error) => e)
+    expect(mismatch?.name).toBe("param_error")
+    expect(mismatch?.message).toContain("chapter_number")
+
+    const missingById = await runTool("save_chapter_techniques", {
+      chapter_id: "ch-missing",
+      techniques: [validTechnique({ name: "不存在章节 ID" })],
+    }).then(() => null, (e: Error) => e)
+    expect(missingById?.name).toBe("not_found")
+    expect(missingById?.message).toContain("章节不存在")
+
+    const missingByNumber = await runTool("save_chapter_techniques", {
+      chapter_number: 99,
+      techniques: [validTechnique({ name: "不存在章节序号" })],
+    }).then(() => null, (e: Error) => e)
+    expect(missingByNumber?.name).toBe("not_found")
+    expect(missingByNumber?.message).toContain("第99章不存在")
+    expect(db.select().from(TechniqueTable).all()).toHaveLength(1)
+  })
+
+  test("多书未绑定会话按章节 ID 或序号入库均需显式 novel_id，显式归属后可成功", async () => {
+    const { db, chapterId } = await seedChapter()
+    db.insert(NovelTable)
+      .values({ id: "novel-other-locator", title: "另一本书", genre: "都市", synopsis: "", status: "draft", created_at: 1, updated_at: 1 })
+      .run()
+    const tools = createWritingTools()
+    const ctx = createToolContext(projectDir, {
+      sessionID: "ses-technique-unbound",
+      messageID: "msg-technique-unbound",
+      agent: "director",
+    })
+
+    const unresolvedById = await tools.save_chapter_techniques
+      .execute(
+        {
+          chapter_id: chapterId,
+          techniques: [
+            validTechnique({
+              name: "ID 归属未绑定",
+              evidence: [{ excerpt: "雨下了一整夜。", annotation: "持续雨声维持氛围" }],
+            }),
+          ],
+        },
+        ctx,
+      )
+      .then(() => null, (e: Error) => e)
+    expect(unresolvedById?.name).toBe("param_error")
+    expect(unresolvedById?.message).toContain("novel_id")
+
+    const unresolved = await tools.save_chapter_techniques
+      .execute(
+        {
+          chapter_number: 3,
+          techniques: [
+            validTechnique({
+              name: "序号归属未绑定",
+              evidence: [{ excerpt: "雨下了一整夜。", annotation: "持续雨声维持氛围" }],
+            }),
+          ],
+        },
+        ctx,
+      )
+      .then(() => null, (e: Error) => e)
+    expect(unresolved?.name).toBe("param_error")
+    expect(unresolved?.message).toContain("novel_id")
+
+    const resolved = await tools.save_chapter_techniques.execute(
+      {
+        novel_id: NOVEL_ID,
+        chapter_number: 3,
+        techniques: [
+          validTechnique({
+            name: "序号显式归属",
+            evidence: [{ excerpt: "雨下了一整夜。", annotation: "持续雨声维持氛围" }],
+          }),
+        ],
+      },
+      ctx,
+    )
+    const results = resolved.metadata?.results as Array<{ action: string }>
+    expect(results[0]?.action).toBe("created")
   })
 
   test("意外存储故障整体回滚本批可写项，不报告部分成功", async () => {

@@ -98,12 +98,42 @@ const FactTypeSchema = z.enum(FACT_TYPES)
 const ActionSchema = z.enum(["create", "update", "delete"])
 
 /** 单条状态变更条目 */
-const StateDeltaEntrySchema = z.object({
-  fact_type: FactTypeSchema,
-  action: ActionSchema,
-  entity_id: z.string().describe("实体 ID"),
-  data: z.record(z.string(), z.unknown()).describe("变更数据"),
-})
+const StateDeltaEntrySchema = z
+  .object({
+    fact_type: FactTypeSchema,
+    action: ActionSchema,
+    entity_id: z.string().refine((value) => value.trim().length > 0, "entity_id 必须是非空字符串").describe("实体 ID"),
+    data: z.record(z.string(), z.unknown()).describe("变更数据"),
+  })
+  .superRefine((entry, ctx) => {
+    const data = entry.data
+    if (entry.fact_type === "tension" && entry.action !== "delete") {
+      const level = data.level
+      if (typeof level !== "number" || !Number.isFinite(level) || level < 0 || level > 10) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["data", "level"],
+          message: "tension 条目必须提供 0-10 的 level 数字；不要使用 score 字段",
+        })
+      }
+    }
+    if (entry.fact_type === "timeline") {
+      if (entry.action !== "create") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["action"],
+          message: "timeline 条目仅支持 action=create",
+        })
+      }
+      if (typeof data.event !== "string" || data.event.trim().length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["data", "event"],
+          message: "timeline 条目必须提供非空 event 字段；不要使用 events、note 或 date 代替",
+        })
+      }
+    }
+  })
 
 /**
  * 出处字段（agent-memory-system §0）：observer 对可能触发 WARN/FAIL 的事实
@@ -131,6 +161,23 @@ export type StateDeltaEntry = z.infer<typeof StateDeltaEntrySchema>
 
 /** 状态变更 delta 类型 */
 export type StateDelta = z.infer<typeof StateDeltaSchema>
+
+/** 校验 chapter_summary 的 data.chapter_id 与工具参数一致；省略或空串允许由提交端回填。 */
+export function chapterSummaryBindingError(delta: StateDelta, chapterId: string): string | undefined {
+  const mismatch = delta.find((entry) => {
+    if (entry.fact_type !== "chapter_summary" || entry.action === "delete") return false
+    const declared = entry.data.chapter_id
+    if (declared === undefined || declared === null || declared === "") return false
+    return typeof declared !== "string" || declared !== chapterId
+  })
+  if (!mismatch) return undefined
+  const index = delta.indexOf(mismatch)
+  const declared = mismatch.data.chapter_id
+  if (typeof declared !== "string") {
+    return `delta[${index}].data.chapter_id 必须是字符串或省略，收到 ${JSON.stringify(declared)}`
+  }
+  return `delta[${index}].data.chapter_id 为 "${declared}"，与工具参数 chapter_id "${chapterId}" 不一致；省略该字段时提交端会自动使用工具参数`
+}
 
 /** commitState 报告：含落库条目数 + 候选区新增 + 冲突标注 */
 export interface CommitReport {
@@ -1067,14 +1114,14 @@ function applyToMaterializedView(
       if (action === "create") {
         db.insert(ChapterSummaryTable).values({
           id: entity_id,
-          chapter_id: String(data.chapter_id ?? ""),
+          chapter_id: chapterId,
           summary: String(data.summary ?? ""),
           key_events: data.key_events ?? [],
           char_changes: data.char_changes ?? [],
         } as any).run()
       } else if (action === "update") {
         const fields: Record<string, unknown> = {}
-        if (data.chapter_id !== undefined) fields.chapter_id = data.chapter_id
+        fields.chapter_id = chapterId
         if (data.summary !== undefined) fields.summary = data.summary
         if (data.key_events !== undefined) fields.key_events = data.key_events
         if (data.char_changes !== undefined) fields.char_changes = data.char_changes
@@ -1137,9 +1184,16 @@ function applyToMaterializedView(
     case "tension": {
       // 每章一条张力记录，按章节号覆盖写（幂等）
       const chapterNumber = getChapterOrder(db, chapterId)
-      if (chapterNumber == null) break
+      if (chapterNumber == null) throw new Error(`无法定位章节 ${chapterId} 的章节序号，不能提交 tension`)
+      if (action === "delete") {
+        db
+          .delete(TensionLogTable)
+          .where(and(eq(TensionLogTable.novel_id, novelId), eq(TensionLogTable.chapter_number, chapterNumber)))
+          .run()
+        break
+      }
       const level = Number(data.level)
-      if (Number.isNaN(level)) break
+      if (!Number.isFinite(level)) throw new Error("tension 条目缺少合法的 data.level")
       const clampedLevel = Math.max(0, Math.min(10, level))
       db
         .delete(TensionLogTable)
@@ -1160,9 +1214,9 @@ function applyToMaterializedView(
     case "timeline": {
       // timeline 升级为 memory_fact 表归宿（agent-memory-system §2.1，替换原"仅记录日志"）：
       // status=pending 等待审计校准，出处引句作校准与 diff 失效锚点
-      if (action !== "create") break
+      if (action !== "create") throw new Error(`timeline 条目仅支持 action=create，收到 ${action}`)
       const event = String(data.event ?? "").trim()
-      if (!event) break
+      if (!event) throw new Error("timeline 条目缺少非空 data.event")
       const timestamp = String(data.timestamp ?? "").trim()
       const provenance = extractQuoteProvenance(data)
       const text = timestamp ? `[${timestamp}] ${event}` : event
@@ -1312,6 +1366,8 @@ export async function commitStateWithReport(
   providedBindingView?: CharacterBindingView,
 ): Promise<CommitReport> {
   const validated = StateDeltaSchema.parse(delta)
+  const chapterBindingError = chapterSummaryBindingError(validated, chapterId)
+  if (chapterBindingError) throw new Error(chapterBindingError)
   const db = typeof dbOrDirectory === "string" || dbOrDirectory == null ? getDb(dbOrDirectory as any) : dbOrDirectory
   const needsBindingView = validated.some(
     (entry) => entry.fact_type === "character" || entry.fact_type === "relationship",

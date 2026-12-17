@@ -5,6 +5,7 @@ import { createHash } from "crypto"
 import { Option, Schema } from "effect"
 import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
+import type { SessionDomain } from "../../v2/effect/session.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
@@ -42,11 +43,12 @@ import {
   getTargetWordCount,
 } from "./chapter-guards.js"
 import { nextVersion, projectDirFromCtx, resolveNovelId } from "./shared.js"
+import { requireToolNovelId } from "./session-novel.js"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
 
-export const chapterTools = {
+export const createChapterTools = (deps: { session: SessionDomain }) => ({
   write_chapter: defineTool({
     description: "撰写小说章节内容。将生成的章节正文写入数据库，并归档一个历史版本。若章节已存在正文则覆盖。",
     args: Schema.Struct({
@@ -393,9 +395,11 @@ export const chapterTools = {
   }),
   read_chapter_content: defineTool({
     description:
-      "读取章节正文内容。返回完整的章节正文文本，供 observer/auditor 分析使用。可通过 chapter_id（UUID）或 chapter_number（章节序号，从 1 开始）定位章节，二选一即可。",
+      "读取章节正文内容。返回完整的章节正文文本，供 observer/auditor 分析使用。可通过 chapter_id（UUID）或 chapter_number（章节序号，从 1 开始）定位章节，二选一即可。novel_id 可省略：按会话绑定书籍或单书项目解析归属。",
     args: Schema.Struct({
-      novel_id: Schema.String.annotate({ description: "小说 ID" }),
+      novel_id: Schema.optional(
+        Schema.String.annotate({ description: "小说 ID（可选）；省略时按会话绑定书籍或单书项目解析" }),
+      ),
       chapter_id: Schema.optional(
         Schema.String.annotate({ description: "章节 ID（UUID）。与 chapter_number 二选一。" }),
       ),
@@ -405,12 +409,16 @@ export const chapterTools = {
     }),
     execute: async (args, ctx) => {
       const db = getDb(ctx.directory)
-      const novelId = await resolveNovelId(db, args.novel_id)
+      const novelId = await requireToolNovelId(deps.session, db, ctx.sessionID, ctx.directory, args.novel_id)
       if (!args.chapter_id && args.chapter_number === undefined) {
         throw toolFailure("param_error", "请提供 chapter_id 或 chapter_number 之一")
       }
       const chapter = args.chapter_id
-        ? await db.select().from(ChapterTable).where(eq(ChapterTable.id, args.chapter_id)).get()
+        ? await db
+            .select()
+            .from(ChapterTable)
+            .where(and(eq(ChapterTable.id, args.chapter_id), eq(ChapterTable.novel_id, novelId)))
+            .get()
         : await db
             .select()
             .from(ChapterTable)
@@ -432,13 +440,16 @@ export const chapterTools = {
     },
   }),
   list_chapters: defineTool({
-    description: "列出小说所有章节。返回章节 UUID、序号、标题、字数、状态，供 agent 在读写正文前定位章节。",
+    description:
+      "列出小说所有章节。返回章节 UUID、序号、标题、字数、状态，供 agent 在读写正文前定位章节。novel_id 可省略：按会话绑定书籍或单书项目解析归属。",
     args: Schema.Struct({
-      novel_id: Schema.String.annotate({ description: "小说 ID" }),
+      novel_id: Schema.optional(
+        Schema.String.annotate({ description: "小说 ID（可选）；省略时按会话绑定书籍或单书项目解析" }),
+      ),
     }),
     execute: async (args, ctx) => {
       const db = getDb(ctx.directory)
-      const novelId = await resolveNovelId(db, args.novel_id)
+      const novelId = await requireToolNovelId(deps.session, db, ctx.sessionID, ctx.directory, args.novel_id)
       const chapters = await db
         .select({
           id: ChapterTable.id,
@@ -472,7 +483,10 @@ export const chapterTools = {
       "正文内容请用 write_chapter/revise_chapter，不要用本工具写正文。",
     args: Schema.Struct({
       novel_id: Schema.optional(
-        Schema.String.annotate({ description: "小说 ID（可选）。不传且库内仅一本小说时自动解析；库内多本小说时必须提供。" }),
+        Schema.String.annotate({
+          description:
+            "小说 ID（可选）。不传时按会话绑定书籍（含父链继承）解析，单书项目自动回落；会话未绑定且库内多本小说时必须提供。",
+        }),
       ),
       chapter_id: Schema.optional(
         Schema.String.annotate({
@@ -507,9 +521,7 @@ export const chapterTools = {
       if (!args.chapter_id && args.chapter_number === undefined) {
         throw toolFailure("param_error", "请提供 chapter_id 或 chapter_number 之一")
       }
-      const novelId = args.novel_id !== undefined
-        ? await resolveNovelId(db, args.novel_id)
-        : await resolveOwnedNovelId(db)
+      const novelId = await requireToolNovelId(deps.session, db, ctx.sessionID, ctx.directory, args.novel_id)
       const chapter = args.chapter_id
         ? db
             .select()
@@ -791,17 +803,4 @@ export const chapterTools = {
       }
     },
   }),
-}
-
-/**
- * update_chapter 的小说归属解析：显式传 novel_id 走 resolveNovelId 参数匹配；
- * 未传时单书兜底（库内恰一书即该书），0 本或多本无法唯一解析时 param_error 失败并指引。
- */
-const resolveOwnedNovelId = async (db: ReturnType<typeof getDb>): Promise<string> => {
-  const novels = db.select({ id: NovelTable.id }).from(NovelTable).limit(2).all()
-  if (novels.length === 1) return novels[0].id
-  throw toolFailure(
-    "param_error",
-    `无法唯一解析小说归属（未提供 novel_id，库内现有 ${novels.length} 本小说）。请提供 novel_id，或先用 list_novels 列举小说后按真实 ID 调用；库内还没有小说时请先初始化。`,
-  )
-}
+})

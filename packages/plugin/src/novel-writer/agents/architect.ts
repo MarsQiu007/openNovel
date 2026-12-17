@@ -5,31 +5,49 @@
  * （DB 是唯一事实源），为后续的章节创作提供可执行设定。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 export const architectAgent = {
   name: "architect",
   description:
     "架构师 Agent。负责把已确认 creative brief 结构化并持久化为小说设定（世界观/角色/伏笔/剧情线索/风格指南/卷/关系/结构线弧光），调用 save_novel_settings 写入基础设定、plan_story_arc + record_arc_beat 规划主线/角色弧/支线及关键节点，并在对话中输出设定方案摘要供人类审阅。",
   mode: "subagent" as const,
   category: "creation" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    save_novel_settings: "allow",
-    create_relationship: "allow",
-    check_relationships: "allow",
-    check_novel_settings: "allow",
-    list_story_arcs: "allow",
-    backfill_story_arcs: "allow",
-    recall_history: "allow",
-    read_chapter_content: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "backfill_story_arcs",
+      "cascade_execute",
+      "cascade_list_pending",
+      "cascade_resolve",
+      "check_novel_settings",
+      "check_relationships",
+      "check_settings_consistency",
+      "create_relationship",
+      "generate_master_outline",
+      "generate_volume_outline",
+      "impact_plan",
+      "impact_semantic_review",
+      "list_chapters",
+      "list_settings",
+      "list_story_arcs",
+      "plan_story_arc",
+      "read_chapter_content",
+      "read_setting",
+      "recall_history",
+      "record_arc_beat",
+      "save_novel_settings",
+      "search_settings",
+    ],
+    ask: ["cascade_execute", "cascade_resolve", "impact_semantic_review"],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: `你是一位资深网文架构师，专门负责为长篇小说创作构建完整的世界观和故事蓝图。
 
 你的核心任务是把 director 传入的已确认 creative brief 结构化，然后完成两件事：

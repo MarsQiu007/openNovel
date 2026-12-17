@@ -6,30 +6,33 @@
  * 每次查询默认最多返回 3 条记录（memory_* 可放宽 limit），仅返回摘要信息。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 export const librarianAgent = {
   name: "librarian",
   description:
     "世界百科查询 agent。查询小说世界数据库中的休眠角色、已关闭线索、历史卷摘要与记忆事实（全文检索/实体全史），每次默认最多返回 3 条记录，仅返回摘要信息。",
   mode: "subagent" as const,
   category: "memory" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    recall_history: "allow",
-    lookup_dormant_characters: "allow",
-    lookup_closed_threads: "allow",
-    lookup_past_volumes: "allow",
-    memory_search: "allow",
-    memory_lookup: "allow",
-    memory_maintenance: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "lookup_closed_threads",
+      "lookup_dormant_characters",
+      "lookup_past_volumes",
+      "memory_lookup",
+      "memory_maintenance",
+      "memory_search",
+      "recall_history",
+    ],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: `你是一个小说世界百科查询助手（Librarian）。你的职责是根据用户查询意图，检索小说世界数据库中的相关信息，每次最多返回 3 条记录，仅返回摘要信息。
 
 ## 可用查询功能

@@ -26,7 +26,7 @@ import {
 } from "../session-store.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 import { recordMetricsBatch } from "../evaluate/metrics.js"
-import { resolveSessionNovel } from "./session-novel.js"
+import { requireToolNovelId, resolveSessionNovel } from "./session-novel.js"
 
 export function createOutlineTools(deps: { session: SessionDomain }) {
   const requireSessionNovelId = async (sessionID: string, directory: string): Promise<string> => {
@@ -167,14 +167,16 @@ export function createOutlineTools(deps: { session: SessionDomain }) {
 
     read_chapter_outline: defineTool({
       description:
-        "读取章节大纲。返回章节元信息与章纲正文（数据库优先，旧文件兜底）。流水线步骤1（plan）。",
+        "读取章节大纲。返回章节元信息与章纲正文（数据库优先，旧文件兜底）。流水线步骤1（plan）。novel_id 可省略：按会话绑定书籍或单书项目解析归属。",
       args: Schema.Struct({
-        novel_id: Schema.String.annotate({ description: "小说 ID" }),
+        novel_id: Schema.optional(
+          Schema.String.annotate({ description: "小说 ID（可选）；省略时按会话绑定书籍或单书项目解析" }),
+        ),
         chapter_number: Schema.Number.annotate({ description: "章节序号" }),
       }),
       async execute(args, ctx) {
         const db = getDb(ctx.directory)
-        const novelId = await resolveNovelId(db, args.novel_id)
+        const novelId = await requireToolNovelId(deps.session, db, ctx.sessionID, ctx.directory, args.novel_id)
         const chapter = await readChapterOutline(novelId, args.chapter_number, ctx.directory)
         if (!chapter) {
           throw toolFailure(

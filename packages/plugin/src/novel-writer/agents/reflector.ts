@@ -6,6 +6,8 @@
  * mode: "subagent" — 子 agent，由流水线 orchestrator 调度。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 const REFLECTOR_PROMPT = `# 角色定位
 
 你是小说状态反射器（Reflector）。你的职责是接收观察者（Observer）输出的状态变更 delta JSON，对其进行严格校验。
@@ -106,13 +108,23 @@ export const reflectorAgent = {
   description: "小说状态反射器。校验观察者输出的状态 delta JSON 格式，拒绝格式错误，标记逻辑矛盾，最多允许 1 次重试。",
   mode: "subagent" as const,
   category: "memory" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "check_novel_settings",
+      "list_chapters",
+      "list_settings",
+      "list_story_arcs",
+      "read_chapter_content",
+      "read_chapter_outline",
+      "read_outline",
+      "read_setting",
+      "search_settings",
+    ],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+    },
+  }),
   prompt: REFLECTOR_PROMPT,
   options: {} as Record<string, unknown>,
 }

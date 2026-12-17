@@ -22,7 +22,6 @@ import {
   StyleGuideTable,
   VolumeTable,
   WorldEntryTable,
-  type CharacterProfile,
 } from "../session-store.js"
 import { archiveDescription, normalizeStyleGuideData, scanReferences } from "../state-commit.js"
 import { CHARACTER_PROFILE_DIMENSION_LABELS, profileShapeError } from "../profile-ops.js"
@@ -111,18 +110,122 @@ function validateSettingStructures(settings: ReadonlyArray<{ type: string; data:
   return errors
 }
 
+const CharacterProfileInputSchema = Schema.StructWithRest(
+  Schema.Struct({
+    appearance: Schema.optional(Schema.String).annotate({ description: "身体特征" }),
+    speech: Schema.optional(Schema.String).annotate({ description: "说话习惯" }),
+    tone: Schema.optional(Schema.String).annotate({ description: "语气" }),
+    personality: Schema.optional(Schema.String).annotate({ description: "个性" }),
+    mannerism: Schema.optional(Schema.String).annotate({ description: "习惯动作" }),
+    extensions: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
+      description: "自定义 KV；aliases/称谓等别名也可在此登记",
+    }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const CharacterSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    name: Schema.String.annotate({ description: "角色正式名（必填）" }),
+    ref: Schema.optional(Schema.String).annotate({ description: "本批次关系引用用的本地键" }),
+    role: Schema.optional(Schema.String).annotate({ description: "角色定位，如主角/配角/反派" }),
+    description: Schema.optional(Schema.String).annotate({ description: "角色描述" }),
+    aliases: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])).annotate({
+      description: "同一人物的其他称谓，字符串或字符串数组",
+    }),
+    profile: Schema.optional(CharacterProfileInputSchema).annotate({ description: "角色档案对象" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const WorldEntrySettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    category: Schema.String.annotate({ description: "世界观分类（必填，使用标准分类）" }),
+    title: Schema.String.annotate({ description: "条目标题（必填）" }),
+    content: Schema.String.annotate({ description: "条目正文（必填，纯文本，段落间用空行分隔）" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const PlotThreadSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    title: Schema.String.annotate({ description: "剧情线标题（必填）" }),
+    description: Schema.optional(Schema.String).annotate({ description: "剧情线描述" }),
+    status: Schema.optional(Schema.String).annotate({ description: "状态，如 active/open/closed" }),
+    priority: Schema.optional(Schema.String).annotate({ description: "优先级字符串：high/medium/low" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const ForeshadowingSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    content: Schema.String.annotate({ description: "伏笔内容（必填，必须放在 data.content 内）" }),
+    state: Schema.optional(Schema.String).annotate({ description: "状态，如 planted/hinted/resolved/abandoned" }),
+    planted_chapter_id: Schema.optional(Schema.Union([Schema.String, Schema.Null])).annotate({ description: "埋设章节 ID" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const OptionalResourceValueSchema = Schema.Union([
+  Schema.String,
+  Schema.Array(Schema.Unknown),
+  Schema.Record(Schema.String, Schema.Unknown),
+])
+
+const StyleGuideSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    tone: Schema.optional(Schema.String).annotate({ description: "基调" }),
+    pov: Schema.optional(Schema.String).annotate({ description: "视角" }),
+    tense: Schema.optional(Schema.String).annotate({ description: "时态" }),
+    基调: Schema.optional(Schema.String),
+    视角: Schema.optional(Schema.String),
+    时态: Schema.optional(Schema.String),
+    rules: Schema.optional(OptionalResourceValueSchema).annotate({ description: "风格规则，字符串/数组/对象" }),
+    规则: Schema.optional(OptionalResourceValueSchema),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const VolumeSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    title: Schema.String.annotate({ description: "卷标题（必填）" }),
+    summary: Schema.optional(Schema.String).annotate({ description: "卷摘要" }),
+    order: Schema.optional(Schema.Union([Schema.Number, Schema.String])).annotate({ description: "卷序号" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const RelationshipSettingDataSchema = Schema.StructWithRest(
+  Schema.Struct({
+    type: Schema.String.annotate({ description: "关系类型（必填）" }),
+    description: Schema.optional(Schema.String).annotate({ description: "关系描述" }),
+    char_a_ref: Schema.optional(Schema.String).annotate({ description: "角色 A 本地引用键" }),
+    char_a_id: Schema.optional(Schema.String).annotate({ description: "角色 A 的 UUID 或正式名/唯一别名" }),
+    char_a_name: Schema.optional(Schema.String).annotate({ description: "角色 A 姓名/称谓" }),
+    char_b_ref: Schema.optional(Schema.String).annotate({ description: "角色 B 本地引用键" }),
+    char_b_id: Schema.optional(Schema.String).annotate({ description: "角色 B 的 UUID 或正式名/唯一别名" }),
+    char_b_name: Schema.optional(Schema.String).annotate({ description: "角色 B 姓名/称谓" }),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
+const SettingInputSchema = Schema.Union([
+  Schema.Struct({ type: Schema.Literals(["character"]), data: CharacterSettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["world_entry"]), data: WorldEntrySettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["plot_thread"]), data: PlotThreadSettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["foreshadowing"]), data: ForeshadowingSettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["style_guide"]), data: StyleGuideSettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["volume"]), data: VolumeSettingDataSchema }),
+  Schema.Struct({ type: Schema.Literals(["relationship"]), data: RelationshipSettingDataSchema }),
+])
+
 export const settingsTools = {
   save_novel_settings: defineTool({
     description:
       '批量保存小说设定到数据库。architect agent 专用：将世界观/伏笔/剧情线索/风格指南/角色/卷/关系等设定持久化。settings 为结构化数组，每项形如 {"type":"world_entry","data":{"title":"...","content":"..."}}。支持类型：character/world_entry/plot_thread/foreshadowing/style_guide/volume/relationship。style_guide 为单条覆盖写入（已存在则更新，否则插入）。character 先于 relationship 处理：character 可带 ref 字段（本地引用键），relationship 通过 char_a_ref/char_b_ref 引用已插入角色；也兼容 char_a_id/char_b_id 传 UUID 或姓名（同名歧义时需用 ref）。各类型 data 字段：style_guide={tone 基调,pov 视角,tense 时态,rules 写作规则（扁平字符串映射：值需为标量，嵌套对象按 父.子 展平、数组按索引展平）}；character={name,role,description,aliases 可选称谓别名（字符串或数组，登记同一人物的其他称呼，如 ["大国母亲","安老师"]）,profile 可选档案对象（{appearance 身体特征,speech 说话习惯,tone 语气,personality 个性,mannerism 习惯动作,extensions 自定义KV}，值限字符串，整包替换语义）}；world_entry={category,title,content}；content 必须用 \\n\\n 按主题分段，每段约 80–220 字，任一段超过 600 字必须继续分段；plot_thread={title,description,status,priority}；foreshadowing={content,state,planted_chapter_id}；volume={title,summary,order}；relationship={char_a_ref/char_a_id/char_a_name,char_b_ref/char_b_id/char_b_name,type,description}（姓名支持正式名或唯一称谓别名）。\n\n' + SETTING_TEXT_FORMAT_RULE,
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
-      settings: Schema.Array(
-        Schema.Struct({
-          type: Schema.Literals(["character", "world_entry", "plot_thread", "foreshadowing", "style_guide", "volume", "relationship"]),
-          data: Schema.Record(Schema.String, Schema.Unknown),
-        }),
-      ).annotate({
+      settings: Schema.Array(SettingInputSchema).annotate({
         description:
           '结构化设定数组，如 [{"type":"character","data":{"ref":"protagonist","name":"陆沉","role":"主角"}},{"type":"relationship","data":{"char_a_ref":"protagonist","char_b_ref":"antagonist","type":"宿敌","description":"..."}}]',
       }),
@@ -472,7 +575,7 @@ export const settingsTools = {
               break
             }
             default:
-              errors.push(`第${i}条：未知类型 "${s.type}"`)
+              errors.push(`第${i}条：未知设定类型`)
           }
         } catch (err) {
           errors.push(`第${i}条：${err instanceof Error ? err.message : String(err)}`)

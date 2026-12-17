@@ -5,16 +5,73 @@ import { createHash } from "crypto"
 import { existsSync, readFileSync } from "fs"
 import { join } from "path"
 import { Option, Schema } from "effect"
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
+import type { SessionDomain } from "../../v2/effect/session.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { LEVEL_CRITERIA } from "../technique.js"
 import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
-import { ChapterTable, getDb, getNovelArchive, getNovelForSession, NovelSplitDraftTable, NovelTable, withTransaction } from "../session-store.js"
-import { resolveNovelId } from "./shared.js"
+import { ChapterTable, getDb, getNovelArchive, NovelSplitDraftTable, NovelTable, withTransaction } from "../session-store.js"
+import { requireToolNovelId } from "./session-novel.js"
 
-export const techniqueTools = {
+async function resolveChapterTarget(
+  session: SessionDomain,
+  db: ReturnType<typeof getDb>,
+  sessionID: string,
+  directory: string,
+  args: { novel_id?: string; chapter_id?: string; chapter_number?: number },
+) {
+  const chapterNumber = args.chapter_number
+  if (args.chapter_id === undefined && chapterNumber === undefined) {
+    throw toolFailure(
+      "param_error",
+      "请提供 chapter_id 或 chapter_number 之一；chapter_id 必须来自 list_chapters / import_split_commit 返回。",
+    )
+  }
+  const contextualNovelId = await requireToolNovelId(session, db, sessionID, directory, args.novel_id)
+
+  if (args.chapter_id !== undefined) {
+    const chapter = db.select().from(ChapterTable).where(eq(ChapterTable.id, args.chapter_id)).get()
+    if (chapter === undefined) {
+      throw toolFailure(
+        "not_found",
+        `章节不存在：${args.chapter_id}。请先用 list_chapters 或 import_split_commit 获取真实章节 ID，或改传 chapter_number。`,
+        { code: "chapter_not_found" },
+      )
+    }
+    if (contextualNovelId !== chapter.novel_id) {
+      throw toolFailure(
+        "param_error",
+        `章节 ${chapter.id} 属于书籍 ${chapter.novel_id}，与目标书籍 ${contextualNovelId} 不一致，禁止跨书入库。`,
+        { code: "cross_novel_chapter" },
+      )
+    }
+    if (chapterNumber !== undefined && chapter.order !== chapterNumber) {
+      throw toolFailure(
+        "param_error",
+        `chapter_id 与 chapter_number 指向不同章节（章节实际序号为 ${chapter.order}，收到 ${chapterNumber}），请校正后重试。`,
+        { code: "chapter_locator_conflict" },
+      )
+    }
+    return chapter
+  }
+  const chapter = db
+    .select()
+    .from(ChapterTable)
+    .where(and(eq(ChapterTable.novel_id, contextualNovelId), eq(ChapterTable.order, chapterNumber!)))
+    .get()
+  if (chapter === undefined) {
+    throw toolFailure(
+      "not_found",
+      `第${chapterNumber}章不存在。请先用 list_chapters 确认真实章节序号；如跨书，请提供 novel_id。`,
+      { code: "chapter_not_found" },
+    )
+  }
+  return chapter
+}
+
+export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
   record_technique_feedback: defineTool({
     description:
       "记录写作技法的使用反馈（auditor 专用）。对 shadow-mode 检索到的技法，评估其在本章是否被有效运用，并给出评分。反馈只写入当前书籍库。",
@@ -122,10 +179,11 @@ export const techniqueTools = {
 
   save_chapter_techniques: defineTool({
     description:
-      "章节流程技法批量入库（AI 拆章/逐章学习专用）：以真实 chapter_id 自动确定书名与「第 N 章 章题」，调用方只需提供技法与 excerpt/annotation 证据，禁止手工填写 source_title/source_location。每条摘录须可追溯至该章当前正文或 AI 拆章已消费草稿的无标题存档原文。逐项返回 created/merged/rejected，单项内容拒绝不影响其他合法项；可写项单事务结算，存储异常整体回滚。",
+      "章节流程技法批量入库（AI 拆章/逐章学习专用）：以真实 chapter_id 或 chapter_number 定位章节并自动确定书名与「第 N 章 章题」，调用方只需提供技法与 excerpt/annotation 证据，禁止手工填写 source_title/source_location。chapter_id 与 chapter_number 至少提供一个；同时提供时必须指向同一章。每条摘录须可追溯至该章当前正文或 AI 拆章已消费草稿的无标题存档原文。逐项返回 created/merged/rejected，单项内容拒绝不影响其他合法项；可写项单事务结算，存储异常整体回滚。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID（可选）；不传时按会话绑定书籍或单书项目解析，且必须与章节所属书籍一致" })),
-      chapter_id: Schema.String.annotate({ description: "真实章节 ID（来自 list_chapters / import_split_commit 返回）" }),
+      chapter_id: Schema.optional(Schema.String.annotate({ description: "真实章节 ID（来自 list_chapters / import_split_commit 返回）；与 chapter_number 二选一" })),
+      chapter_number: Schema.optional(IntegerInput.annotate({ description: "章节序号（从 1 开始）；与 chapter_id 二选一，同时提供时必须指向同一章" })),
       techniques: Schema.Array(
         Schema.Struct({
           name: Schema.String.annotate({ description: "技法名称" }),
@@ -151,15 +209,7 @@ export const techniqueTools = {
     async execute(args, ctx) {
       const { preflightTechnique, saveTechniqueTx } = await import("../technique-learn.js")
       const db = getDb(ctx.directory)
-      const chapter = db.select().from(ChapterTable).where(eq(ChapterTable.id, args.chapter_id)).get()
-      if (chapter === undefined)
-        throw toolFailure("not_found", `章节不存在：${args.chapter_id}。请先用 list_chapters 或 import_split_commit 获取真实章节 ID。`, { code: "chapter_not_found" })
-
-      const trimmedNovel = args.novel_id?.trim() ?? ""
-      const bound = trimmedNovel.length === 0 ? await getNovelForSession(ctx.sessionID, ctx.directory) : undefined
-      const novelId = await resolveNovelId(db, trimmedNovel.length > 0 ? trimmedNovel : (bound ?? chapter.novel_id))
-      if (novelId !== chapter.novel_id)
-        throw toolFailure("param_error", `章节 ${chapter.id} 属于书籍 ${chapter.novel_id}，与目标书籍 ${novelId} 不一致，禁止跨书入库。`, { code: "cross_novel_chapter" })
+      const chapter = await resolveChapterTarget(deps.session, db, ctx.sessionID, ctx.directory, args)
       const novel = db.select({ title: NovelTable.title }).from(NovelTable).where(eq(NovelTable.id, chapter.novel_id)).get()
       if (novel === undefined)
         throw toolFailure("not_found", `章节所属书籍不存在：${chapter.novel_id}`, { code: "novel_not_found" })
@@ -400,4 +450,4 @@ export const techniqueTools = {
       }
     },
   }),
-}
+})

@@ -578,7 +578,7 @@ export const settingsOpsTools = {
   }),
   delete_setting: defineTool({
     description:
-      "删除小说设定。支持删除 character/world_entry/plot_thread/foreshadowing/volume/relationship 类型的记录。删除前建议先用 list_settings 获取 entity_id，再用 cascade_check 检查影响范围。注意：角色（character）删除有保护--主角不能删除；已在章节正文中出场的角色不能硬删除（会破坏叙事连续性），应改用 update_setting 将 status 设为 'departed' 让角色退场。",
+      "删除小说设定。支持删除 character/world_entry/plot_thread/foreshadowing/volume/relationship 类型的记录。删除前建议先用 list_settings 获取 entity_id，再用 cascade_check 检查影响范围。注意：角色（character）删除有保护--主角不能删除；已在章节正文中出场的角色不能硬删除（会破坏叙事连续性），应改用 manage_characters 将 status 设为 'departed' 让角色退场。",
     args: Schema.Struct({
       novel_id: Schema.String.annotate({ description: "小说 ID" }),
       entity_type: Schema.String.annotate({
@@ -680,13 +680,13 @@ export const settingsOpsTools = {
         if (msg === "PROTAGONIST_CANNOT_BE_DELETED") {
           throw toolFailure(
             "gate_blocked",
-            "主角不能删除（主角保护）。如需更换主角，请先创建新主角并用 update_setting 将旧主角的 role 改为非主角，再退场或删除。",
+            '主角不能删除（主角保护）。如需更换主角，请先创建新主角并用 manage_characters 将旧主角的 role 改为非主角、status 设为 "departed"，再考虑删除。退场后后续章节不再安排出场，但历史章节中的提及仍然有效。',
           )
         }
         if (msg === "CHARACTER_APPEARED_IN_CHAPTERS") {
           throw toolFailure(
             "gate_blocked",
-            '此角色已在章节正文中出场，不能硬删除（出场保护，会破坏叙事连续性）。请改用 update_setting 将 status 设为 "departed" 让角色退场：退场后后续章节不再安排出场，但历史章节中的提及仍然有效。',
+            '此角色已在章节正文中出场，不能硬删除（出场保护，会破坏叙事连续性）。请改用 manage_characters，将 character_id 设为该角色并把 update JSON 中的 status 设为 "departed" 让其退场：退场后后续章节不再安排出场，但历史章节中的提及仍然有效。',
           )
         }
         throw toolFailure("internal", `删除失败：${msg}。删除未执行，请检查后重试。`)

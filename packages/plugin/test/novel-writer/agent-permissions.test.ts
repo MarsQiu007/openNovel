@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { architectAgent } from "../../src/novel-writer/agents/architect.js"
 import { auditorAgent } from "../../src/novel-writer/agents/auditor.js"
+import { cleanerAgent } from "../../src/novel-writer/agents/cleaner.js"
+import { cutterAgent } from "../../src/novel-writer/agents/cutter.js"
 import { directorAgent } from "../../src/novel-writer/agents/director.js"
 import { ideatorAgent } from "../../src/novel-writer/agents/ideator.js"
+import { insightOrganizerAgent } from "../../src/novel-writer/agents/insight-organizer.js"
 import { librarianAgent } from "../../src/novel-writer/agents/librarian.js"
 import { observerAgent } from "../../src/novel-writer/agents/observer.js"
 import { outlinerAgent } from "../../src/novel-writer/agents/outliner.js"
@@ -11,6 +14,8 @@ import { reflectorAgent } from "../../src/novel-writer/agents/reflector.js"
 import { researchAgent } from "../../src/novel-writer/agents/research.js"
 import { reviserAgent } from "../../src/novel-writer/agents/reviser.js"
 import { writerAgent } from "../../src/novel-writer/agents/writer.js"
+import { WRITING_PLUGIN_TOOL_IDS } from "../../src/novel-writer/agents/permissions.js"
+import { createWritingTools } from "./runtime-assembly-helpers.js"
 
 const highImpactTools = [
   "delete_chapter",
@@ -25,7 +30,30 @@ const highImpactTools = [
   "repair_split_title_blocks",
 ]
 
+const writingAgents = [
+  directorAgent,
+  architectAgent,
+  auditorAgent,
+  cleanerAgent,
+  cutterAgent,
+  ideatorAgent,
+  insightOrganizerAgent,
+  librarianAgent,
+  observerAgent,
+  outlinerAgent,
+  pipelineAgent,
+  reflectorAgent,
+  researchAgent,
+  reviserAgent,
+  writerAgent,
+]
+
 describe("novel-writer agent permissions", () => {
+  test("known plugin tool list matches the registered novel-writer tool surface", () => {
+    const registered = [...Object.keys(createWritingTools()), "tool_insight"].sort()
+    expect([...WRITING_PLUGIN_TOOL_IDS].sort()).toEqual(registered)
+  })
+
   test("marks high-impact director tools as ask and keeps pipeline tools allowed", () => {
     for (const tool of highImpactTools) {
       expect(directorAgent.permission[tool]).toBe("ask")
@@ -39,6 +67,49 @@ describe("novel-writer agent permissions", () => {
     expect(pipelineAgent.permission.read_chapter_content).toBe("allow")
     expect(pipelineAgent.permission.commit_state_delta).toBe("allow")
     expect(pipelineAgent.permission.update_chapter).toBe("allow")
+  })
+
+  test("every writing agent declares an explicit effect for every known plugin tool", () => {
+    for (const agent of writingAgents) {
+      for (const tool of WRITING_PLUGIN_TOOL_IDS) {
+        expect(["allow", "ask", "deny"], `${agent.name}.${tool}`).toContain(agent.permission[tool])
+      }
+    }
+  })
+
+  test("limited agents cannot silently invoke destructive or administrative plugin tools", () => {
+    for (const agent of writingAgents.filter((agent) => agent.name !== "director")) {
+      expect(agent.permission.delete_chapter, agent.name).toBe("deny")
+      expect(agent.permission.delete_setting, agent.name).toBe("deny")
+      expect(agent.permission.update_project_config, agent.name).toBe("deny")
+      expect(agent.permission.tool_insight, agent.name).toBe("deny")
+      expect(["ask", "deny"], `${agent.name}.cascade_execute`).toContain(agent.permission.cascade_execute)
+    }
+  })
+
+  test("role-specific plugin tools remain explicitly allowed", () => {
+    expect(architectAgent.permission.save_novel_settings).toBe("allow")
+    expect(architectAgent.permission.plan_story_arc).toBe("allow")
+    expect(architectAgent.permission.backfill_story_arcs).toBe("allow")
+    expect(auditorAgent.permission.check_novel_settings).toBe("allow")
+    expect(auditorAgent.permission.submit_chapter_review).toBe("allow")
+    expect(ideatorAgent.permission.read_setting).toBe("allow")
+    expect(ideatorAgent.permission.save_novel_settings).toBe("deny")
+    expect(librarianAgent.permission.memory_search).toBe("allow")
+    expect(observerAgent.permission.check_novel_settings).toBe("allow")
+    expect(observerAgent.permission.plan_story_arc).toBe("allow")
+    expect(observerAgent.permission.record_arc_beat).toBe("allow")
+    expect(outlinerAgent.permission.generate_chapter_outline).toBe("allow")
+    expect(outlinerAgent.permission.assemble_context_snapshot).toBe("allow")
+    expect(pipelineAgent.permission.write_chapter).toBe("allow")
+    expect(pipelineAgent.permission.commit_observer_delta).toBe("allow")
+    expect(pipelineAgent.permission.submit_chapter_review).toBe("allow")
+    expect(reflectorAgent.permission.read_chapter_content).toBe("allow")
+    expect(reviserAgent.permission.revise_chapter).toBe("allow")
+    expect(researchAgent.permission.browser).toBe("allow")
+    expect(researchAgent.permission.write_chapter).toBe("deny")
+    expect(writerAgent.permission.write_chapter).toBe("allow")
+    expect(writerAgent.permission.manage_characters).toBe("allow")
   })
 
   test("browser 工具族仅 research 放行，其余写作 agent 显式 deny", () => {

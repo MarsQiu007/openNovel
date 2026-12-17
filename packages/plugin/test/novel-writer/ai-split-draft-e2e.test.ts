@@ -25,11 +25,12 @@ import {
 } from "../../src/novel-writer/session-store.js"
 import { parseCutterOutput } from "../../src/novel-writer/cutter-contract.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
-import { chapterTools } from "../../src/novel-writer/tools/chapter.js"
+import { createChapterTools } from "../../src/novel-writer/tools/chapter.js"
 import { createToolContext } from "./runtime-assembly-helpers.js"
 
 const NOVEL_ID = "novel-ai-split-e2e"
 const ARCHIVE_PATH = ".opennovel/sources/" + NOVEL_ID + ".txt"
+const chapterTools = createChapterTools({ session: { get: async () => undefined } })
 
 let projectDir: string
 

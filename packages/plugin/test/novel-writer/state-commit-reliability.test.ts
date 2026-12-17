@@ -175,8 +175,8 @@ describe("commitState 可靠性", () => {
 
     const logsBefore = db.select().from(NovelStateLogTable).all().length
 
-    // 失败注入：chapter_summary 指向不存在章节，物化视图写入触发外键约束
-    // （角色重复主键注入已随 agent-background-job-recovery D5 的幂等修复失效）
+    // 失败注入：foreshadowing 指向不存在章节，物化视图写入触发外键约束
+    // （chapter_summary 已改用工具参数 chapter_id 作为权威归属，不再接受外部错章号）
     await expect(
       commitState(NOVEL, CHAPTER, [
         {
@@ -186,10 +186,10 @@ describe("commitState 可靠性", () => {
           data: { chapter_id: CHAPTER, summary: "应被回滚", key_events: [] },
         },
         {
-          fact_type: "chapter_summary",
+          fact_type: "foreshadow",
           action: "create",
-          entity_id: "cs-rollback-2",
-          data: { chapter_id: "ch-nonexistent", summary: "触发外键失败", key_events: [] },
+          entity_id: "fs-rollback",
+          data: { content: "触发外键失败", state: "planted", planted_chapter_id: "ch-nonexistent" },
         },
       ]),
     ).rejects.toThrow()

@@ -13,6 +13,7 @@ import { join } from "path"
 import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import {
+  ChapterTable,
   getDb,
   NovelTable,
   SessionNovelTable,
@@ -75,6 +76,19 @@ describe("novel-writer 会话归属继承", () => {
       .insert(StoryArcTable)
       .values({ id: "arc-b", novel_id: "novel-b", arc_type: "narrative", title: "B书主线", status: "active" })
       .run()
+    await getDb(projectDir)
+      .insert(ChapterTable)
+      .values({
+        id: "chapter-b",
+        novel_id: "novel-b",
+        title: "B书第一章",
+        content: "B书正文",
+        word_count: 4,
+        status: "draft",
+        order: 1,
+        outline: "",
+      })
+      .run()
 
     const requested: string[] = []
     const tools = createWritingTools(parentChainSession({ [CHILD_SESSION_ID]: PARENT_SESSION_ID }, requested))
@@ -85,6 +99,30 @@ describe("novel-writer 会话归属继承", () => {
 
     // 工具解析到父会话绑定的 B 书：返回 B 书结构线，而非「未找到当前小说项目」
     expect(outputOf(result)).toContain("B书主线")
+    expect(outputOf(await tools.list_chapters.execute({}, toolCtx(CHILD_SESSION_ID)))).toContain("B书第一章")
+    expect(
+      outputOf(await tools.read_chapter_content.execute({ chapter_number: 1 }, toolCtx(CHILD_SESSION_ID))),
+    ).toContain("B书正文")
+    const technique = await tools.save_chapter_techniques.execute(
+      {
+        chapter_number: 1,
+        techniques: [
+          {
+            name: "继承绑定技法",
+            principle: "用具体动作和短问句制造悬念",
+            instruction: "先写人物推门动作，再写屋内异常，最后用一句短问句收束场景。",
+            scene_types: ["general"],
+            level: "paragraph",
+            evidence: [{ excerpt: "B书正文", annotation: "正文原句" }],
+            common_misuse: "只写抽象情绪，没有动作与场景细节",
+            scope: "general",
+          },
+        ],
+      },
+      toolCtx(CHILD_SESSION_ID),
+    )
+    const techniqueResults = technique.metadata?.results as Array<{ action: string }>
+    expect(techniqueResults[0]?.action).toBe("created")
     expect(await getNovelForSession(CHILD_SESSION_ID, projectDir)).toBe("novel-b")
     const rows = await getDb(projectDir)
       .select({ id: SessionNovelTable.id })

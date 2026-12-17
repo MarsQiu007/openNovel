@@ -8,6 +8,8 @@
  * AI 拆章队列自动调度，不参与默认 agent 轮换。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 const CUTTER_PROMPT = `# 角色定位
 
 你是 AI 拆章的组章器（Cutter）。你没有任何工具可用，唯一产出是一个 JSON 对象：根据执行器给定的边界模式，输出章题、章内分段点与理由；仅在可选边界（selectable）模式下才选择章末句号。
@@ -56,9 +58,7 @@ export const cutterAgent = {
   // subagent：出现在智能体设置中可配模型；通常由 AI 拆章队列自动调度
   hidden: false as const,
   // 先 deny *：组章会话 materialize 后工具集合精确为空，权限继承不扩大组章能力
-  permission: {
-    "*": "deny",
-  } as const,
+  permission: pluginPermissions({ base: "deny" }),
   prompt: CUTTER_PROMPT,
   options: {} as Record<string, unknown>,
 }

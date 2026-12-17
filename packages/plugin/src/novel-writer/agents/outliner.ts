@@ -5,26 +5,41 @@
  * 引用大纲系统（outline.ts）、上下文快照（context.ts）。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 export const outlinerAgent = {
   name: "outliner",
   description: "大纲生成 agent。从上下文快照中分析当前状态，生成章节创作意图，规划场景编排、角色焦点和剧情推进方向。",
   mode: "subagent" as const,
   category: "creation" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量执行仅 director/pipeline 可用
-    code_mode: "deny",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    read_chapter_outline: "allow",
-    assemble_context_snapshot: "allow",
-    generate_chapter_outline: "allow",
-    recall_history: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "assemble_context_snapshot",
+      "check_novel_settings",
+      "generate_chapter_outline",
+      "generate_volume_outline",
+      "get_hook_stats",
+      "list_chapters",
+      "list_settings",
+      "list_story_arcs",
+      "read_chapter_content",
+      "read_chapter_outline",
+      "read_outline",
+      "read_setting",
+      "recall_history",
+      "search_chapters",
+      "search_settings",
+      "search_techniques",
+    ],
+    core: {
+      browser: "deny",
+      code_mode: "deny",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+    },
+  }),
   prompt: `你是一位资深小说大纲策划师，专门负责从上下文快照中生成章节创作意图。
 
 ## 你的职责

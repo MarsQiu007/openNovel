@@ -9,6 +9,8 @@
  * 按章节补齐来源并同名合并），不走审阅收件箱。
  */
 
+import { pluginPermissions } from "./permissions.js"
+
 const CLEANER_PROMPT = `# 角色定位
 
 你是 AI 拆章的清洗修复器（Cleaner）。你没有任何工具可用，唯一产出是一个 JSON 对象：单读一次章全文，完成修复后全文、修复对照、设定抽取、技法候选四项产出。
@@ -85,9 +87,7 @@ export const cleanerAgent = {
   // subagent：出现在智能体设置中可配模型；通常由 AI 拆章队列自动调度
   hidden: false as const,
   // 先 deny *：清洗会话 materialize 后工具集合精确为空，权限继承不扩大清洗能力
-  permission: {
-    "*": "deny",
-  } as const,
+  permission: pluginPermissions({ base: "deny" }),
   prompt: CLEANER_PROMPT,
   options: {} as Record<string, unknown>,
 }

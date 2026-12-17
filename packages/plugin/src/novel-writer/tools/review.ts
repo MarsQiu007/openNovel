@@ -24,6 +24,10 @@ import { recordMetricsBatch } from "../evaluate/metrics.js"
 import { resolveSessionNovel } from "./session-novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 
+const ContinuityDimensionSchema = Schema.Literals(CONTINUITY_DIMENSIONS).annotate({
+  description: "维度名称，必须是评审维度清单中的精确名称",
+})
+
 // 注意：Schema.mutable 仅放宽解码类型的只读修饰（novel-store 层入参要求可变数组），运行时行为与 Schema.Array 一致。
 export function createReviewTools(deps: { session: SessionDomain }) {
   return {
@@ -79,7 +83,7 @@ export function createReviewTools(deps: { session: SessionDomain }) {
         dimensions: Schema.mutable(
           Schema.Array(
             Schema.Struct({
-              dimension: Schema.String.annotate({ description: "维度名称（必须是评审维度清单中的名称）" }),
+              dimension: ContinuityDimensionSchema,
               status: Schema.Literals(["PASS", "WARN", "FAIL"]).annotate({ description: "该维度审计结果" }),
               detail: Schema.String.annotate({
                 description: "具体说明（PASS 说明通过原因，WARN 指出潜在风险，FAIL 指出具体矛盾）",

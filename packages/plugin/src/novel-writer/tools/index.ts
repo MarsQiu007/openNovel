@@ -8,7 +8,7 @@ import type { SessionDomain } from "../../v2/effect/session.js"
 import { createAnnotationsTools } from "./annotations.js"
 import { createArcsTools } from "./arcs.js"
 import { cascadeTools } from "./cascade.js"
-import { chapterTools } from "./chapter.js"
+import { createChapterTools } from "./chapter.js"
 import { charactersTools } from "./characters.js"
 import { createCleanupTools } from "./cleanup.js"
 import { contextTools } from "./context.js"
@@ -25,13 +25,13 @@ import { createReviewTools } from "./review.js"
 import { settingsTools } from "./settings.js"
 import { settingsOpsTools } from "./settings-ops.js"
 import { stateTools } from "./state.js"
-import { techniqueTools } from "./technique.js"
+import { createTechniqueTools } from "./technique.js"
 import { versionsTools } from "./versions.js"
 
 /** 聚合全部写作工具：14 域（settings 拆查询/操作两文件，cleanup 含落库与查询）。 */
 export function createNovelWriterTools(deps: { session: SessionDomain }) {
   return {
-    ...chapterTools,
+    ...createChapterTools(deps),
     ...charactersTools,
     ...createOutlineTools(deps),
     ...contextTools,
@@ -51,7 +51,7 @@ export function createNovelWriterTools(deps: { session: SessionDomain }) {
     ...createAnnotationsTools(deps),
     ...createCleanupTools(deps),
     ...createMiscTools(deps),
-    ...techniqueTools,
+    ...createTechniqueTools(deps),
     ...evaluateTools,
   }
 }

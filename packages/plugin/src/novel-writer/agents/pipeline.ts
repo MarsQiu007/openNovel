@@ -11,6 +11,7 @@
  */
 
 import { FEEDBACK_INTENT_AUDITOR_PROMPT, FEEDBACK_INTENT_DISPATCHER_PROMPT, FEEDBACK_INTENT_EXECUTOR_PROMPT } from "./feedback-intent.js"
+import { pluginPermissions } from "./permissions.js"
 
 export const pipelineAgent = {
   name: "pipeline" as const,
@@ -18,37 +19,66 @@ export const pipelineAgent = {
     "小说写作流水线执行 agent。执行完整的8步写作流程：读取大纲->组装上下文->生成正文->连续性审计->自动修订->状态验证->状态提交->推进下一章。通过 subagent 工具调度 @writer/@reviser/@auditor/@observer/@reflector 子 agent，通过确定性工具执行其他步骤。",
   mode: "subagent" as const,
   category: "orchestration" as const,
-  permission: {
-    "*": "allow",
-    // 浏览器工具族仅 research 代理可用（目录过滤与执行授权双保险）
-    browser: "deny",
-    // code_mode 批量脚本执行（流水线内批量校验/统计）
-    code_mode: "allow",
-    read: "allow",
-    list: "allow",
-    glob: "allow",
-    grep: "allow",
-    subagent: "allow",
-    read_chapter_outline: "allow",
-    assemble_context_snapshot: "allow",
-    record_technique_feedback: "allow",
-    save_technique: "allow",
-    search_techniques: "allow",
-    confirm_techniques: "allow",
-    check_continuity: "allow",
-    check_settings_consistency: "allow",
-    validate_state_delta: "allow",
-    commit_state_delta: "allow",
-    read_chapter_content: "allow",
-    commit_observer_delta: "allow",
-    advance_chapter: "allow",
-    // 模式分支：review 模式置 pending_review、auto 模式置 final
-    update_chapter: "allow",
-    // 驳回后重写指定章节
-    revise_chapter: "allow",
-    // 手动触发卷级汇总（如全书最后一卷完结、自动机制覆盖不到时）
-    volume_rollup: "allow",
-  } as const,
+  permission: pluginPermissions({
+    plugins: [
+      "advance_chapter",
+      "assemble_context_snapshot",
+      "cascade_execute",
+      "cascade_list_pending",
+      "cascade_resolve",
+      "cascade_status",
+      "check_continuity",
+      "check_novel_settings",
+      "check_project_config",
+      "check_relationships",
+      "check_settings_consistency",
+      "commit_observer_delta",
+      "commit_state_delta",
+      "confirm_techniques",
+      "create_relationship",
+      "editorial_review",
+      "foreshadow_resolve",
+      "impact_plan",
+      "impact_semantic_review",
+      "list_chapter_reviews",
+      "list_chapter_versions",
+      "list_chapters",
+      "list_conflicts",
+      "list_novels",
+      "list_pending_settings",
+      "list_settings",
+      "list_story_arcs",
+      "manage_characters",
+      "plan_story_arc",
+      "read_chapter_content",
+      "read_chapter_outline",
+      "read_chapter_version",
+      "read_outline",
+      "read_setting",
+      "record_arc_beat",
+      "record_technique_feedback",
+      "revise_chapter",
+      "save_technique",
+      "search_settings",
+      "search_techniques",
+      "submit_chapter_review",
+      "update_chapter",
+      "update_setting",
+      "validate_state_delta",
+      "volume_rollup",
+      "write_chapter",
+    ],
+    ask: ["cascade_execute", "impact_semantic_review"],
+    core: {
+      browser: "deny",
+      code_mode: "allow",
+      read: "allow",
+      list: "allow",
+      glob: "allow",
+      grep: "allow",
+      subagent: "allow",
+    },
+  }),
 
   prompt: `你是 OpenNovel 的写作流水线执行 Agent（pipeline）。你的唯一职责是按顺序执行8步写作流水线，生成一个完整的章节。
 
@@ -200,11 +230,11 @@ dispatch 前先执行反馈编译：
 3. reflector 返回校验结果：
    - 如果 status 为 "fail" -> 重新 dispatch @observer（传入 errors 信息，要求修正）-> 再 dispatch @reflector
    - 仍然 fail -> 停止，报告"状态校验失败，需人工检查 observer 输出"
-   - 如果 status 为 "pass" -> 记住 reflector 返回的 delta JSON，进入步骤 7
+   - 如果 status 为 "pass" -> 记住 reflector 返回的 delta 数组（\`delta\` 字段），进入步骤 7
 
 ### 步骤 7：sync - 提交状态变更
-调用 \`commit_observer_delta\` 工具，传入 novel_id、chapter_id 和 reflector 校验通过的 delta JSON。
-- 失败 -> 重试一次。仍失败 -> 停止，报告"状态提交失败"，不继续步骤 8
+调用 \`commit_observer_delta\` 工具，传入 novel_id、chapter_id 和结构化 \`delta\` 数组（直接传数组值，禁止把数组再次字符串化或重新包成对象；兼容旧参数 delta_json）。
+- 失败 -> 按校验错误指出的条目和字段修正后重试一次。仍失败 -> 停止，报告"状态提交失败"，不继续步骤 8
 - 成功 -> **必须**把 commit_observer_delta 返回的元数据里的「候选区待审阅 N 条」和「冲突标注 N 条」原文提取出来，纳入步骤 8 之后的「完成报告」。如果 report.pending 列表非空，再**追加一次** \`list_pending_settings\` 工具调用，列出本章节 observer 提的具体候选（display_title + candidate_type + type_strength/importance 标签），把列表追加到报告中——方便 director 在用户界面引导用户 review
 - 进入步骤 8
 
