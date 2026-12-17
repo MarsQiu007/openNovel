@@ -27,15 +27,20 @@
 - [x] 4.1 运行 `openspec validate agent-tool-reliability --strict`，修复全部错误与警告。
 - [x] 4.2 运行 `packages/core` 权限/插件宿主聚焦测试与 `packages/plugin` 工具可靠性聚焦测试，确认跨工具链路（权限、delta、Schema、会话归属）集成通过，并记录验证输出。
 
-### 集成验证记录
+### 集成验证与人工冒烟记录
 
 - `openspec validate agent-tool-reliability --strict`：通过。
-- `packages/core`：`bun typecheck` 通过；`test/permission.test.ts`、`test/plugin/tool.test.ts` 共 38 项通过、0 失败。
-- `packages/plugin`：`bun typecheck` 通过；权限、状态提交、设定 Schema、章节归属、技法、评审与 arc-rebuild gate 等 19 个聚焦测试文件共 210 项通过、0 失败。
-- 仓库根 `bunx oxlint`（全部改动 TypeScript 文件）：0 error、338 条 warning（多为既有 Drizzle/any 风格告警）。
+- 真实 V2 会话级人工冒烟（`SessionV2` + `PluginHost` + `novel-writer-v2` + 假 LLM + SQLite）5/5 通过、73 个断言：覆盖插件权限提示与 always allow、精确 deny、`arc_rebuild` / `organize_settings.apply` 子操作审批、observer 结构化 delta 与章节回填、多书会话绑定与章节序号技法入库、设定 Schema 与删除指引、评审维度枚举。
+- 聚焦回归：`test/permission.test.ts`、`test/plugin/tool.test.ts` 38 项通过；插件 19 个聚焦测试文件 210 项通过；均为 0 失败。
+- 全量回归：仓库根 `bun turbo typecheck` 31/31 成功；`packages/core` 1507 通过、7 跳过、0 失败；`packages/plugin` 1616 通过、0 失败；仓库根 `bunx oxlint packages/core packages/plugin` 0 error（1860 条既有风格 warning）。
+
+## Implementation Commits
+
+- `baa907b028` `fix(core): 恢复 V2 插件工具精确权限闸门`
+- `3ed5b15211` `fix(plugin): 加强写作工具输入契约与归属解析`
 
 ## Workflow follow-up
 
-- 等待用户完成人工冒烟验收：权限提示与 always allow、observer delta 提交、多书项目会话绑定读取/更新、设定 Schema 错误提示、章节序号技法入库与评审维度校验。
-- 人工验收通过后执行全量回归：仓库根 `bun turbo typecheck`、受影响包全量 `bun test`、oxlint。
-- 汇总 `OpenSpec-Change: agent-tool-reliability` 实现提交，写入 `## Implementation Commits`，运行 validate → sync specs → archive，ff-only 合并 `main`、推送并确认 GitHub Actions（generate / typecheck / test）全绿，最后清理分支与工作树。
+- [x] 完成真实 V2 会话级人工冒烟与全量回归（验证记录见上）。
+- 分支 `tool-reliability`，实现提交均带 `OpenSpec-Change: agent-tool-reliability` trailer（2 个实现提交）。
+- 待执行 validate → sync specs → archive → ff-only 合并 `main` 并推送；确认 GitHub Actions（generate / typecheck / test）全绿后清理本地/远端分支与工作树。
