@@ -66,8 +66,16 @@
 - 0cfa8dd8eb feat(plugin): 打通技法自动预选与按需激活
 - 68f8b0dbc3 feat(opennovel): 支持技法导入书级归属并对齐端到端验收
 
+### 归档后收尾修复
+
+- `50b5464bb8` `fix(core): 对齐 novel-writer 工具数量断言至 111`——新增 `read_technique`/`activate_techniques` 后 novel-writer 注册工具由 109 增至 111，`packages/core/test/plugin/novel-writer.test.ts` 的固定数量断言未同步导致 CI `test` 的 unit 失败；同步更新断言与 `permissions.ts` 工具数量注释。
+
 ## Workflow follow-up
 
 - 完成人工冒烟验收后再执行推送前全量质量门（全仓 `bun turbo typecheck`、受影响包全量测试；若触碰 HttpApi 则运行 `packages/opennovel` 的 httpapi 练习器）。
-- 收集带 `OpenSpec-Change: technique-retrieval` 的实现提交并写入 `tasks.md` 的 Implementation Commits，运行 strict validate、同步主 specs 后归档。
+- 收集带 `OpenSpec-Change: technique-retrieval` 的实现提交并写入 `tasks.md` 的 Implementation Commits（3 个实现提交，另有 1 个归档后收尾修复提交 `50b5464bb8`），运行 strict validate、同步主 specs 后归档。
 - 核对 `import-continuation-consistency` 的归档状态：若其先落地，先用本变更 delta 改写其新增的 `流水线注入指引与缺省配置一致` requirement 为“运行时自动预选 + pipeline 可调整 + 显式关闭 shadow”，再合并 `technique-injection`/`technique-library` 的其他 requirement，避免两套注入规则并存。
+- 已完成（2026-12-18）：全量质量门 `bun turbo typecheck` 31/31；`packages/plugin` 1661 pass、`packages/novel-store` 373 pass、`packages/server` 250 pass、`packages/core` 1507 pass（7 skip）、`packages/opennovel` 全量分片 4/4 通过、`test:technique-e2e` 3 pass；根 `bun run lint` 0 error；`openspec validate --specs` 118 passed。
+- 已 ff-only 合并至 `main` 并推送（`0bf7af4487`，归档后收尾修复 `50b5464bb8`）；GitHub Actions 在 `50b5464bb8` 全绿：`generate` 50219175282、`typecheck` 50219175470、`test` 50219175370（5 jobs 全部成功）、`CodeQL` 50219175155。
+- 首轮 `test`（`0bf7af4487`）的 unit 失败仅因工具数量断言未随本变更新增的 `read_technique`/`activate_techniques` 同步（109→111），归档后收尾修复 `50b5464bb8` 后复跑全绿；本地 `technique-retrieval` 分支已删除，`git fetch --prune` 后工作树干净。
+- `import-continuation-consistency` 仍未归档：协调不变量已记录在 `design.md` D3，其归档前须先把 `流水线注入指引与缺省配置一致` 改写为“运行时自动预选 + pipeline 可调整 + 显式关闭 shadow”，再与本次已同步的主规格对齐。
