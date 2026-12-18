@@ -104,7 +104,7 @@
   - 从 `memory_injection_snapshot` 移除独立的 `techniques` payload/生成路径，不再按 `verified` 生成第二套技巧卡；该表保留给其他四类记忆卡（如未来消费），统一检索直接输出到快照。删除 `buildTechniqueCards` 的独立过滤及对应旧测试，避免死路径与 `verified`-only 旁路。
   - `writer.ts` 中以“记忆注入包包含技巧卡”为依据的旧提示词同步改为真实消费路径。
 - 快照输出明确区分“候选（未激活，不得直接当成 writer 指令）”与“推荐/已激活技法卡（可交付 writer/reviser）”，移除注入开启时仍打印 `shadow mode` 的矛盾表述。
-- 兼容冲突处理：`import-continuation-consistency` 中已新增的 `流水线注入指引与缺省配置一致` 要求流水线必须执行确认后再注入，这与本设计的自动预选保底冲突。实施顺序为先检查其归档状态；若已归档，先以本变更的 `technique-injection` delta 改写该 requirement，再实施自动预选；不得同时保留“必须确认才可见”与“未确认仍有默认推荐”两种规则。
+- 兼容冲突处理：`import-continuation-consistency` 中已新增的 `流水线注入指引与缺省配置一致` 要求流水线必须执行确认后再注入，这与本设计的自动预选保底冲突。2026-12-18 核对：其实现代码已合入 main，但 change 尚未归档（8.2 仍等待人工验收），因此本分支不修改其他 change 的提案工件。合并不变量：若它先于本变更归档，归档前必须将该 ADDED requirement 改写为“运行时自动预选 + pipeline 可调整 + 显式关闭才 shadow”；若本变更先归档，后续归档它时必须按本变更主规格重写该 requirement，MUST NOT 并存“必须确认才可注入”与“未确认仍有默认推荐”两种规则。
 
 ### D4：按需工具与激活集合
 
