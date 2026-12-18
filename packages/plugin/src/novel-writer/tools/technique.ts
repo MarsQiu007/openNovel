@@ -200,7 +200,15 @@ async function executeTechniqueActivation(
     return {
       title,
       output: "当前项目处于技法 shadow 模式，本轮不建立或提供可用于写作的技法激活指导。",
-      metadata: { shadow_mode: true, active_count: 0, active_ids: [], injected: 0, injected_ids: [] },
+      metadata: {
+        shadow_mode: true,
+        active_count: 0,
+        active_ids: [],
+        active_technique_count: 0,
+        active_technique_ids: [],
+        injected: 0,
+        injected_ids: [],
+      },
     }
   }
   const db = getDb(ctx.directory)
@@ -252,6 +260,8 @@ async function executeTechniqueActivation(
       mode,
       active_count: result.activeIds.length,
       active_ids: result.activeIds,
+      active_technique_count: result.activeIds.length,
+      active_technique_ids: result.activeIds,
       injected: result.entries.length,
       injected_ids: result.activeIds,
       trimmed_ids: result.trimmedIds,
@@ -848,6 +858,8 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
           trimmed_ids,
           active_count: 0,
           active_ids: [],
+          active_technique_count: 0,
+          active_technique_ids: [],
           shadow_mode: false,
         },
       }

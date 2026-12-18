@@ -121,36 +121,3 @@ describe("assembleSnapshot 双闸门接入", () => {
   })
 
 })
-describe("resolveChapterContentNature", () => {
-  test("adult 原样通过，其余一律 general（从紧）", () => {
-    expect(resolveChapterContentNature("adult")).toBe("adult")
-    expect(resolveChapterContentNature(undefined)).toBe("general")
-    expect(resolveChapterContentNature("general")).toBe("general")
-    expect(resolveChapterContentNature("nsfw")).toBe("general")
-  })
-})
-
-describe("assembleSnapshot 双闸门接入", () => {
-  test("书库有 adult 技法但未传参数：adult 不进候选", async () => {
-    await seedNovelWithAdultTechnique()
-    const snapshot = await assembleSnapshot("novel-1", 0, dir)
-    const names = snapshot!.techniques.map((t) => t.entry.name)
-    expect(names).toContain("通用技法")
-    expect(names).not.toContain("受限技法")
-  })
-
-  test("书级 general 时即使传 content_nature=adult：adult 仍不进候选", async () => {
-    await seedNovelWithAdultTechnique("general")
-    const snapshot = await assembleSnapshot("novel-1", 0, dir, "adult")
-    const names = snapshot!.techniques.map((t) => t.entry.name)
-    expect(names).not.toContain("受限技法")
-  })
-
-  test("书级 adult 且传 content_nature=adult：双闸门通过，adult 进候选", async () => {
-    await seedNovelWithAdultTechnique("adult")
-    const snapshot = await assembleSnapshot("novel-1", 0, dir, "adult")
-    const names = snapshot!.techniques.map((t) => t.entry.name)
-    expect(names).toContain("受限技法")
-  })
-
-})
