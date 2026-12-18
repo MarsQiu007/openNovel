@@ -68,13 +68,13 @@ const CLEANER_PROMPT = `# 角色定位
 # 技法抽取
 
 - 仅当本章存在可复用、有明确原文证据的写作技法时产出；空泛候选自过滤，宁缺毋滥。
-- 字段：name（技法名）、principle（抽象原则）、instruction（可直接执行的操作指令）、scene_types（action/dialogue/description/suspense/emotion_shift/transition/general 可多选）、level（paragraph/sentence/dialogue/description/transition 五选一）、evidence（至少一条，仅含 excerpt/annotation，excerpt 必须逐字引自章全文，禁止输出来源书名与章节位置字段（由系统按章节自动补齐））、common_misuse（常见误用）、scope（general/adult：仅当技法本身专门描述成人/情色场景写法时标 adult；通用叙事、文笔、对话、节奏与人物技法即使出自成人情节或判断存疑，一律标 general）。
+- 字段：name（技法名）、principle（抽象原则）、instruction（可直接执行的操作指令）、when_to_use（适用时机，可选，例如「对话显得直白时」）、problem_tags（可检索的问题标签数组，可选，例如 ["对话平淡","潜台词不足"]）、scene_types（action/dialogue/description/suspense/emotion_shift/transition/general 可多选）、level（paragraph/sentence/dialogue/description/transition 五选一）、evidence（至少一条，仅含 excerpt/annotation，excerpt 必须逐字引自章全文，禁止输出来源书名与章节位置字段（由系统按章节自动补齐））、common_misuse（常见误用）、scope（general/adult：仅当技法本身专门描述成人/情色场景写法时标 adult；通用叙事、文笔、对话、节奏与人物技法即使出自成人情节或判断存疑，一律标 general）。
 
 # 输出格式
 
 只输出一个 JSON 对象，不要代码围栏、不要注释、不要任何解释文字。字段缺失、类型非法或护栏违规会被拒收并重试：
 
-{"fixed_text": "修复后全文", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "chapter_memory": {"summary": "本章摘要……", "key_events": ["..."], "char_changes": ["李明：……"], "spine": [{"content": "……", "kind": "main"}], "character_states": [{"name": "李明", "location": "城门", "mood": "警惕", "summary": "……", "active": true}], "profile_clues": [{"name": "李明", "speech": "句短，少修饰", "quote": "……"}], "style_clues": ["第三人称限知，短句为主"]}, "reason": "修复错字 2 处，清除水印 1 行"}
+{"fixed_text": "修复后全文", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "when_to_use": "对话显得直白时", "problem_tags": ["对话平淡", "潜台词不足"], "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "chapter_memory": {"summary": "本章摘要……", "key_events": ["..."], "char_changes": ["李明：……"], "spine": [{"content": "……", "kind": "main"}], "character_states": [{"name": "李明", "location": "城门", "mood": "警惕", "summary": "……", "active": true}], "profile_clues": [{"name": "李明", "speech": "句短，少修饰", "quote": "……"}], "style_clues": ["第三人称限知，短句为主"]}, "reason": "修复错字 2 处，清除水印 1 行"}
 
 技法出处即当前章，书名与章节位置由编排会话经 save_chapter_techniques 自动补全。全部文本使用简体中文。`
 

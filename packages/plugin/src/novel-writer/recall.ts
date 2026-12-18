@@ -31,6 +31,7 @@ import { assembleSnapshot } from "./context.js"
 import { applyBudget } from "./budget.js"
 import { compileSceneChecklist } from "./scene-constraints.js"
 import { recordMetrics, recordMetricsBatch } from "./evaluate/metrics.js"
+import type { TechniquePurpose } from "./technique.js"
 
 // ─── 类型定义 ───
 
@@ -570,9 +571,13 @@ export async function assembleWriterSnapshot(
   directory?: string | null,
   focus?: string,
   contentNature?: string,
+  purpose?: TechniquePurpose,
 ) {
   const db = getDb(directory)
-  const raw = await assembleSnapshot(novelId, chapterNumber, directory, contentNature)
+  const raw = await assembleSnapshot(novelId, chapterNumber, directory, contentNature, {
+    skipTechniques: true,
+    purpose,
+  })
   if (!raw) return null
 
   // 数据库优先读取章纲；旧项目为空时懒导入存量 Markdown 文件
@@ -695,6 +700,74 @@ export async function assembleWriterSnapshot(
   raw.chapterOutline = chapterOutline
   // 场景硬约束清单在预算裁剪前从完整章纲编译，保证清单完整（不参与裁剪）
   raw.sceneChecklist = chapterOutline ? compileSceneChecklist(chapterOutline) : null
+  // 技法检索必须在章纲解析之后执行：使用当前章节大纲/场景清单，不让整书 synopsis 决定场景类型。
+  try {
+    const { retrieveTechniques, recordShadowLog } = await import("./technique-store.js")
+    const { resolveBookContentNature, resolveChapterContentNature } = await import("./technique-nature.js")
+    const { inferChapterSceneTypes } = await import("./technique-retrieval.js")
+    const [currentChapter] = await db
+      .select({ title: ChapterTable.title, content: ChapterTable.content })
+      .from(ChapterTable)
+      .where(and(eq(ChapterTable.novel_id, novelId), eq(ChapterTable.order, chapterNumber)))
+      .limit(1)
+      .all()
+    const allowAdult =
+        (await resolveBookContentNature(directory, novelId)) === "adult" &&
+      resolveChapterContentNature(contentNature) === "adult"
+    const currentContent = currentChapter?.content ?? ""
+    const queryText =
+      purpose === "revise"
+        ? [focus?.trim(), currentContent.slice(-2000)].filter(Boolean).join("\n") || chapterOutline?.trim() || ""
+        : focus?.trim() || chapterOutline?.trim() || ""
+    const contextText =
+      purpose === "revise"
+        ? [focus?.trim() ?? "", chapterOutline ?? "", currentContent.slice(-4000)].filter(Boolean).join("\n")
+        : chapterOutline ?? ""
+    const sceneOutline =
+      purpose === "revise"
+        ? [chapterOutline ?? "", currentContent.slice(-4000), focus ?? ""].filter(Boolean).join("\n")
+        : (chapterOutline ?? "")
+    const sceneTypes = inferChapterSceneTypes(currentChapter?.title, sceneOutline, raw.sceneChecklist)
+    raw.techniques = await retrieveTechniques(
+      {
+        novelId,
+        query: queryText,
+        contextText,
+        sceneTypes,
+        purpose: purpose ?? "draft",
+        allowAdult,
+        limit: 8,
+      },
+      directory,
+      chapterNumber,
+    )
+    if (raw.techniques.length > 0) {
+      await recordShadowLog(
+        {
+          id: `shadow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          novelId,
+          chapterNumber,
+          sceneType: sceneTypes.join(","),
+          queryText: queryText.slice(0, 200),
+          retrievedTechniqueIds: raw.techniques.map((item) => item.entry.id),
+          retrievedTechniqueNames: raw.techniques.map((item) => item.entry.name),
+          createdAt: Date.now(),
+        },
+        directory,
+      )
+    }
+    if (directory) {
+      recordMetrics(
+        directory,
+        raw.techniques.length > 0
+          ? { domain: "c6-technique", key: "technique.retrieved", delta: raw.techniques.length, chapter: chapterNumber }
+          : { domain: "c6-technique", key: "technique.search.empty", delta: 1, chapter: chapterNumber },
+      )
+    }
+  } catch {
+    // 技法库不可用时静默降级，不影响其他上下文组装
+    raw.techniques = []
+  }
   // 自评价埋点：场景清单编译率与注入率（null = 章纲无关键场景段，清单进不了快照）
   if (directory && chapterOutline) {
     recordMetrics(directory, { domain: "c2-prompt-control", key: "scene.compile.checked", delta: 1, chapter: chapterNumber })

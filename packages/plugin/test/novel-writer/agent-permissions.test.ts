@@ -112,6 +112,36 @@ describe("novel-writer agent permissions", () => {
     expect(writerAgent.permission.manage_characters).toBe("allow")
   })
 
+  test("技法工具权限按角色最小化", () => {
+    for (const agent of [writerAgent, reviserAgent]) {
+      expect(agent.permission.search_techniques, agent.name).toBe("allow")
+      expect(agent.permission.read_technique, agent.name).toBe("allow")
+      expect(agent.permission.activate_techniques, agent.name).toBe("allow")
+      expect(agent.permission.save_technique, agent.name).toBe("deny")
+      expect(agent.permission.verify_technique, agent.name).toBe("deny")
+      expect(agent.permission.promote_technique, agent.name).toBe("deny")
+    }
+    expect(auditorAgent.permission.search_techniques).toBe("allow")
+    expect(auditorAgent.permission.read_technique).toBe("allow")
+    expect(auditorAgent.permission.record_technique_feedback).toBe("allow")
+    expect(auditorAgent.permission.activate_techniques).toBe("deny")
+    expect(auditorAgent.permission.confirm_techniques).toBe("deny")
+    expect(auditorAgent.permission.save_technique).toBe("deny")
+    expect(outlinerAgent.permission.search_techniques).toBe("allow")
+    expect(outlinerAgent.permission.read_technique).toBe("allow")
+    expect(outlinerAgent.permission.activate_techniques).toBe("deny")
+    expect(outlinerAgent.permission.confirm_techniques).toBe("deny")
+    expect(pipelineAgent.permission.search_techniques).toBe("allow")
+    expect(pipelineAgent.permission.read_technique).toBe("allow")
+    expect(pipelineAgent.permission.activate_techniques).toBe("allow")
+    expect(pipelineAgent.permission.confirm_techniques).toBe("allow")
+    expect(pipelineAgent.permission.save_technique).toBe("deny")
+    expect(pipelineAgent.permission.verify_technique).toBe("deny")
+    expect(pipelineAgent.permission.promote_technique).toBe("deny")
+    expect(directorAgent.permission.search_techniques).toBe("allow")
+    expect(directorAgent.permission.read_technique).toBe("allow")
+    expect(directorAgent.permission.save_technique).toBe("allow")
+  })
   test("browser 工具族仅 research 放行，其余写作 agent 显式 deny", () => {
     // browser deny 必须位于通配 "*" 之后（findLast 取最后匹配），对齐 generate_chapter_outline 先例
     for (const agent of [

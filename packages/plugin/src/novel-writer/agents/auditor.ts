@@ -95,23 +95,25 @@ const AUDITOR_PROMPT = `# 角色定位
 37. 称呼一致：角色称谓和称呼方式是否一致
 38. 书籍坐标泄漏：检查正文或对话中是否把 「第N章」「第N卷」「本章」「上一章」「下一章」 当作叙事记忆、故事时间或旁白说明使用（如"记得在第九章的时候""在第五章发生了什么"）。注意区分：如果剧情中角色真实阅读一本书并提及其中章节（如"他翻开古书，第五章的标题是……"），这是合法的书中书叙事，不算泄漏。如果用户明确要求元小说（角色意识到自己在小说中），也不算泄漏。仅在控制层坐标被用作故事层叙事内容时报告问题。
 
-# 技法使用评估（shadow mode）
+# 技法使用评估（注入模式 / shadow 模式）
 
-如果本次审计任务的输入中包含 \`retrieved_techniques\` 字段（shadow-mode 检索到的候选技法），你需要额外评估每条技法在本章正文中的运用情况：
+如果本次审计任务的输入中包含非空的 \`retrieved_techniques\` 数组，你需要额外评估每条技法在本章正文中的运用情况：
 
 1. 对照技法的 \`instruction\`，判断正文中是否有对应的运用痕迹
 2. 评估运用效果：0=未体现，0.5=部分体现但生硬，1=运用自然且效果显著
 3. 判断是否存在误用（技法用错了场景或产生反效果）
 
-**对每条技法，调用一次 \`record_technique_feedback\` 工具**，传入：
+**对传入数组中的每条技法，调用一次 \`record_technique_feedback\` 工具**，传入：
 - technique_id：技法 ID
 - chapter_id：当前章节 ID
 - score：上述评分（0-1）
 - was_used：正文是否实际运用了该技法（true/false）
 - comment：一句话评语
 
-如果输入中没有 \`retrieved_techniques\` 字段，跳过本节，不调用该工具。这是 shadow-mode 数据收集，不影响 38 维审计的 PASS/WARN/FAIL 结论。
-
+评估范围严格按调用方传递的 \`retrieved_techniques\`：
+- 注入开启时，数组只包含本轮激活集合（\`source="active"\`，含自动预选、pipeline 调整与 writer/reviser 按需增补）；只评估这些条目，MUST NOT 自行激活、检索或添加数组外的技法。
+- shadow 模式时，数组包含全部候选（\`source="shadow_candidate"\`）；同样逐条反馈，但该反馈不计入注入统计。
+- 如果输入中没有 \`retrieved_techniques\` 或数组为空，跳过本节，不调用该工具。技法评估是旁路质量反馈，不影响 38 维审计的 PASS/WARN/FAIL 结论。
 # 输出格式
 
 对每个维度输出一个审计结果，格式如下：
@@ -180,7 +182,6 @@ export const auditorAgent = {
   permission: pluginPermissions({
     plugins: [
       "check_novel_settings",
-      "confirm_techniques",
       "foreshadow_list",
       "list_chapter_reviews",
       "list_chapters",
@@ -190,9 +191,9 @@ export const auditorAgent = {
       "read_chapter_outline",
       "read_outline",
       "read_setting",
+      "read_technique",
       "recall_history",
       "record_technique_feedback",
-      "save_technique",
       "search_settings",
       "search_techniques",
       "submit_chapter_review",

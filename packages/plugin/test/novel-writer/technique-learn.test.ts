@@ -6,7 +6,7 @@ import { tmpdir } from "os"
 import type { TechniqueEntry, TechniqueLevel, TechniqueStatus } from "../../src/novel-writer/technique.js"
 import { saveTechnique, searchTechniques, confirmTechniques } from "../../src/novel-writer/technique-learn.js"
 import { upsertTechnique, listTechniques } from "../../src/novel-writer/technique-store.js"
-import { getDb, TechniqueTable } from "../../src/novel-writer/session-store.js"
+import { TechniqueTable } from "../../src/novel-writer/session-store.js"
 import { eq } from "drizzle-orm"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
 
@@ -33,7 +33,7 @@ function makeInput(overrides?: Partial<Parameters<typeof saveTechnique>[0]>) {
     level: "paragraph" as TechniqueLevel,
     evidence: [{ sourceTitle: "书A", sourceLocation: "第1章", excerpt: "他停下筷子", annotation: "停顿暗示拒绝" }],
     commonMisuse: "停顿过多导致拖沓",
-    scope: "adult" as const,
+    scope: "general" as const,
     ...overrides,
   }
 }
@@ -68,7 +68,7 @@ function runtimeInput(patch: Record<string, unknown>): Parameters<typeof saveTec
 describe("saveTechnique 本书单源", () => {
   test("scope=adult 落本书库（unverified/0.5）", async () => {
     const dir = mkdtempSync(join(tmpdir(), "learn-adult-"))
-    const result = await saveTechnique(makeInput({ name: "成人技法甲" }), undefined, dir)
+    const result = await saveTechnique(makeInput({ name: "成人技法甲", scope: "adult" }), undefined, dir)
     expect(result.action).toBe("created")
     const [entry] = await listTechniques(dir)
     expect(entry.name).toBe("成人技法甲")
@@ -166,7 +166,7 @@ describe("searchTechniques 本书检索", () => {
 
   test("返回过滤前计数 total/unverified", async () => {
     const dir = mkdtempSync(join(tmpdir(), "learn-search-counts-"))
-    await upsertTechnique(makeTechnique({ name: "本书已验证", status: "verified", scope: "adult" }), dir)
+    await upsertTechnique(makeTechnique({ name: "本书已验证", status: "verified", scope: "general" }), dir)
     await upsertTechnique(makeTechnique({ name: "本书未验证", sceneTypes: ["dialogue"] }), dir)
     const filtered = await searchTechniques({ status: "verified" }, dir)
     expect(filtered.count).toBe(1)
@@ -200,17 +200,17 @@ describe("confirmTechniques 本书确认", () => {
     expect(result.injected).toBe(0)
   })
 
-  test("确认后递增本书使用计数", async () => {
+  test("确认兼容入口只格式化，不递增使用计数", async () => {
     const dir = mkdtempSync(join(tmpdir(), "learn-confirm-"))
-    const entry = makeTechnique({ name: "本书确认技法", scope: "adult" })
+    const entry = makeTechnique({ name: "本书确认技法", scope: "general" })
     await upsertTechnique(entry, dir)
 
-    const result = await confirmTechniques([entry.id], dir)
+    const result = await confirmTechniques([entry.id], dir, { allowAdult: false })
     expect(result.injected).toBe(1)
     expect(result.section).toContain("写作技法指导")
     expect(result.section).not.toContain("通用库")
     const [after] = (await listTechniques(dir)).filter((item) => item.id === entry.id)
-    expect(after.usageCount).toBe(1)
+    expect(after.usageCount).toBe(0)
   })
 
   test("超预算时按匹配分裁剪", async () => {
@@ -225,7 +225,7 @@ describe("confirmTechniques 本书确认", () => {
             instruction: `${longInstruction}第${i}条变体`,
             confidence: 0.9 - i * 0.1,
             status: "verified",
-            scope: "adult",
+            scope: "general",
           }),
           dir,
         )
@@ -234,7 +234,7 @@ describe("confirmTechniques 本书确认", () => {
       const ids = all.map((entry) => entry.id)
       const result = await confirmTechniques(ids, dir)
       expect(result.injected).toBeLessThan(5)
-      expect(result.injected_ids[0]).toBe(all[0].id)
+      expect(result.injected_ids[0]).toBe(all.find((entry) => entry.name === "预算技法0")!.id)
     } finally {
       try {
         rmSync(dir, { recursive: true, force: true })

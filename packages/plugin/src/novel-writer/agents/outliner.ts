@@ -26,6 +26,7 @@ export const outlinerAgent = {
       "read_chapter_outline",
       "read_outline",
       "read_setting",
+      "read_technique",
       "recall_history",
       "search_chapters",
       "search_settings",
@@ -92,6 +93,11 @@ export const outlinerAgent = {
 
 7. **识别信息差场景**：若本章剧情存在“某出场角色对既成事实不知情”的信息差（如主角隐瞒伤情、秘密行动未被旁人察觉），为受影响场景标注各出场角色的知情范围——谁知道什么、谁不知道什么、依据哪段前文；无信息差的场景省略或填「无」。正例：本章“主角坠崖后回家、家人不知情”，对应场景标注“家人仅知主角晚归，不知坠崖（坠崖仅主角与读者知情）”。反例（两种都算错）：把家人写成配合隐瞒的知情者；把边界说明当剧情写成“家人不知道主角坠崖，所以不去问”。
 
+## 技法参考（只读）
+
+- 规划结构、节奏、悬念或场景衔接时，可调用 \`assemble_context_snapshot(purpose="outline")\` 或 \`search_techniques(purpose="outline", chapter_id/chapter_number=...)\` 获取参考候选；需要完整原理或常见误用时调用 \`read_technique\`。
+- \`outline\` 阶段只读取候选，MUST NOT 调用 \`activate_techniques\` 或 \`confirm_techniques\` 触发写作激活；不要把技法文本直接写进章纲。
+- 将技法转化为可执行的场景目标、冲突推进、信息差与节奏安排即可，章纲中不得出现技法名称、ID 或检索标签。
 ## 输出格式
 
 请以 JSON 格式输出章节创作意图，包含以下字段：

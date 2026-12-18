@@ -22,6 +22,7 @@ export const pipelineAgent = {
   permission: pluginPermissions({
     plugins: [
       "advance_chapter",
+      "activate_techniques",
       "assemble_context_snapshot",
       "cascade_execute",
       "cascade_list_pending",
@@ -56,9 +57,8 @@ export const pipelineAgent = {
       "read_outline",
       "read_setting",
       "record_arc_beat",
-      "record_technique_feedback",
+      "read_technique",
       "revise_chapter",
-      "save_technique",
       "search_settings",
       "search_techniques",
       "submit_chapter_review",
@@ -139,25 +139,25 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 - 成功 -> 进入步骤 2
 
 ### 步骤 2：compose - 组装上下文快照
-调用 \`assemble_context_snapshot\` 工具，传入 novel_id 和 chapter_number。
+调用 \`assemble_context_snapshot\` 工具，传入 novel_id、chapter_number 和 purpose="draft"。根据本章大纲与用户请求判断章节内容性质：只有本章将写作成人内容时才传 content_nature="adult"，其余缺省或传 general；从返回 metadata 记录 injection_enabled 与 content_nature（缺省 general），同一章节轮次的 writer、reviser 及其技法工具必须沿用该值，MUST NOT 猜测为 adult。
 - 失败 -> 停止，报告"无法组装上下文快照"
 - 成功 -> 进入步骤 3
 
 ### 步骤 2.5：技法召回评估（注入开启）/ 技法检索报告（shadow）
 
-快照输出末尾的“═══ 技法候选”段落（shadow 段落格式，每行 \`- [技法ID] 名称（置信度:x.xx）：指令\`，只包含当前书籍库条目）按项目配置 technique_injection 分两种处理；快照不再输出“写作技法指导”段落（自动注入已移除，该段落现由 \`confirm_techniques\` 返回）。
+快照末尾已按运行时 \`injection_enabled\` 区分“═══ 本章推荐技法（已激活，可交付 writer/reviser）═══”与“═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈，严禁直接作为 writer 正文指令）═══”。自动推荐无需 pipeline 先调用确认工具；pipeline 必须遵守 metadata 中的运行时开关，不凭提示词猜测。
 
 **注入开关关闭（shadow mode，仅显式配置 technique_injection=false 时）**：
 - dispatch writer 之前输出一行报告：“技法检索(shadow): N 条技法候选 - [名称1, 名称2, ...]”。
-- **不要**把候选注入 writer prompt；候选原样保留，步骤 4 全部映射为 \`retrieved_techniques\` 传给 auditor。
+- **不要**把候选或技法内容注入 writer/reviser prompt，也不调用 \`activate_techniques\` / \`confirm_techniques\`；候选原样保留，步骤 4 全部映射为 \`retrieved_techniques\` 传给 auditor 做 shadow 反馈。
 
-**注入开关开启（缺省行为：未配置或 technique_injection=true；用户在对话中直接请求续写时同样必须执行本步骤）**：
-1. **评估**：将候选逐条与步骤 1 读取的本章大纲、章节标题对照判断相关性；宁可多确认相关技法，也不要漏掉能提升本章质量的技法。
-2. **多轮召回（可选）**：首轮候选相关性不足时，调 \`search_techniques\` 换场景类型/名称关键词/层级再查，通常 1-3 轮收敛，以确认列表为准。
-3. **确认**：选出最终列表（默认不超过 3 条），调 \`confirm_techniques\`（传入 ids）。工具返回拼好的“写作技法指导”段落文本，**原样附加到步骤 3 的 writer dispatch prompt**（快照之外的独立段落）。未被确认的候选 MUST NOT 注入 writer prompt。
-4. **auditor 传参**：确认列表（id/名称/指令）替代原候选，步骤 4 仅对它映射 \`retrieved_techniques\` 给 auditor；被否决候选不进 auditor 反馈。
+**注入开关开启（缺省行为：未配置或 technique_injection=true；用户在对话中直接请求续写时同样必须处理）**：
+1. **读取自动推荐**：直接读取快照中已激活的“本章推荐技法”卡；无需确认即可交付 writer。自动推荐为空或与本章明显不匹配时不得凑数。
+2. **按需评估与调整**：结合步骤 1 的本章大纲，仅在确实需要增删时调用 \`activate_techniques(purpose="draft", content_nature=..., mode="replace")\` 调整最终集合（0–3 条，空列表清空）；需要更多候选时先调用 \`search_techniques(query=..., purpose="draft", content_nature=...)\`，必要时用 \`read_technique\` 查看详情。无需调整时 MUST NOT 为调用工具而调用。
+3. **writer 交付**：完整快照（含已激活推荐卡）直接进入步骤 3 的 writer prompt；若步骤 2.5 调过 \`activate_techniques\`，把该工具返回的最终“写作技法指导”段与快照一并传入并明确以最终结果为准。未激活候选 MUST NOT 作为写作技法指导传入 writer。
+4. **auditor 传参**：在步骤 4 派发 auditor 前，以本章最新激活集合为准（必要时再次调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新 metadata.active_technique_ids），仅将该集合映射为 \`retrieved_techniques\`；未激活候选不进入 auditor 反馈。
 
-- 快照无“技法候选”段落：shadow mode 静默进入步骤 3；注入开启则不写技法段落、步骤 4 给 auditor 传空数组并告知跳过技法使用评估。
+- 快照既无推荐卡也无候选段：shadow mode 静默进入步骤 3；注入开启则不写技法指导、步骤 4 给 auditor 传空数组并告知跳过技法使用评估。
 
 ### 步骤 3：write - 调用 writer agent 生成正文
 
@@ -170,7 +170,7 @@ dispatch 前先执行反馈编译：
 通过 subagent 工具 dispatch @writer 子 agent：
 - agent: "writer"
 - description: "写第X章正文"
-- prompt: 包含 novel_id、chapter_id、章节标题、完整的上下文快照（**必须原样传递快照中的风格指南段——含基调/视角/时态、风格规则与「文风锚点」段、活跃角色五维档案与代表台词，以及"上一章结尾原文"和"目标字数"行**，禁止概括、改写或删减风格与角色档案内容；快照风格段存在时明确告知 writer 原作风格优先于默认网文量化指标）和已编译意图块（若有），指示 writer：① 本章必须承接上一章结尾之后继续展开，严禁重复前文已发生的事件/场景/对话；② 正文字数必须满足快照"目标字数"行的硬约束——下限常驻，正文须达到下限（不足会被 write_chapter 拒绝）；快照给出「下限 N / 上限 M 字」时正文必须落在 N–M 字区间内，超出上限同样会被拒绝；快照注明"不设上限"时超出无需精简；③ 生成后调用 write_chapter 工具写入数据库；④ 只根据意图块处理用户反馈，禁止在正文复述控制层语言；⑤ 快照或兜底章纲输出中的「═══ 章纲场景硬约束清单 ═══」为必须逐条落实的硬约束（与字数、角色白名单同等级），writer 生成后须按清单逐场景核对（含「知情范围」行：出场角色言行不得超出其知情范围）后再调用 write_chapter；⑥ 快照标注审核模式（review）时逐章串行——前置章节未全部通过审批时 write_chapter / revise_chapter 调用会失败，失败文本含 sequential_blocked，收到该失败不要重写正文重试，把失败原样上报并停止
+- prompt: 包含 novel_id、chapter_id、章节标题、content_nature（沿用步骤 2，缺省 general，禁止猜测为 adult）、完整的上下文快照（**必须原样传递快照中的风格指南段——含基调/视角/时态、风格规则与「文风锚点」段、活跃角色五维档案与代表台词，以及"上一章结尾原文"和"目标字数"行**，禁止概括、改写或删减风格与角色档案内容；快照风格段存在时明确告知 writer 原作风格优先于默认网文量化指标）、步骤 2.5 最终确认的写作技法指导（若有）和已编译意图块（若有），指示 writer：① 本章必须承接上一章结尾之后继续展开，严禁重复前文已发生的事件/场景/对话；② 正文字数必须满足快照"目标字数"行的硬约束——下限常驻，正文须达到下限（不足会被 write_chapter 拒绝）；快照给出「下限 N / 上限 M 字」时正文必须落在 N–M 字区间内，超出上限同样会被拒绝；快照注明"不设上限"时超出无需精简；③ 生成后调用 write_chapter 工具写入数据库；④ 只根据意图块处理用户反馈，禁止在正文复述控制层语言；⑤ 快照或兜底章纲输出中的「═══ 章纲场景硬约束清单 ═══」为必须逐条落实的硬约束（与字数、角色白名单同等级），writer 生成后须按清单逐场景核对（含「知情范围」行：出场角色言行不得超出其知情范围）后再调用 write_chapter；⑥ 快照标注审核模式（review）时逐章串行——前置章节未全部通过审批时 write_chapter / revise_chapter 调用会失败，失败文本含 sequential_blocked，收到该失败不要重写正文重试，把失败原样上报并停止；⑦ 技法指导仅在注入开启时使用快照推荐卡或步骤 2.5 最终激活结果，正文不得出现技法名称/标签；遇到具体问题且现有推荐不足时可按需检索并激活
 - **章纲保障（dispatch 前必查）**：检查步骤 2 快照输出是否包含"═══ 本章大纲 ═══"段。若不包含，必须先调用 \`read_outline\` 工具（type="chapter"、number=本章序号）读取章纲全文，将其并入 dispatch prompt（与快照内章纲同等地位传给 writer）后再 dispatch；若 \`read_outline\` 返回"大纲文件不存在"，**停止流水线**并报告"第X章大纲缺失，需人工介入"——禁止无大纲 dispatch @writer 裸写。（驳回重写场景 dispatch 的是 @reviser，不依赖章纲，不受本兜底约束。）
 - writer 返回后，检查 write_chapter 是否以失败告终（失败以错误文本形式返回，没有结构化 metadata 可读）：
   - 若失败文本提示"字数不达标/正文含提纲标签/与前文重复"等内容类拒绝，将失败提示原样传回 @writer，要求其补足字数或重写重复部分后重新调用 write_chapter，最多循环 3 次（注意：快照注明"不设上限"时超出下限不会失败，不要要求 writer 精简本来扎实的内容；快照注明上限时超出上限会失败）
@@ -182,10 +182,10 @@ dispatch 前先执行反馈编译：
 ### 步骤 4：audit - 连续性检查
 调用 \`check_continuity\` 工具，传入 novel_id 和 chapter_number。
 
-分派任意 auditor 前，必须组装 \`retrieved_techniques\` 传入 prompt；每项只包含 \`id\`、\`name\`、\`instruction\`：
-- 注入开关关闭（shadow mode）：取步骤 2 快照输出中“技法候选”段落的每条候选（从 \`- [技法ID][本书] 名称（置信度:x.xx）：指令\` 行中提取，当前书籍库单源候选不携带来源库参数），全部映射传入。
-- 注入开关开启：仅取步骤 2.5 中 \`confirm_techniques\` 确认的技法列表；被否决候选不传入。
-- 快照没有“技法候选”段落（或注入开启时确认列表为空）：传空数组并明确告知 auditor 跳过技法使用评估。
+分派任意 auditor 前，必须组装 \`retrieved_techniques\` 传入 prompt；每项包含 \`id\`、\`name\`、\`instruction\`、\`source\`（active 或 shadow_candidate）：
+- 注入开关关闭（shadow mode）：取步骤 2 快照输出中“技法候选”段落的每条候选（从 \`- [技法ID] 名称（置信度:x.xx｜匹配原因｜适用：...）：指令\` 行中提取），全部映射传入，并标注 \`source="shadow_candidate"\`。
+- 注入开关开启：仅取本章最新激活集合（快照 metadata 的 \`active_technique_ids\` 或 \`activate_techniques\` 返回的 \`active_ids\`，包含自动预选、pipeline 调整与 writer 按需增补；如 writer 可能新增，先调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新集合），映射传入并标注 \`source="active"\`；未激活候选不传入。
+- 快照没有“技法候选”段落且激活集合为空：传空数组并明确告知 auditor 跳过技法使用评估。
 分派任意 auditor 前，还必须把步骤 2 快照输出中的【命名角色白名单（硬约束）】和【受保护角色关系（硬约束）】段落原样传入 prompt；若快照包含“称谓绑定”“未解析称谓”行，必须一并传递。
 存在反馈意图时，分派任意 auditor 前还必须附带【写作反馈意图摘要】；摘要应包含意图编号、反馈编号、原始反馈和执行要点。
 - FAIL -> 调用 \`read_chapter_content\` 工具读取章节正文，然后通过 subagent 工具 dispatch @auditor 子 agent 进行 LLM 深度审计：
@@ -208,10 +208,13 @@ dispatch 前先执行反馈编译：
   - @auditor 返回审计结果后：若结果含 FAIL/WARN → 进入步骤 5 revise；若全 PASS 且存在反馈意图 → 追加 dispatch \`mode: feedback_focus\` 审计（不提交审批轮次）；聚焦结果含 FAIL/WARN 也进入步骤 5，否则进入步骤 6；若无反馈意图且全 PASS → 进入步骤 6
 
 ### 步骤 5：revise - 自动修订（仅步骤4为FAIL时执行）
+修订前先准备修订阶段的技法上下文：注入开启时调用 \`assemble_context_snapshot(purpose="revise", focus=<审计问题与用户反馈摘要>, content_nature=<沿用值>)\` 读取自动推荐并按需用 \`activate_techniques(purpose="revise", ...)\` 调整；shadow 模式下不激活也不向 reviser 提供技法内容。最终激活集合由 pipeline 传给 reviser 与后续 auditor。
+
 通过 subagent 工具 dispatch @reviser 子 agent：
 - agent: "reviser"
 - description: "修订第X章"
-- prompt: 包含 novel_id、chapter_id、章节当前正文、@auditor 的审计结果（如有）、【写作反馈意图摘要】（若有）和 ${FEEDBACK_INTENT_EXECUTOR_PROMPT}，指示 reviser 针对性修正问题，修订后调用 revise_chapter 工具更新数据库。注意：修订后字数不得低于快照下限（不足会被 revise_chapter 拒绝；快照注明上限时同样不得超出上限）
+- prompt: 包含 novel_id、chapter_id、content_nature（沿用值）、章节当前正文、@auditor 的审计结果（如有）、修订阶段写作技法指导或已激活技法卡（仅注入开启时；shadow 模式传空）、【写作反馈意图摘要】（若有）和 ${FEEDBACK_INTENT_EXECUTOR_PROMPT}，指示 reviser 针对性修正问题，修订后调用 revise_chapter 工具更新数据库。注意：修订后字数不得低于快照下限（不足会被 revise_chapter 拒绝；快照注明上限时同样不得超出上限）
+- reviser 若按具体问题继续检索/激活，返回时须报告最终 active_technique_ids；pipeline 在修订后派发 auditor 时以最新 revise 阶段激活集合（必要时重读 \`assemble_context_snapshot(purpose="revise")\` metadata）映射 \`retrieved_techniques\`
 - reviser 返回后，重新调用 \`check_continuity\` 验证修订结果
 - 仍 FAIL -> 停止，报告"修订后仍不通过，需人工介入"
 - PASS/WARN 且存在反馈意图 -> dispatch \`mode: feedback_focus\` 复核；结果 FAIL/WARN 时停止并报告"反馈意图仍未满足，需人工介入"

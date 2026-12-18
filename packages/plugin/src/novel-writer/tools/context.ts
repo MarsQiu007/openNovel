@@ -7,11 +7,24 @@ import { lookupClosedThreads, lookupDormantCharacters, lookupPastVolumes, memory
 import { getHookStats } from "../hook-rotation.js"
 import { assembleWriterSnapshot, recallByQuery } from "../recall.js"
 import { performVolumeRollup } from "../rollup.js"
-import { buildMaintenanceReport, getDb, PLANNED_STALL_CHAPTER_THRESHOLD, VolumeTable } from "../session-store.js"
+import {
+  buildMaintenanceReport,
+  ChapterTable,
+  getDb,
+  PLANNED_STALL_CHAPTER_THRESHOLD,
+  readTechniqueInjection,
+  VolumeTable,
+} from "../session-store.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { resolveNovelId } from "./shared.js"
+import { activateTechniqueSet, hasActivationState, listActiveTechniqueEntries } from "../technique-activation.js"
+import { recordMetricsBatch } from "../evaluate/metrics.js"
+import { resolveBookContentNature, resolveChapterContentNature } from "../technique-nature.js"
+import { selectAutoRecommendedWithStats } from "../technique-retrieval.js"
+import { trimTechniquesToBudget } from "../technique-inject.js"
+import type { RetrievedTechnique } from "../technique.js"
 
 export const contextTools = {
   assemble_context_snapshot: defineTool({
@@ -29,16 +42,23 @@ export const contextTools = {
             "本章内容性质判断：仅当本书为成人内容书且本章将写作成人内容时才传 adult；缺省不传或传 general，成人技法候选不会出现",
         }),
       ),
+      purpose: Schema.optional(
+        Schema.Literals(["outline", "draft", "revise", "audit"]).annotate({
+          description: "当前任务阶段；默认 draft。outline/audit 只读取参考候选，不自动激活写作技法",
+        }),
+      ),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
       const novelId = await resolveNovelId(db, args.novel_id)
+      const purpose = args.purpose ?? "draft"
       const snapshot = await assembleWriterSnapshot(
         novelId,
         args.chapter_number,
         ctx.directory,
         args.focus,
         args.content_nature,
+        purpose,
       )
       if (!snapshot) {
         throw toolFailure(
@@ -47,9 +67,124 @@ export const contextTools = {
         )
       }
       const hookStats = await getHookStats(novelId, 10, ctx.directory)
+      const injectionEnabled = readTechniqueInjection(ctx.directory)
+      let activeTechniques: RetrievedTechnique[] = []
+      const isWritingPhase = purpose === "draft" || purpose === "revise"
+      if (injectionEnabled && isWritingPhase) {
+        const chapter = db
+          .select({ id: ChapterTable.id })
+          .from(ChapterTable)
+          .where(and(eq(ChapterTable.novel_id, novelId), eq(ChapterTable.order, args.chapter_number)))
+          .get()
+        if (chapter) {
+          const byId = new Map(snapshot.techniques.map((item) => [item.entry.id, item]))
+          const allowAdult =
+            (await resolveBookContentNature(ctx.directory, novelId)) === "adult" &&
+            resolveChapterContentNature(args.content_nature) === "adult"
+          if (await hasActivationState(novelId, chapter.id, purpose, ctx.directory)) {
+            const activeEntries = await listActiveTechniqueEntries(
+              novelId,
+              chapter.id,
+              ctx.directory,
+              purpose,
+              allowAdult,
+            )
+            const mapped = activeEntries.map(
+              (entry) => byId.get(entry.id) ?? { entry, matchScore: entry.confidence },
+            )
+            const budgeted = trimTechniquesToBudget(mapped)
+            activeTechniques = budgeted.kept
+            if (budgeted.trimmed.length > 0) {
+              await activateTechniqueSet(
+                {
+                  novelId,
+                  chapterId: chapter.id,
+                  purpose,
+                  ids: activeTechniques.map((item) => item.entry.id),
+                  mode: "replace",
+                  channel: "auto",
+                  allowAdult,
+                },
+                ctx.directory,
+              )
+              if (ctx.directory) {
+                recordMetricsBatch(ctx.directory, [
+                  {
+                    domain: "c6-technique",
+                    key: "technique.p7.trimmed",
+                    delta: budgeted.trimmed.length,
+                    chapter: args.chapter_number,
+                  },
+                ])
+              }
+            }
+          } else {
+            const auto = selectAutoRecommendedWithStats(snapshot.techniques, 3)
+            const recommended = auto.items
+            if (recommended.length > 0) {
+              const scoreById = Object.fromEntries(
+                snapshot.techniques.map((item) => [item.entry.id, item.matchScore]),
+              )
+              const activated = await activateTechniqueSet(
+                {
+                  novelId,
+                  chapterId: chapter.id,
+                  purpose,
+                  ids: recommended.map((item) => item.entry.id),
+                  mode: "replace",
+                  channel: "auto",
+                  allowAdult,
+                  scoreById,
+                },
+                ctx.directory,
+              )
+              if (activated.ok) {
+                const activeIds = new Set(activated.activeIds)
+                activeTechniques = recommended
+                  .filter((item) => activeIds.has(item.entry.id))
+                  .map((item) => byId.get(item.entry.id) ?? item)
+                if (ctx.directory) {
+                  recordMetricsBatch(ctx.directory, [
+                    {
+                      domain: "c6-technique",
+                      key: "technique.auto_selected",
+                      delta: activeTechniques.length,
+                      chapter: args.chapter_number,
+                    },
+                    ...(auto.trimmedByBudget + activated.trimmedIds.length > 0
+                      ? [
+                          {
+                            domain: "c6-technique",
+                            key: "technique.p7.trimmed",
+                            delta: auto.trimmedByBudget + activated.trimmedIds.length,
+                            chapter: args.chapter_number,
+                          },
+                        ]
+                      : []),
+                  ])
+                }
+              }
+            } else if (ctx.directory && auto.trimmedByBudget > 0) {
+              recordMetricsBatch(ctx.directory, [
+                {
+                  domain: "c6-technique",
+                  key: "technique.p7.trimmed",
+                  delta: auto.trimmedByBudget,
+                  chapter: args.chapter_number,
+                },
+              ])
+            }
+          }
+        }
+      }
       const { formatSnapshotToolOutput } = await import("../context.js")
-      // 技法一律 shadow 候选输出；注入由 pipeline 评估后调 confirm_techniques 计数
-      const { output, metadata } = formatSnapshotToolOutput(snapshot, hookStats)
+      const hideTechniques = !injectionEnabled && (ctx.agent === "writer" || ctx.agent === "reviser")
+      const { output, metadata } = formatSnapshotToolOutput(snapshot, hookStats, {
+        injectionEnabled,
+        activeTechniques,
+        hideTechniques,
+        contentNature: resolveChapterContentNature(args.content_nature),
+      })
       return { title: "assemble_context_snapshot", output, metadata }
     },
   }),

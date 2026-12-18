@@ -1,4 +1,4 @@
-/** 规范场景词表（唯一事实源）：technique-extract.ts 的 LLM prompt 与 context.ts inferSceneType 输出均已锚定这 7 值 */
+/** 规范场景词表（唯一事实源）：technique-extract.ts 的 LLM prompt 与 technique-retrieval.ts 的场景推断均锚定这 7 值。 */
 export const CANONICAL_SCENE_TYPES: readonly string[] = [
   "action",
   "dialogue",
@@ -52,6 +52,10 @@ export const LEVEL_CRITERIA = `层级回答"技法作用的最小文本单元"�
 export type TechniqueStatus = "unverified" | "verified" | "shadow" | "archived" | "retired"
 /** 内容性质：general=通用写法；adult=成人内容。仅用于召回闸门，不决定存储位置。 */
 export type TechniqueScope = "general" | "adult"
+/** 技法在写作流水线中的使用阶段。 */
+export type TechniquePurpose = "outline" | "draft" | "revise" | "audit"
+/** 可激活本轮的写作阶段（outline/audit 只读取参考候选）。 */
+export type TechniqueActivationPurpose = "draft" | "revise"
 
 export interface TechniqueEvidence {
   sourceTitle: string
@@ -69,6 +73,10 @@ export interface TechniqueEntry {
   level: TechniqueLevel
   evidence: TechniqueEvidence[]
   commonMisuse: string
+  /** 检索元数据：适用时机（旧数据可缺省）。 */
+  whenToUse?: string
+  /** 检索元数据：问题标签（旧数据可缺省）。 */
+  problemTags?: string[]
   confidence: number
   status: TechniqueStatus
   scope: TechniqueScope
@@ -77,12 +85,22 @@ export interface TechniqueEntry {
   lastUsedAt: number | null
   createdAt: number
   updatedAt: number
+  /** 书级归属（旧数据/管理面板条目可为空）。 */
+  novelId?: string | null
 }
 
 export interface TechniqueQuery {
   sceneType: string
   level?: TechniqueLevel
-  contextText: string
+  contextText?: string
+  /** 自然语言问题描述或检索查询（与 contextText 可同时存在）。 */
+  query?: string
+  /** 当前书；提供后只返回当前书与可安全兼容的旧归属行。 */
+  novelId?: string | null
+  /** 多场景并集；提供时覆盖单 sceneType 匹配。 */
+  sceneTypes?: string[]
+  purpose?: TechniquePurpose
+  chapterOrder?: number
   limit?: number
   minConfidence?: number
   /** 双闸门通过（书级与章节级均判 adult）时才为 true；缺省按 false 处理（从紧，过滤本书池 adult 条目） */
@@ -101,6 +119,14 @@ export interface TechniqueFeedback {
 export interface RetrievedTechnique {
   entry: TechniqueEntry
   matchScore: number
+  matchReason?: string
+  matchedScenes?: string[]
+  /** 具体场景精确命中（不含仅 general 通配）。 */
+  sceneExact?: boolean
+  /** 大纲/query 词项相关度（0-1）。 */
+  lexicalMatch?: number
+  /** problem_tags/when_to_use 命中度（0-1）。 */
+  problemMatch?: number
 }
 
 export interface ShadowLogEntry {

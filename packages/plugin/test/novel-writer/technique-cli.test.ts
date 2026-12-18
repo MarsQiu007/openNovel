@@ -1,15 +1,24 @@
 
-import { describe, test, expect, afterAll } from "bun:test"
+import { describe, test, expect, beforeAll, afterAll } from "bun:test"
 import { mkdtempSync, rmSync, existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { runTechniqueExtraction, importSeedTechniques, importExtractedTechniques } from "../../src/novel-writer/cli.js"
+import { closeDb, getDb, NovelTable } from "../../src/novel-writer/session-store.js"
 
 const workDir = mkdtempSync(join(tmpdir(), "technique-cli-"))
 const inputPath = join(workDir, "input.txt")
 const outputPath = join(workDir, "techniques.json")
 
+beforeAll(() => {
+  getDb(workDir)
+    .insert(NovelTable)
+    .values({ id: "novel-cli", title: "CLI技法书", genre: "科幻", synopsis: "", status: "draft" })
+    .run()
+})
+
 afterAll(() => {
+  closeDb(workDir)
   try {
     rmSync(workDir, { recursive: true, force: true })
   } catch {
@@ -36,6 +45,8 @@ describe("runTechniqueExtraction", () => {
               { sourceTitle: "input.txt", sourceLocation: "第一章", excerpt: "他停下了筷子", annotation: "停顿" },
             ],
             commonMisuse: "停顿过多",
+            whenToUse: "对话显得直白时",
+            problemTags: ["对话平淡", "潜台词不足"],
           },
         ],
       }),
@@ -53,6 +64,9 @@ describe("runTechniqueExtraction", () => {
     expect(saved[0].name).toBe("停顿暗示拒绝")
     expect(saved[0].status).toBe("unverified")
     expect(saved[0].id).toBeTruthy()
+    expect(saved[0].whenToUse).toBe("对话显得直白时")
+    expect(saved[0].problemTags).toEqual(["对话平淡", "潜台词不足"])
+    expect(saved[0].novelId).toBeNull()
   })
 })
 
@@ -70,6 +84,8 @@ describe("importSeedTechniques", () => {
           level: "paragraph",
           evidence: [{ sourceTitle: "理论", sourceLocation: "经典", excerpt: "x", annotation: "y" }],
           commonMisuse: "",
+          whenToUse: "需要收束段落时",
+          problemTags: ["节奏拖沓"],
         },
       ]),
     )
@@ -82,6 +98,9 @@ describe("importSeedTechniques", () => {
     expect(results.length).toBe(1)
     expect(results[0].entry.status).toBe("verified")
     expect(results[0].entry.confidence).toBe(0.8)
+    expect(results[0].entry.whenToUse).toBe("需要收束段落时")
+    expect(results[0].entry.problemTags).toEqual(["节奏拖沓"])
+    expect(results[0].entry.novelId).toBe("novel-cli")
   })
 })
 
@@ -94,7 +113,7 @@ describe("importExtractedTechniques", () => {
         {
           name: "提取技法A",
           principle: "原则A",
-          instruction: "具体的操作指令内容足够长",
+          instruction: "针对提取流程的具体操作指令内容足够长",
           sceneTypes: ["dialogue"],
           level: "paragraph",
           evidence: [{ sourceTitle: "小说", sourceLocation: "第一章", excerpt: "x", annotation: "y" }],

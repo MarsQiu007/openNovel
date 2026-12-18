@@ -116,12 +116,12 @@ describe("formatSnapshotToolOutput 技法候选", () => {
 import { upsertTechnique } from "../../src/novel-writer/technique-store.js"
 import type { TechniqueEntry } from "../../src/novel-writer/technique.js"
 
-function makeEntry(id: string, name: string, confidence: number, instructionLen = 30): TechniqueEntry {
+function makeEntry(id: string, name: string, confidence: number, instructionLen = 30, instruction?: string): TechniqueEntry {
   return {
     id,
     name,
     principle: "原则",
-    instruction: "A".repeat(instructionLen),
+    instruction: instruction ?? `${name}：写对话时插入一个具体动作${"A".repeat(instructionLen)}`,
     sceneTypes: ["dialogue"],
     level: "paragraph",
     evidence: [],
@@ -146,7 +146,7 @@ describe("formatSnapshotToolOutput 统一 shadow 输出", () => {
     const snapshot = await assembleSnapshot("novel-1", 0, dir)
     const result = formatSnapshotToolOutput(snapshot!, { hooks: [] })
 
-    // 注入改由 pipeline 评估后调 confirm_techniques 完成，快照只出 shadow 候选段
+    // 未传 activeTechniques 时只见未激活候选段；已激活推荐由注入层单独传入
     expect(result.output).toContain("技法候选")
     expect(result.output).toContain("tech_high")
     expect(result.output).toContain("tech_low")
@@ -155,6 +155,55 @@ describe("formatSnapshotToolOutput 统一 shadow 输出", () => {
   })
 })
 
+describe("formatSnapshotToolOutput 注入层输出", () => {
+  test("注入开启时分离已激活推荐与最多 5 条未激活候选，metadata 对齐", async () => {
+    await seedNovel("novel-1")
+    const instructions = [
+      "遇到平淡对白时插入一个小动作来暗示人物真实态度",
+      "在争执升级前先写一次沉默让潜台词浮出水面",
+      "用屋内光线和温度变化折射角色难以启齿的情绪",
+      "在两段之间留出时间跳跃并用声音意象承接场景",
+      "把关键线索拆成两次对话以延长悬念并回收伏笔",
+      "用不同语速和称呼习惯区分同时出场的人物",
+      "把结尾停在问题尚未得到回答的一刻形成钩子",
+      "在动作高潮前先写一次选择让转折具有因果依据",
+    ]
+    for (let i = 0; i < 8; i++) {
+      await upsertTechnique(makeEntry(`tech_rec_${i}`, `推荐技法${i}`, 0.8, 0, instructions[i]), dir)
+    }
+    const snapshot = await assembleSnapshot("novel-1", 0, dir)
+    const active = snapshot!.techniques.slice(0, 3)
+    const result = formatSnapshotToolOutput(snapshot!, { hooks: [] }, {
+      injectionEnabled: true,
+      activeTechniques: active,
+      contentNature: "general",
+    })
+    expect(result.output).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
+    expect(result.output).toContain("技法候选（未激活")
+    expect(result.metadata.injection_enabled).toBe(true)
+    expect(result.metadata.active_technique_count).toBe(3)
+    expect(result.metadata.active_technique_ids).toEqual(active.map((item) => item.entry.id))
+    expect(result.metadata.candidate_count).toBe(5)
+    expect(result.metadata.content_nature).toBe("general")
+    expect(result.output).not.toContain("shadow mode")
+  })
+
+  test("hideTechniques 时 writer/reviser 看不到任何技法内容与数量", async () => {
+    await seedNovel("novel-1")
+    await upsertTechnique(makeEntry("tech_hidden", "隐藏技法", 0.8), dir)
+    const snapshot = await assembleSnapshot("novel-1", 0, dir)
+    const result = formatSnapshotToolOutput(snapshot!, { hooks: [] }, {
+      injectionEnabled: false,
+      activeTechniques: snapshot!.techniques.slice(0, 1),
+      hideTechniques: true,
+    })
+    expect(result.output).not.toContain("技法")
+    expect(result.metadata.candidate_count).toBe(0)
+    expect(result.metadata.active_technique_count).toBe(0)
+    expect(result.metadata.active_technique_ids).toEqual([])
+    expect(result.metadata.technique_count).toBe(0)
+  })
+})
 describe("formatSnapshotToolOutput 风格规则", () => {
   async function seedStyleGuide(novelId: string, rules: unknown) {
     await getDb(dir)

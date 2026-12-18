@@ -2,8 +2,9 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:tes
 import { join } from "path"
 import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
+import { and, eq } from "drizzle-orm"
 
-// agent-memory-system Wave 4：五件套组装、权重三信号排序、预算截断、物化快照确定性重建。
+// agent-memory-system：四件套组装、权重三信号排序、预算截断、物化快照确定性重建。
 
 const originalCwd = process.cwd()
 const testDir = join(tmpdir(), `novel-memory-injection-${Date.now()}`)
@@ -94,22 +95,18 @@ async function seedFull() {
     establishment: "planned", created_at: 1,
   }).run()
 
-  // 技巧：verified 本书 / verified 库级遗留（novel_id null）/ unverified 不入 / 他书不入
-  const tech = (id: string, name: string, status: string, novelId: string | null, ledger: string, usage = 0) =>
-    db.insert(store.TechniqueTable).values({
-      id, name, principle: "p", instruction: `${name}的写法`, scene_types: "[]", level: "scene",
-      evidence: "[]", common_misuse: "", confidence: 0.8, status, scope: "general",
-      usage_count: usage, usage_ledger: ledger, novel_id: novelId, created_at: 1, updated_at: 1,
-    }).run()
-  tech("tech-verified", "断章悬念", "verified", NOVEL, JSON.stringify([{ chapter: 4, count: 2 }, { chapter: 3, count: 1 }]))
-  tech("tech-legacy", "视角切换", "verified", null, "[]", 7)
-  tech("tech-unverified", "未验证技巧", "unverified", NOVEL, "[]")
-  tech("tech-other", "他书技巧", "verified", "novel-other", "[]")
+  // 技法已从记忆注入通道移除；保留一条 verified 技法验证旧技巧卡不会再混入 payload。
+  db.insert(store.TechniqueTable).values({
+    id: "tech-verified", name: "断章悬念", principle: "p", instruction: "断章悬念写法",
+    scene_types: "[]", level: "scene", evidence: "[]", common_misuse: "", confidence: 0.8,
+    status: "verified", scope: "general", usage_count: 0, usage_ledger: "[]",
+    novel_id: NOVEL, created_at: 1, updated_at: 1,
+  }).run()
   return db
 }
 
 describe("记忆注入组装器", () => {
-  test("五件套按来源与窗口正确取舍", async () => {
+  test("四件套按来源与窗口正确取舍，旧技巧卡通道不再混入", async () => {
     const db = await seedFull()
     const { buildMemoryInjection } = await import("../../src/novel-writer/session-store.js")
 
@@ -144,16 +141,10 @@ describe("记忆注入组装器", () => {
     expect(plannedTitles).toContain("未登场反派")
     expect(plannedTitles).toContain("锻体九重")
 
-    // 5. 技巧卡：verified 本书+库级入、unverified/他书出；账本近因汇总
-    const techNames = payload.techniques.map((t) => t.name)
-    expect(techNames).toContain("断章悬念")
-    expect(techNames).toContain("视角切换")
-    expect(techNames).not.toContain("未验证技巧")
-    expect(techNames).not.toContain("他书技巧")
-    const suspense = payload.techniques.find((t) => t.name === "断章悬念")
-    expect(suspense?.ledgerSummary).toBe("近14章已用 3 次")
-    const legacy = payload.techniques.find((t) => t.name === "视角切换")
-    expect(legacy?.ledgerSummary).toBe("历史累计 7 次")
+    // 5. 技法不再由 memory_injection_snapshot 生成独立技巧卡通道
+    expect(Object.keys(payload).sort()).toEqual(["characters", "foreshadows", "plannedSettings", "recentFacts"])
+    expect("techniques" in payload).toBe(false)
+    expect(JSON.stringify(payload)).not.toContain("断章悬念")
   }, 60000)
 
   test("预算截断：超预算段按权重舍弃且总量受控", async () => {
@@ -180,38 +171,6 @@ describe("记忆注入组装器", () => {
     expect(built.payload.plannedSettings[0].id).toBe("we-bulk-000")
   }, 60000)
 
-  test("技巧账本卷级汇总：目标章所属卷内按章分布（卷N已用 X/Y 章，Wave 8）", async () => {
-    const store = await import("../../src/novel-writer/session-store.js")
-    const db = store.getDb(null)
-    const { inArray } = await import("drizzle-orm")
-
-    // 卷二 = ch-3..ch-5（ch-1/ch-2 属卷一，无卷行时 volume_id 留空）
-    db.insert(store.VolumeTable).values({ id: "vol-2", novel_id: NOVEL, title: "卷二", order: 2, created_at: 1 }).run()
-    db.update(store.ChapterTable).set({ volume_id: "vol-2" }).where(inArray(store.ChapterTable.id, ["ch-3", "ch-4", "ch-5"])).run()
-    db.insert(store.TechniqueTable).values({
-      id: "tech-vol", name: "卷级技法", principle: "p", instruction: "卷级技法写法", scene_types: "[]", level: "scene",
-      evidence: "[]", common_misuse: "", confidence: 0.8, status: "verified", scope: "general",
-      usage_count: 4, usage_ledger: JSON.stringify([{ chapter: 1, count: 1 }, { chapter: 3, count: 1 }, { chapter: 4, count: 2 }]),
-      novel_id: NOVEL, created_at: 1, updated_at: 1,
-    }).run()
-
-    const { buildMemoryInjection } = await import("../../src/novel-writer/session-store.js")
-    const built = await buildMemoryInjection(db, NOVEL, "ch-5")
-    const card = built?.payload.techniques.find((t) => t.id === "tech-vol")
-    // 卷内 ch-3/ch-4 两章用过（ch-1 属卷一不计），卷二共 3 章
-    expect(card?.ledgerSummary).toBe("卷2已用 2/3 章")
-
-    // 卷内无使用时回退近 14 章窗口口径
-    db.insert(store.TechniqueTable).values({
-      id: "tech-vol-fallback", name: "卷外技法", principle: "p", instruction: "卷外技法写法", scene_types: "[]", level: "scene",
-      evidence: "[]", common_misuse: "", confidence: 0.8, status: "verified", scope: "general",
-      usage_count: 1, usage_ledger: JSON.stringify([{ chapter: 1, count: 1 }]),
-      novel_id: NOVEL, created_at: 1, updated_at: 1,
-    }).run()
-    const rebuilt = await buildMemoryInjection(db, NOVEL, "ch-5")
-    expect(rebuilt?.payload.techniques.find((t) => t.id === "tech-vol-fallback")?.ledgerSummary).toBe("近14章已用 1 次")
-  }, 60000)
-
   test("物化快照确定性重建：同一输入必得同一注入包", async () => {
     const db = await seedFull()
     const store = await import("../../src/novel-writer/session-store.js")
@@ -227,6 +186,20 @@ describe("记忆注入组装器", () => {
 
     const direct = await buildMemoryInjection(db, NOVEL, "ch-5")
     expect(direct?.payload).toEqual(first)
+
+    // 旧快照 payload 若仍含 techniques 字段，读取时只投影当前四件套且不报错
+    db.update(store.MemoryInjectionSnapshotTable)
+      .set({ payload: JSON.stringify({ ...first, techniques: [{ id: "legacy-tech", name: "旧技巧" }] }) })
+      .where(
+        and(
+          eq(store.MemoryInjectionSnapshotTable.novel_id, NOVEL),
+          eq(store.MemoryInjectionSnapshotTable.chapter_id, "ch-5"),
+        ),
+      )
+      .run()
+    const legacy = await readMemoryInjectionSnapshot(db, NOVEL, "ch-5")
+    expect(legacy).toEqual(first)
+    expect(legacy && "techniques" in legacy).toBe(false)
 
     const [row] = await db
       .select()

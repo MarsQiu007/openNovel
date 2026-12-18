@@ -46,6 +46,8 @@ export interface CleanerTechnique {
   readonly evidence: readonly CleanerTechniqueEvidence[]
   readonly commonMisuse: string
   readonly scope: string
+  readonly whenToUse?: string
+  readonly problemTags?: readonly string[]
 }
 
 export interface CleanerOutput {
@@ -158,7 +160,29 @@ export function parseCleanerOutput(raw: string, input: CleanerParseInput): Clean
     const scope = requireString(item.scope, "techniques.scope")
     if (!(TECHNIQUE_SCOPES as readonly string[]).includes(scope))
       throw new Error("techniques.scope 非法：" + scope + "（限定 general/adult）")
-    return { name, principle, instruction, sceneTypes, level, evidence, commonMisuse, scope }
+    const whenToUse =
+      item.when_to_use === undefined
+        ? undefined
+        : requireString(item.when_to_use, "techniques.when_to_use", true)
+    const problemTags =
+      item.problem_tags === undefined
+        ? undefined
+        : requireArray(item.problem_tags, "techniques.problem_tags").map((tag) => {
+            if (typeof tag !== "string") throw new Error("techniques.problem_tags 项必须是字符串")
+            return tag
+          })
+    return {
+      name,
+      principle,
+      instruction,
+      sceneTypes,
+      level,
+      evidence,
+      commonMisuse,
+      scope,
+      ...(whenToUse !== undefined ? { whenToUse } : {}),
+      ...(problemTags !== undefined ? { problemTags } : {}),
+    }
   })
   const reason = parsed.reason === undefined ? "" : requireString(parsed.reason, "reason", true)
   const chapterMemory = normalizeChapterMemory(parsed.chapter_memory, fixedText)

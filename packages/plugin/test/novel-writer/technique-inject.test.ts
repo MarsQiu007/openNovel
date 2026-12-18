@@ -43,6 +43,12 @@ describe("applyP7Budget", () => {
     const result = applyP7Budget(techniques)
     expect(result[0].entry.name).toBe("高分")
   })
+
+  test("超长条目被跳过并继续纳入后续短条目", () => {
+    const techniques = [makeTechnique("超长", 3000, 0.99), makeTechnique("短条目", 80, 0.8)]
+    const result = applyP7Budget(techniques)
+    expect(result.map((item) => item.entry.name)).toEqual(["短条目"])
+  })
 })
 
 describe("formatTechniquesForPrompt", () => {
@@ -54,6 +60,16 @@ describe("formatTechniquesForPrompt", () => {
 
   test("empty returns empty string", () => {
     expect(formatTechniquesForPrompt([])).toBe("")
+  })
+
+  test("指导段包含适用时机、做法与避免项", () => {
+    const technique = makeTechnique("测试", 30)
+    technique.entry.whenToUse = "对话显得直白时"
+    technique.entry.commonMisuse = "只写动作不写潜台词"
+    const result = formatTechniquesForPrompt([technique])
+    expect(result).toContain("适用：对话显得直白时")
+    expect(result).toContain("做法：")
+    expect(result).toContain("避免：只写动作不写潜台词")
   })
 })
 

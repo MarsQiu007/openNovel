@@ -1,5 +1,13 @@
-import { eq, ne, gte, desc, and } from "drizzle-orm"
-import { getDb, TechniqueTable, TechniqueFeedbackTable, TechniqueShadowLogTable, type Tx } from "./session-store.js"
+import { eq, isNull, or, sql } from "drizzle-orm"
+import {
+  getDb,
+  TechniqueTable,
+  TechniqueFeedbackTable,
+  TechniqueShadowLogTable,
+  NovelTable,
+  replaceTechniqueFtsRow,
+  type Tx,
+} from "./session-store.js"
 import type { Db } from "@opennovel-ai/novel-store"
 import type {
   TechniqueEntry,
@@ -11,7 +19,7 @@ import type {
   TechniqueLevel,
   TechniqueScope,
 } from "./technique.js"
-import { canonicalSceneIntersection } from "./technique.js"
+import { rankTechniques, type TechniqueRetrievalInput, type TechniqueRetrievalSignals } from "./technique-retrieval.js"
 
 export function upsertTechniqueTx(db: Db | Tx, entry: TechniqueEntry): void {
   db
@@ -25,12 +33,15 @@ export function upsertTechniqueTx(db: Db | Tx, entry: TechniqueEntry): void {
       level: entry.level,
       evidence: JSON.stringify(entry.evidence),
       common_misuse: entry.commonMisuse,
+      when_to_use: entry.whenToUse ?? null,
+      problem_tags: entry.problemTags ? JSON.stringify(entry.problemTags) : null,
       confidence: entry.confidence,
       status: entry.status,
       scope: entry.scope,
       embedding: entry.embedding ? JSON.stringify(entry.embedding) : null,
       usage_count: entry.usageCount,
       last_used_at: entry.lastUsedAt,
+      novel_id: entry.novelId ?? null,
       created_at: entry.createdAt,
       updated_at: entry.updatedAt,
     })
@@ -44,99 +55,165 @@ export function upsertTechniqueTx(db: Db | Tx, entry: TechniqueEntry): void {
         level: entry.level,
         evidence: JSON.stringify(entry.evidence),
         common_misuse: entry.commonMisuse,
+        when_to_use: entry.whenToUse ?? null,
+        problem_tags: entry.problemTags ? JSON.stringify(entry.problemTags) : null,
         confidence: entry.confidence,
         status: entry.status,
         scope: entry.scope,
         embedding: entry.embedding ? JSON.stringify(entry.embedding) : null,
+        novel_id: entry.novelId ?? null,
         updated_at: Date.now(),
       },
     })
     .run()
+  replaceTechniqueFtsRow(db, {
+    id: entry.id,
+    novelId: entry.novelId,
+    name: entry.name,
+    principle: entry.principle,
+    instruction: entry.instruction,
+    commonMisuse: entry.commonMisuse,
+    whenToUse: entry.whenToUse,
+    problemTags: entry.problemTags,
+    sceneTypes: entry.sceneTypes,
+    evidence: entry.evidence,
+  })
 }
 
 export async function upsertTechnique(entry: TechniqueEntry, directory?: string | null): Promise<void> {
   upsertTechniqueTx(getDb(directory), entry)
 }
 
-/** 未验证新品曝光位:置信度前列之外额外纳入的最近入库 unverified 条数 */
-const UNVERIFIED_SPOTS = 2
+function loadTechniqueRows(db: Db | Tx, novelId?: string | null) {
+  if (!novelId) return db.select().from(TechniqueTable).all()
+  const novels = db.select({ id: NovelTable.id }).from(NovelTable).limit(2).all()
+  const singleBookFallback = novels.length === 1 && novels[0]?.id === novelId
+  const ownership = singleBookFallback
+    ? or(eq(TechniqueTable.novel_id, novelId), isNull(TechniqueTable.novel_id))
+    : eq(TechniqueTable.novel_id, novelId)
+  return db.select().from(TechniqueTable).where(ownership).all()
+}
 
-/** 召回全量取数的宽松安全阀:本地单表实际条数十至百级,防未来数据膨胀,超出按排序键截断后再过滤 */
-const QUERY_FETCH_CAP = 500
+function parseLedger(raw: string): Array<{ chapter: number; count: number }> {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((item) => {
+      if (typeof item !== "object" || item === null) return []
+      if (!("chapter" in item) || !("count" in item)) return []
+      if (typeof item.chapter !== "number" || typeof item.count !== "number") return []
+      return [{ chapter: item.chapter, count: item.count }]
+    })
+  } catch {
+    return []
+  }
+}
+
+async function loadRetrievalSignals(
+  db: Db | Tx,
+  input: TechniqueRetrievalInput,
+  chapterOrder?: number,
+): Promise<TechniqueRetrievalSignals> {
+  const feedbackRows = db
+    .select({
+      technique_id: TechniqueFeedbackTable.technique_id,
+      score: TechniqueFeedbackTable.score,
+      was_used: TechniqueFeedbackTable.was_used,
+    })
+    .from(TechniqueFeedbackTable)
+    .all()
+  const feedbackTotals = new Map<string, { sum: number; count: number }>()
+  for (const row of feedbackRows) {
+    const current = feedbackTotals.get(row.technique_id) ?? { sum: 0, count: 0 }
+    current.sum += row.was_used === 1 ? row.score : 0
+    current.count += 1
+    feedbackTotals.set(row.technique_id, current)
+  }
+  const feedbackSuccess = new Map(
+    [...feedbackTotals.entries()].map(([id, value]) => [id, value.count > 0 ? value.sum / value.count : 0]),
+  )
+
+  const usageRows = db
+    .select({
+      id: TechniqueTable.id,
+      usage_count: TechniqueTable.usage_count,
+      usage_ledger: TechniqueTable.usage_ledger,
+    })
+    .from(TechniqueTable)
+    .all()
+  const saturationCount = new Map<string, number>()
+  for (const row of usageRows) {
+    const ledger = parseLedger(row.usage_ledger)
+    const recent =
+      chapterOrder === undefined
+        ? ledger.reduce((sum, item) => sum + item.count, 0) || row.usage_count
+        : ledger
+            .filter((item) => item.chapter >= Math.max(1, chapterOrder - 14) && item.chapter <= chapterOrder)
+            .reduce((sum, item) => sum + item.count, 0)
+    saturationCount.set(row.id, recent)
+  }
+
+  const ftsMatch = new Map<string, number>()
+  const text = [input.query ?? "", input.contextText ?? ""].filter((value) => value.trim().length > 0).join(" ")
+  const matchQuery = text.replace(/["*():^]/g, " ").trim().slice(0, 200)
+  if (matchQuery.length >= 3) {
+    try {
+      const novelClause = input.novelId ? sql` AND novel_id = ${input.novelId}` : sql``
+      const rows = await db.all(
+        sql`SELECT technique_id FROM technique_fts WHERE technique_fts MATCH ${matchQuery}${novelClause} LIMIT 200`,
+      ) as Array<{ technique_id?: unknown }>
+      for (const row of rows) {
+        if (typeof row.technique_id === "string") ftsMatch.set(row.technique_id, 0.8)
+      }
+    } catch {
+      // FTS 不可用或查询语法不兼容时使用内存词项相关度回退。
+    }
+  }
+  return { feedbackSuccess, saturationCount, ftsMatch }
+}
+
+export async function retrieveTechniques(
+  input: TechniqueRetrievalInput,
+  directory?: string | null,
+  chapterOrder?: number,
+): Promise<RetrievedTechnique[]> {
+  const db = getDb(directory)
+  const entries = loadTechniqueRows(db, input.novelId).map(rowToEntry)
+  const signals = await loadRetrievalSignals(db, input, chapterOrder)
+  return rankTechniques(entries, input, signals)
+}
 
 export async function queryTechniques(
   query: TechniqueQuery,
   directory?: string | null,
 ): Promise<RetrievedTechnique[]> {
-  const limit = query.limit ?? 10
-  const matchesQuery = (entry: TechniqueEntry) => {
-    const canonical = canonicalSceneIntersection(entry.sceneTypes)
-    // 空交集（历史自由文本标签）视为跨场景通用：按"通用身份"参与任意场景候选，不因标签词表问题被静默过滤
-    // general 查询（场景推断不出/跨场景）不做场景标签过滤：库内技法普遍只带具体场景标签，严格命中会导致候选恒空
-    const sceneMatch =
-      query.sceneType === "general" || canonical.length === 0 || canonical.includes(query.sceneType)
-    return sceneMatch && (query.level === undefined || entry.level === query.level)
-  }
-
-  const db = getDb(directory)
-  const conditions = []
-  if (query.minConfidence !== undefined) {
-    conditions.push(gte(TechniqueTable.confidence, query.minConfidence))
-  }
-  // 内容性质双闸门：未显式放行时排除 adult 条目
-  if (query.allowAdult !== true) {
-    conditions.push(ne(TechniqueTable.scope, "adult"))
-  }
-  // 先取数后过滤：SQL 层不截断到 limit（仅宽松上限防膨胀），场景过滤与排序截取统一在内存进行
-  const rows = await db
-    .select()
-    .from(TechniqueTable)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(TechniqueTable.confidence))
-    .limit(QUERY_FETCH_CAP)
-    .all()
-  const confidenceHits = rows.map(rowToEntry).filter(matchesQuery).map((entry) => ({ entry, matchScore: entry.confidence }))
-
-  // 曝光位:按入库时间取最近 unverified 新品,让 shadow 反馈闭环覆盖到它们;先场景过滤再占位,尊重 minConfidence 门槛
-  const freshConditions = [eq(TechniqueTable.status, "unverified")]
-  if (query.minConfidence !== undefined) {
-    freshConditions.push(gte(TechniqueTable.confidence, query.minConfidence))
-  }
-  if (query.allowAdult !== true) {
-    freshConditions.push(ne(TechniqueTable.scope, "adult"))
-  }
-  const freshRows = await db
-    .select()
-    .from(TechniqueTable)
-    .where(and(...freshConditions))
-    .orderBy(desc(TechniqueTable.created_at))
-    .limit(QUERY_FETCH_CAP)
-    .all()
-  const freshHits = freshRows.map(rowToEntry).filter(matchesQuery).map((entry) => ({ entry, matchScore: entry.confidence }))
-
-  // 曝光位先行：按入库时间取最近 unverified 新品，id 兜底保证并列时全序确定
-  const fresh = freshHits
-    .sort((a, b) => b.entry.createdAt - a.entry.createdAt || a.entry.id.localeCompare(b.entry.id))
-    .slice(0, UNVERIFIED_SPOTS)
-  const freshKeys = new Set(fresh.map((hit) => hit.entry.id))
-  // 置信度排序剔除曝光位命中，避免新品重复占位；置信度并列按入库时间打破平局
-  const byConfidence = confidenceHits
-    .filter((hit) => !freshKeys.has(hit.entry.id))
-    .sort(
-      (a, b) =>
-        b.entry.confidence - a.entry.confidence ||
-        b.entry.createdAt - a.entry.createdAt ||
-        a.entry.id.localeCompare(b.entry.id),
-    )
-  // 新品占尾部固定位：先让出 fresh 槽位，保证曝光位不被置信度前列挤掉
-  const head = byConfidence.slice(0, Math.max(0, limit - fresh.length))
-  return [...head, ...fresh]
+  return retrieveTechniques(
+    {
+      novelId: query.novelId,
+      query: query.query,
+      contextText: query.contextText,
+      sceneType: query.sceneType,
+      sceneTypes: query.sceneTypes,
+      level: query.level,
+      purpose: query.purpose,
+      minConfidence: query.minConfidence,
+      allowAdult: query.allowAdult,
+      limit: query.limit,
+    },
+    directory,
+    query.chapterOrder,
+  )
 }
 
-export async function listTechniques(directory?: string | null): Promise<TechniqueEntry[]> {
-  const db = getDb(directory)
-  const rows = await db.select().from(TechniqueTable).all()
-  return rows.map(rowToEntry)
+export async function listTechniques(directory?: string | null, novelId?: string | null): Promise<TechniqueEntry[]> {
+  return loadTechniqueRows(getDb(directory), novelId).map(rowToEntry)
+}
+
+export async function listTechniqueEntriesForNovel(
+  novelId: string,
+  directory?: string | null,
+): Promise<TechniqueEntry[]> {
+  return listTechniques(directory, novelId)
 }
 
 /** 规范化名称匹配:trim + 空白折叠 + 大小写归一 */
@@ -144,31 +221,55 @@ function normalizeName(name: string): string {
   return name.trim().replace(/\s+/g, " ").toLowerCase()
 }
 
-export function findTechniquesByNameTx(db: Db | Tx, name: string): TechniqueEntry[] {
+export function findTechniquesByNameTx(
+  db: Db | Tx,
+  name: string,
+  novelId?: string | null,
+): TechniqueEntry[] {
   const target = normalizeName(name)
-  const rows = db.select().from(TechniqueTable).all()
+  const rows = loadTechniqueRows(db, novelId)
   return rows.map(rowToEntry).filter((entry) => normalizeName(entry.name) === target)
+}
+
+export function findTechniqueByIdTx(db: Db | Tx, id: string, novelId?: string | null): TechniqueEntry | undefined {
+  return loadTechniqueRows(db, novelId)
+    .map(rowToEntry)
+    .find((entry) => entry.id === id)
 }
 
 export async function findTechniquesByName(
   name: string,
   directory?: string | null,
+  novelId?: string | null,
 ): Promise<TechniqueEntry[]> {
-  return findTechniquesByNameTx(getDb(directory), name)
+  return findTechniquesByNameTx(getDb(directory), name, novelId)
 }
 
 /** 按 excerpt 去重追加证据,不改 status/confidence/usage_count(合并不动状态机) */
 export function mergeTechniqueEvidenceTx(db: Db | Tx, id: string, evidence: TechniqueEvidence[]): boolean {
   const [row] = db.select().from(TechniqueTable).where(eq(TechniqueTable.id, id)).all()
   if (!row) return false
-  const existing: TechniqueEvidence[] = JSON.parse(row.evidence)
+  const existing = parseEvidence(row.evidence)
   const known = new Set(existing.map((e) => e.excerpt))
   const merged = [...existing, ...evidence.filter((e) => !known.has(e.excerpt))]
+  const mergedJson = JSON.stringify(merged)
   db
     .update(TechniqueTable)
-    .set({ evidence: JSON.stringify(merged), updated_at: Date.now() })
+    .set({ evidence: mergedJson, updated_at: Date.now() })
     .where(eq(TechniqueTable.id, id))
     .run()
+  replaceTechniqueFtsRow(db, {
+    id: row.id,
+    novelId: row.novel_id,
+    name: row.name,
+    principle: row.principle,
+    instruction: row.instruction,
+    commonMisuse: row.common_misuse,
+    whenToUse: row.when_to_use,
+    problemTags: row.problem_tags,
+    sceneTypes: parseStringArray(row.scene_types),
+    evidence: merged,
+  })
   return true
 }
 
@@ -347,7 +448,8 @@ export async function updateConfidenceFromFeedback(techniqueId: string, director
     .all()
   if (feedbacks.length === 0) return
 
-  const avgScore = feedbacks.reduce((sum, f) => sum + f.score, 0) / feedbacks.length
+  const avgScore =
+    feedbacks.reduce((sum, feedback) => sum + (feedback.was_used === 1 ? feedback.score : 0), 0) / feedbacks.length
   // 贝叶斯加权：先验权重随反馈量递减，反馈越多越主导
   const priorWeight = Math.max(1, 5 - feedbacks.length)
   const newConfidence = Math.min(
@@ -368,10 +470,12 @@ function rowToEntry(row: typeof TechniqueTable.$inferSelect): TechniqueEntry {
     name: row.name,
     principle: row.principle,
     instruction: row.instruction,
-    sceneTypes: JSON.parse(row.scene_types),
+    sceneTypes: parseStringArray(row.scene_types),
     level: row.level as TechniqueEntry["level"],
-    evidence: JSON.parse(row.evidence),
+    evidence: parseEvidence(row.evidence),
     commonMisuse: row.common_misuse,
+    whenToUse: row.when_to_use ?? "",
+    problemTags: parseStringArray(row.problem_tags),
     confidence: row.confidence,
     status: row.status as TechniqueEntry["status"],
     scope: (row.scope ?? "general") as TechniqueEntry["scope"],
@@ -380,5 +484,25 @@ function rowToEntry(row: typeof TechniqueTable.$inferSelect): TechniqueEntry {
     lastUsedAt: row.last_used_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    novelId: row.novel_id ?? null,
+  }
+}
+
+function parseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []
+  } catch {
+    return []
+  }
+}
+
+function parseEvidence(raw: string): TechniqueEvidence[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as TechniqueEvidence[]) : []
+  } catch {
+    return []
   }
 }

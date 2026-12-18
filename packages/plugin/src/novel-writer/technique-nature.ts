@@ -4,9 +4,12 @@ import { getBookContentNature } from "./session-store.js"
  * 书级内容性质：读 novels 表 content_nature 显式列（默认 general，唯一判定来源）。
  * 任何失败按从紧回落 general（adult 候选不出现），不中断写作主流程。
  */
-export async function resolveBookContentNature(directory?: string | null): Promise<"adult" | "general"> {
+export async function resolveBookContentNature(
+  directory?: string | null,
+  novelId?: string | null,
+): Promise<"adult" | "general"> {
   try {
-    return await getBookContentNature(directory)
+    return await getBookContentNature(directory, novelId)
   } catch {
     return "general"
   }

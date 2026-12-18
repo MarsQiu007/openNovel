@@ -30,11 +30,12 @@ afterAll(() => {
 })
 
 function makeTechnique(overrides?: Partial<TechniqueEntry>): TechniqueEntry {
+  const id = `tech_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   return {
-    id: `tech_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    name: "用环境细节折射人物情绪",
+    id,
+    name: `用环境细节折射人物情绪-${id}`,
     principle: "不直接陈述人物感受，通过角色对环境的感知来外化情绪",
-    instruction: "写情绪转折时，用光线、声音、温度的变化暗示角色内心",
+    instruction: `写情绪转折时，用光线、声音、温度的变化暗示角色内心（${id}）`,
     sceneTypes: ["emotion_shift"],
     level: "paragraph",
     evidence: [{ sourceTitle: "测试", sourceLocation: "第1章", excerpt: "光变窄了", annotation: "压迫感" }],
@@ -89,7 +90,7 @@ describe("technique store", () => {
     await upsertTechnique(entry, testDir)
     const results = await queryTechniques({ sceneType: "emotion_shift", contextText: "" }, testDir)
     expect(results.length).toBe(1)
-    expect(results[0].entry.name).toBe("用环境细节折射人物情绪")
+    expect(results[0].entry.name).toStartWith("用环境细节折射人物情绪")
   })
 
   test("minConfidence filters low confidence", async () => {
@@ -179,7 +180,7 @@ describe("technique store", () => {
     const entry = makeTechnique()
     await upsertTechnique(entry, testDir)
     await updateConfidenceFromFeedback(entry.id, testDir)
-    const results = await queryTechniques({ sceneType: "emotion_shift", contextText: "" }, testDir)
+    const results = await queryTechniques({ sceneType: "emotion_shift", contextText: "", limit: 100 }, testDir)
     const found = results.find((r) => r.entry.id === entry.id)
     expect(found?.entry.confidence).toBe(0.5)
   })
@@ -190,7 +191,7 @@ describe("incrementTechniqueUsage", () => {
     const entry = makeTechnique()
     await upsertTechnique(entry, testDir)
     await incrementTechniqueUsage(entry.id, testDir)
-    const results = await queryTechniques({ sceneType: "emotion_shift", contextText: "" }, testDir)
+    const results = await queryTechniques({ sceneType: "emotion_shift", contextText: "", limit: 100 }, testDir)
     const found = results.find((r) => r.entry.id === entry.id)
     expect(found?.entry.usageCount).toBe(1)
     expect(found?.entry.lastUsedAt).not.toBeNull()

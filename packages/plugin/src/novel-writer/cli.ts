@@ -323,8 +323,12 @@ export async function runTechniqueExtraction(
  * 导入人工精选的种子技法（JSON 数组），初始状态为 verified。
  * 技法始终写入当前书籍库；全局通用库已退役。
  */
-export async function importSeedTechniques(inputPath: string, directory?: string | null): Promise<number> {
-  return importTechniquesFromJson(inputPath, directory, { seed: true })
+export async function importSeedTechniques(
+  inputPath: string,
+  directory?: string | null,
+  novelId?: string | null,
+): Promise<number> {
+  return importTechniquesFromJson(inputPath, directory, { seed: true, novelId })
 }
 
 /**
@@ -334,14 +338,15 @@ export async function importSeedTechniques(inputPath: string, directory?: string
 export async function importExtractedTechniques(
   inputPath: string,
   directory?: string | null,
+  novelId?: string | null,
 ): Promise<number> {
-  return importTechniquesFromJson(inputPath, directory, { seed: false })
+  return importTechniquesFromJson(inputPath, directory, { seed: false, novelId })
 }
 
 async function importTechniquesFromJson(
   inputPath: string,
   directory: string | null | undefined,
-  opts: { seed: boolean },
+  opts: { seed: boolean; novelId?: string | null },
 ): Promise<number> {
   const { normalizeTechnique } = await import("./technique-normalize.js")
   const { upsertTechnique } = await import("./technique-store.js")
@@ -355,8 +360,64 @@ async function importTechniquesFromJson(
     throw new Error(`导入文件不是合法 JSON：${inputPath}`, { cause })
   }
   const items = Array.isArray(content) ? content : [content]
+  const db = getDb(directory)
+  const explicitNovelId = opts.novelId?.trim() ?? ""
+  let resolvedNovelId: string
+  if (explicitNovelId.length > 0) {
+    const matched = db
+      .select({ id: NovelTable.id })
+      .from(NovelTable)
+      .where(eq(NovelTable.id, explicitNovelId))
+      .limit(1)
+      .all()
+    if (matched.length === 0) throw new Error(`技法归属书籍不存在：${explicitNovelId}`)
+    resolvedNovelId = explicitNovelId
+  } else {
+    const novels = db.select({ id: NovelTable.id }).from(NovelTable).limit(2).all()
+    if (novels.length !== 1) {
+      throw new Error(
+        novels.length === 0
+          ? "无法确定技法归属：当前项目尚无小说，请先初始化小说或指定归属书籍"
+          : "当前项目包含多本小说，请显式指定技法归属书籍（--novel）后再导入",
+      )
+    }
+    resolvedNovelId = novels[0].id
+  }
+  const stringArray = (value: unknown): string[] | undefined =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : undefined
   for (const item of items) {
-    await upsertTechnique(normalizeTechnique(item, { seed: opts.seed }), directory)
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error(`导入文件条目必须是对象：${inputPath}`)
+    }
+    const record = item as Record<string, unknown>
+    const sceneTypes = stringArray(record.sceneTypes ?? record.scene_types)
+    const problemTags = stringArray(record.problemTags ?? record.problem_tags)
+    const commonMisuse =
+      typeof record.commonMisuse === "string"
+        ? record.commonMisuse
+        : typeof record.common_misuse === "string"
+          ? record.common_misuse
+          : undefined
+    const whenToUse =
+      typeof record.whenToUse === "string"
+        ? record.whenToUse
+        : typeof record.when_to_use === "string"
+          ? record.when_to_use
+          : undefined
+    await upsertTechnique(
+      normalizeTechnique(
+        {
+          ...record,
+          sceneTypes: sceneTypes ?? [],
+          commonMisuse,
+          whenToUse,
+          problemTags,
+          novelId: resolvedNovelId,
+        },
+        { seed: opts.seed },
+      ),
+      directory,
+    )
   }
   return items.length
 }

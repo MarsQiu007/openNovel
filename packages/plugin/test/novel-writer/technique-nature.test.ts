@@ -79,8 +79,48 @@ describe("resolveBookContentNature", () => {
     expect(await resolveBookContentNature(weirdDir)).toBe("general")
     rmSync(weirdDir, { recursive: true, force: true })
   })
+  test("多书项目按当前 novelId 读取，不能误读首本书的性质", async () => {
+    const db = getDb(dir)
+    db.insert(NovelTable).values({ id: "n-general", title: "通用书", genre: "科幻", synopsis: "", content_nature: "general" }).run()
+    db.insert(NovelTable).values({ id: "n-adult", title: "成人书", genre: "科幻", synopsis: "", content_nature: "adult" }).run()
+    expect(await resolveBookContentNature(dir, "n-general")).toBe("general")
+    expect(await resolveBookContentNature(dir, "n-adult")).toBe("adult")
+  })
 })
 
+describe("resolveChapterContentNature", () => {
+  test("adult 原样通过，其余一律 general（从紧）", () => {
+    expect(resolveChapterContentNature("adult")).toBe("adult")
+    expect(resolveChapterContentNature(undefined)).toBe("general")
+    expect(resolveChapterContentNature("general")).toBe("general")
+    expect(resolveChapterContentNature("nsfw")).toBe("general")
+  })
+})
+
+describe("assembleSnapshot 双闸门接入", () => {
+  test("书库有 adult 技法但未传参数：adult 不进候选", async () => {
+    await seedNovelWithAdultTechnique()
+    const snapshot = await assembleSnapshot("novel-1", 0, dir)
+    const names = snapshot!.techniques.map((t) => t.entry.name)
+    expect(names).toContain("通用技法")
+    expect(names).not.toContain("受限技法")
+  })
+
+  test("书级 general 时即使传 content_nature=adult：adult 仍不进候选", async () => {
+    await seedNovelWithAdultTechnique("general")
+    const snapshot = await assembleSnapshot("novel-1", 0, dir, "adult")
+    const names = snapshot!.techniques.map((t) => t.entry.name)
+    expect(names).not.toContain("受限技法")
+  })
+
+  test("书级 adult 且传 content_nature=adult：双闸门通过，adult 进候选", async () => {
+    await seedNovelWithAdultTechnique("adult")
+    const snapshot = await assembleSnapshot("novel-1", 0, dir, "adult")
+    const names = snapshot!.techniques.map((t) => t.entry.name)
+    expect(names).toContain("受限技法")
+  })
+
+})
 describe("resolveChapterContentNature", () => {
   test("adult 原样通过，其余一律 general（从紧）", () => {
     expect(resolveChapterContentNature("adult")).toBe("adult")

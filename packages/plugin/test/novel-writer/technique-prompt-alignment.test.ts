@@ -1,25 +1,26 @@
 /**
- * 2.2 prompt 对齐测试：技法候选在"工具输出格式 → pipeline 指令 → auditor 指令 → 反馈工具参数"
- * 四处的字段与段落名必须一致。纯静态断言（prompt 是常量文本），防止单侧改名造成链路静默断裂。
+ * 技法链路 prompt 对齐测试：工具输出、pipeline、writer/reviser/auditor/outliner 与 director
+ * 的段落名、字段和触发条件必须一致，避免单侧改名造成链路静默断裂。
  */
 
 import { describe, test, expect } from "bun:test"
 import { pipelineAgent } from "../../src/novel-writer/agents/pipeline.js"
+import { writerAgent } from "../../src/novel-writer/agents/writer.js"
+import { reviserAgent } from "../../src/novel-writer/agents/reviser.js"
 import { auditorAgent } from "../../src/novel-writer/agents/auditor.js"
+import { outlinerAgent } from "../../src/novel-writer/agents/outliner.js"
+import { directorAgent } from "../../src/novel-writer/agents/director.js"
 import { formatTechniquesForShadow } from "../../src/novel-writer/technique-inject.js"
 
 describe("技法链路 prompt 对齐", () => {
-  test("pipeline 步骤 2.5 引用的段落名与工具输出的候选段落标题一致", () => {
-    // 工具输出段落标题（context.ts formatSnapshotToolOutput）
-    const sectionHeader = "═══ 技法候选"
-    expect(sectionHeader).toContain("技法候选")
-    // pipeline prompt 按段落名引用，而不是引用不存在的 techniques 字段
+  test("pipeline 步骤 2.5 引用的推荐/候选段落名与快照输出标题一致", () => {
+    expect(pipelineAgent.prompt).toContain("═══ 本章推荐技法")
     expect(pipelineAgent.prompt).toContain("═══ 技法候选")
-    expect(pipelineAgent.prompt).not.toContain("`techniques` 字段")
+    expect(pipelineAgent.prompt).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
+    expect(pipelineAgent.prompt).not.toContain("快照不再输出“写作技法指导”")
   })
 
-  test("pipeline 步骤 2.5 引用的行格式与 formatTechniquesForShadow 输出一致", () => {
-    // 候选行格式：- [技法ID] 名称（置信度:x.xx）：指令
+  test("pipeline 步骤 2.5 引用的候选行格式与 formatTechniquesForShadow 输出一致", () => {
     const lines = formatTechniquesForShadow([
       {
         entry: {
@@ -44,29 +45,22 @@ describe("技法链路 prompt 对齐", () => {
       },
     ])
     expect(lines[0]).toMatch(/^- \[tech_x\] 测试技法（置信度:0\.80）：指令$/)
-    // pipeline prompt 中描述的行格式模板与实际输出同构
-    expect(pipelineAgent.prompt).toContain("- [技法ID] 名称（置信度:x.xx）：指令")
+    expect(pipelineAgent.prompt).toContain("- [技法ID] 名称（置信度:x.xx｜匹配原因｜适用：...）：指令")
   })
 
-  test("pipeline → auditor 的 retrieved_techniques 映射指令与 auditor 反馈指令字段一致", () => {
+  test("pipeline → auditor 的 retrieved_techniques 字段与 auditor 反馈指令一致", () => {
     expect(pipelineAgent.prompt).toContain("retrieved_techniques")
-    expect(pipelineAgent.prompt).toContain("`id`、`name`、`instruction`")
-    // auditor 侧按同样字段评估并调用反馈工具
+    expect(pipelineAgent.prompt).toContain("`id`、`name`、`instruction`、`source`")
     expect(auditorAgent.prompt).toContain("retrieved_techniques")
     expect(auditorAgent.prompt).toContain("record_technique_feedback")
     expect(auditorAgent.prompt).toContain("technique_id")
     expect(auditorAgent.prompt).toContain("was_used")
+    expect(auditorAgent.prompt).toContain('source="active"')
+    expect(auditorAgent.prompt).toContain('source="shadow_candidate"')
   })
 })
 
-/**
- * 4.2/4.3 prompt 对齐测试：技法学习流程（director）与召回评估（pipeline）的
- * 新提示词要点——触发示例、范围确认、逐章报告/汇总格式、评估→多轮召回→确认→注入、
- * 确认列表替代候选传给 auditor、旧自动注入指令移除。纯静态断言。
- */
-import { directorAgent } from "../../src/novel-writer/agents/director.js"
-
-describe("技法学习流程 prompt 对齐（4.2）", () => {
+describe("技法学习与查询 prompt 对齐（director）", () => {
   test("director 提示词包含学习触发示例与范围确认", () => {
     expect(directorAgent.prompt).toContain("来学习这本书籍的写作技巧")
     expect(directorAgent.prompt).toContain("默认整本学习")
@@ -74,10 +68,11 @@ describe("技法学习流程 prompt 对齐（4.2）", () => {
     expect(directorAgent.prompt).toContain("MUST NOT 触发本流程")
   })
 
-  test("director 提示词包含合并判断步骤（先 search_techniques 再 save）", () => {
+  test("director 提示词包含检索元数据与合并判断步骤", () => {
     const prompt = directorAgent.prompt
-    expect(prompt).toContain("合并判断")
-    expect(prompt).toContain("search_techniques")
+    expect(prompt).toContain("when_to_use")
+    expect(prompt).toContain("problem_tags")
+    expect(prompt).toContain("search_techniques(query=...")
     expect(prompt).toContain("merge_target_id")
     expect(prompt).toContain("不得改动已有条目的 status 与 confidence")
   })
@@ -89,40 +84,59 @@ describe("技法学习流程 prompt 对齐（4.2）", () => {
     expect(prompt).toContain("被拒绝候选及原因")
   })
 
-  test("director 工具表登记三个技法工具", () => {
+  test("director 工具表登记检索、读取与兼容激活入口", () => {
     const prompt = directorAgent.prompt
     expect(prompt).toContain("save_technique")
     expect(prompt).toContain("search_techniques")
+    expect(prompt).toContain("read_technique")
+    expect(prompt).toContain("activate_techniques")
     expect(prompt).toContain("confirm_techniques")
+  })
+
+  test("通用技法存疑口径统一为 general", () => {
+    expect(directorAgent.prompt).toContain("通用写法或判断存疑一律标 general")
+    expect(directorAgent.prompt).not.toContain("拿不准一律标 adult")
   })
 })
 
-describe("技法召回评估 prompt 对齐（4.3）", () => {
-  test("注入开启时：评估→多轮召回→确认→原样注入 writer prompt", () => {
+describe("技法召回评估 prompt 对齐（pipeline）", () => {
+  test("注入开启时：自动推荐保底 + 按需调整 + 最终集合交付", () => {
     const prompt = pipelineAgent.prompt
-    expect(prompt).toContain("多轮召回")
-    expect(prompt).toContain("search_techniques")
-    expect(prompt).toContain("confirm_techniques")
-    expect(prompt).toContain("原样附加到步骤 3 的 writer dispatch prompt")
-    expect(prompt).toContain("未被确认的候选 MUST NOT 注入 writer prompt")
+    expect(prompt).toContain("无需确认即可交付 writer")
+    expect(prompt).toContain("activate_techniques(purpose=\"draft\"")
+    expect(prompt).toContain("search_techniques(query=...")
+    expect(prompt).toContain("mode=\"replace\"")
+    expect(prompt).toContain("未激活候选 MUST NOT 作为写作技法指导传入 writer")
   })
 
-  test("确认列表替代原候选传给 auditor，被否决候选不进反馈", () => {
+  test("注入开启时 auditor 使用最新激活集合", () => {
     const prompt = pipelineAgent.prompt
-    expect(prompt).toContain("确认列表（id/名称/指令）替代原候选")
-    expect(prompt).toContain("被否决候选不进 auditor 反馈")
-    expect(prompt).toContain("仅取步骤 2.5 中 `confirm_techniques` 确认的技法列表")
+    expect(prompt).toContain("active_technique_ids")
+    expect(prompt).toContain('source="active"')
+    expect(prompt).toContain("未激活候选不进入 auditor 反馈")
+    expect(prompt).not.toContain("confirmed_techniques")
+    expect(prompt).not.toContain("确认列表（id/名称/指令）替代原候选")
   })
 
-  test("shadow mode 保持旧行为：报告行 + 全部候选给 auditor", () => {
+  test("shadow mode 报告候选并全部交给 auditor 反馈", () => {
     const prompt = pipelineAgent.prompt
     expect(prompt).toContain("技法检索(shadow): N 条技法候选")
     expect(prompt).toContain("步骤 4 全部映射为 `retrieved_techniques` 传给 auditor")
+    expect(prompt).toContain("不调用 `activate_techniques` / `confirm_techniques`")
   })
 
-  test("旧自动注入指令已移除", () => {
-    const prompt = pipelineAgent.prompt
-    expect(prompt).not.toContain("必须将该段落原样传递给 writer")
-    expect(prompt).toContain("快照不再输出")
+  test("writer/reviser/auditor/outliner 提示词体现按需技法纪律", () => {
+    for (const agent of [writerAgent, reviserAgent]) {
+      expect(agent.prompt).toContain("search_techniques")
+      expect(agent.prompt).toContain("read_technique")
+      expect(agent.prompt).toContain("activate_techniques")
+      expect(agent.prompt).toContain("MUST NOT 出现技法名称")
+      expect(agent.prompt).toContain("content_nature")
+      expect(agent.prompt).toContain("shadow 模式")
+    }
+    expect(auditorAgent.prompt).toContain("只包含本轮激活集合")
+    expect(auditorAgent.prompt).toContain("MUST NOT 自行激活、检索或添加数组外的技法")
+    expect(outlinerAgent.prompt).toContain("purpose=\"outline\"")
+    expect(outlinerAgent.prompt).toContain("MUST NOT 调用 `activate_techniques`")
   })
 })

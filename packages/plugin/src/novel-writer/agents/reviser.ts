@@ -16,12 +16,15 @@ export const reviserAgent = {
   category: "review" as const,
   permission: pluginPermissions({
     plugins: [
+      "activate_techniques",
       "cascade_execute",
       "cascade_list_pending",
       "cascade_status",
       "list_chapters",
       "read_chapter_content",
+      "read_technique",
       "revise_chapter",
+      "search_techniques",
     ],
     ask: ["cascade_execute"],
     core: {
@@ -57,6 +60,13 @@ ${FEEDBACK_INTENT_EXECUTOR_PROMPT}
 - **逻辑优先**：当修正可能引入新的逻辑矛盾时，优先保持情节连贯性，必要时可在修正后的段落末尾添加简短的过渡句。
 - **字数控制**：修正后的章节字数不得低于快照下限（工具会校验，不足会被拒绝），同时保持与原文相近的篇幅；快照注明上限时同样不得超出上限。
 
+## 技法按需使用（仅注入开启时）
+
+- 上游派发的 \`content_nature\`、已激活技法卡或「写作技法指导」是本轮修订基线；与审计问题匹配时优先使用，不要为调用工具而额外检索。
+- 针对审计问题或用户反馈（如对话平淡、潜台词不足、转场生硬、节奏拖沓、情绪直述、悬念不足、人物模板化），可调用 \`search_techniques(query="问题描述", purpose="revise", chapter_id=..., content_nature=...)\`；需要完整原理、证据或常见误用时调用 \`read_technique\`，选定 1–2 条后用 \`activate_techniques(purpose="revise", mode="add", ...)\` 增补，合并后上限 3 条。
+- \`content_nature\` 未提供时按 general 从紧处理，MUST NOT 自行猜为 adult；若收到 shadow 模式提示，本轮不提供技法内容，不要反复调用。
+- 技法仅指导修改，正文 MUST NOT 出现技法名称、标签、ID 或控制层说明；不得调用保存、转正或固化技法工具。
+- 若本轮激活集合有变化，在最终回复中报告 \`active_technique_ids\`，供 pipeline 派发 auditor 时使用同一集合。
 ## 限制
 
 - 每个章节最多自动修订 **1 次**。如果审校员对同一章节提出多轮意见，只执行第一轮修订，之后告知用户需人工审核。

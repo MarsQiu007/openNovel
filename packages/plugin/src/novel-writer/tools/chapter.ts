@@ -23,6 +23,7 @@ import {
   NovelTable,
   PendingUpdateTable,
   readNovelConfig,
+  readTechniqueInjection,
   rebuildNextChapterSnapshot,
   repairChapterSequence,
   updateChapter,
@@ -47,6 +48,7 @@ import { requireToolNovelId } from "./session-novel.js"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
+import { finalizeActivatedTechniqueUsage } from "../technique-activation.js"
 
 export const createChapterTools = (deps: { session: SessionDomain }) => ({
   write_chapter: defineTool({
@@ -178,6 +180,22 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
 
       // 记忆生命周期（agent-memory-system §3）：正文变更后，逐字引句已不在新正文中的事实 → stale
       const staleFacts = invalidateChapterFactsByQuote(db, chapter.novel_id, args.chapter_id, args.content)
+      let injectedTechniques = 0
+      if (readTechniqueInjection(ctx.directory)) {
+        try {
+          injectedTechniques = await finalizeActivatedTechniqueUsage(chapter.novel_id, args.chapter_id, ctx.directory)
+        } catch {
+          // 技法统计是旁路观测，失败不阻断已成功落库的正文。
+        }
+        if (injectedTechniques > 0) {
+          recordMetrics(ctx.directory, {
+            domain: "c6-technique",
+            key: "technique.injected",
+            delta: injectedTechniques,
+            chapter: chapter.order,
+          })
+        }
+      }
 
       const driftWarning =
         kinshipFindings.length > 0
@@ -191,6 +209,7 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
           chapter_id: args.chapter_id,
           word_count: wordCount,
           stale_facts: staleFacts.length,
+          injected_techniques: injectedTechniques,
           audit_prompts:
             kinshipFindings.length > 0
               ? kinshipFindings.map((finding) => `${finding.message} 原文证据：${finding.evidence}`)
@@ -303,11 +322,32 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
 
       // 记忆生命周期：修订正文后同样做引句失效判定
       const staleFacts = invalidateChapterFactsByQuote(db, chapter.novel_id, args.chapter_id, args.revision)
+      let injectedTechniques = 0
+      if (readTechniqueInjection(ctx.directory)) {
+        try {
+          injectedTechniques = await finalizeActivatedTechniqueUsage(chapter.novel_id, args.chapter_id, ctx.directory)
+        } catch {
+          // 技法统计是旁路观测，失败不阻断已成功落库的修订正文。
+        }
+        if (injectedTechniques > 0) {
+          recordMetrics(ctx.directory, {
+            domain: "c6-technique",
+            key: "technique.injected",
+            delta: injectedTechniques,
+            chapter: chapter.order,
+          })
+        }
+      }
 
       return {
         title: "revise_chapter",
         output: `已修订第${chapter.order}章「${chapter.title}」：${wordCount}字（${upper ? `下限 ${target} / 上限 ${upper} 字` : `下限≥${target}字`}）`,
-        metadata: { chapter_id: args.chapter_id, word_count: wordCount, stale_facts: staleFacts.length },
+        metadata: {
+          chapter_id: args.chapter_id,
+          word_count: wordCount,
+          stale_facts: staleFacts.length,
+          injected_techniques: injectedTechniques,
+        },
       }
     },
   }),

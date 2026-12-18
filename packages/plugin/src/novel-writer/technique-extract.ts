@@ -77,13 +77,13 @@ export async function highlightTechniques(
 
 const DISTILLER_PROMPT = `你是一个专业的小说写作技法提炼师。请从以下被标记的段落中提炼出结构化的写作技法条目。
 
-要求：principle 是对技法本质的抽象概括；instruction 是可以直接给 AI 写作模型的操作指令；evidence 包含原文片段和技法标注；commonMisuse 描述最常见的误用方式。只提炼真正可复用的技法，不要硬凑。
+要求：principle 是对技法本质的抽象概括；instruction 是可以直接给 AI 写作模型的操作指令；whenToUse 说明最容易发挥作用的写作时机；problemTags 是 1-5 个可检索的问题标签（如「对话平淡」「潜台词不足」「转场生硬」「节奏拖沓」「情绪直述」「悬念不足」「人物模板化」）；evidence 包含原文片段和技法标注；commonMisuse 描述最常见的误用方式。只提炼真正可复用的技法，不要硬凑。
 
 技法的 level（作用层级）必须按以下判据逐条判定，示例值仅示意格式，不得照抄：
 ${LEVEL_CRITERIA}
 
 请以 JSON 格式返回：
-{"techniques": [{"name": "技法名", "principle": "抽象原则", "instruction": "操作指令", "sceneTypes": ["dialogue"], "level": "sentence", "evidence": [{"sourceTitle": "书名", "sourceLocation": "位置", "excerpt": "原文片段", "annotation": "技法标注"}], "commonMisuse": "常见误用"}]}
+{"techniques": [{"name": "技法名", "principle": "抽象原则", "instruction": "操作指令", "whenToUse": "对话显得直白时", "problemTags": ["对话平淡", "潜台词不足"], "sceneTypes": ["dialogue"], "level": "sentence", "evidence": [{"sourceTitle": "书名", "sourceLocation": "位置", "excerpt": "原文片段", "annotation": "技法标注"}], "commonMisuse": "常见误用"}]}
 
 标记段落：
 {{HIGHLIGHTS}}`

@@ -12,10 +12,10 @@
  */
 
 import { eq, and, lte, desc, sql } from "drizzle-orm"
-import type { RetrievedTechnique } from "./technique.js"
+import type { RetrievedTechnique, TechniquePurpose } from "./technique.js"
 import type { ProtectedRelationship } from "./relationship-context.js"
 import type { CharacterBindingView } from "./drift-guards.js"
-import { formatTechniquesForShadow } from "./technique-inject.js"
+import { formatTechniqueGuidanceLines, formatTechniquesForShadow } from "./technique-inject.js"
 import { ensureSegmentSummaries, listSegmentSummaries } from "./segment-rollup.js"
 import { discoverInstructions, type InstructionLayer } from "./instructions.js"
 import {
@@ -444,7 +444,7 @@ export type ContextPacket = {
   /** 上限键存在但 ≤ 下限（非法组合绕过 UI 落库）时为 true：快照「目标字数」行注明「上限非法已忽略」 */
   targetWordCountMaxIgnored?: boolean
 
-  /** P7: 技法检索结果（shadow mode 阶段不注入 prompt） */
+  /** P7: 统一技法检索候选（激活集合由上下文工具运行时写入） */
   techniques: RetrievedTechnique[]
 }
 
@@ -728,6 +728,7 @@ export async function assembleSnapshot(
   chapterNumber: number,
   directory?: string | null,
   contentNatureParam?: string,
+  options?: { purpose?: TechniquePurpose; skipTechniques?: boolean },
 ): Promise<ContextPacket | null> {
   const db = getDb(directory)
 
@@ -897,39 +898,59 @@ export async function assembleSnapshot(
     else if (upper != null) targetWordCountMaxIgnored = true
   }
 
-  // ── P7: 技法检索（shadow mode - 只记录，不注入 writer prompt） ──
+  // ── P7: 统一技法检索（章纲解析后由上层补齐场景清单；这里支持直接调用方） ──
   let techniques: RetrievedTechnique[] = []
-  try {
-    const { queryTechniques, recordShadowLog } = await import("./technique-store.js")
-    const { resolveBookContentNature, resolveChapterContentNature } = await import("./technique-nature.js")
-    const sceneType = inferSceneType(currentChapter?.title ?? "", novel.synopsis)
-    // 双闸门：书级被动信号 × 章节级调用方判断；任一不满足则 adult 候选被过滤
-    const allowAdult =
-      (await resolveBookContentNature(directory)) === "adult" &&
-      resolveChapterContentNature(contentNatureParam) === "adult"
-    techniques = await queryTechniques(
-      { sceneType, contextText: currentChapter?.title ?? "", limit: 5, allowAdult },
-      directory,
-    )
-
-    if (techniques.length > 0) {
-      await recordShadowLog(
+  if (!options?.skipTechniques) {
+    try {
+      const { retrieveTechniques, recordShadowLog } = await import("./technique-store.js")
+      const { resolveBookContentNature, resolveChapterContentNature } = await import("./technique-nature.js")
+      const { inferChapterSceneTypes } = await import("./technique-retrieval.js")
+      const sceneTypes = inferChapterSceneTypes(currentChapter?.title, currentChapter?.outline, undefined)
+      const allowAdult =
+        (await resolveBookContentNature(directory, novelId)) === "adult" &&
+        resolveChapterContentNature(contentNatureParam) === "adult"
+      const queryText = currentChapter?.outline?.trim() || currentChapter?.title || ""
+      techniques = await retrieveTechniques(
         {
-          id: `shadow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           novelId,
-          chapterNumber,
-          sceneType,
-          queryText: (currentChapter?.title ?? "").slice(0, 200),
-          retrievedTechniqueIds: techniques.map((t) => t.entry.id),
-          retrievedTechniqueNames: techniques.map((t) => t.entry.name),
-          createdAt: Date.now(),
+          query: queryText,
+          contextText: currentChapter?.outline ?? "",
+          sceneTypes,
+          purpose: options?.purpose ?? "draft",
+          allowAdult,
+          limit: 8,
         },
         directory,
+        chapterNumber,
       )
+      if (techniques.length > 0) {
+        await recordShadowLog(
+          {
+            id: `shadow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            novelId,
+            chapterNumber,
+            sceneType: sceneTypes.join(","),
+            queryText: queryText.slice(0, 200),
+            retrievedTechniqueIds: techniques.map((item) => item.entry.id),
+            retrievedTechniqueNames: techniques.map((item) => item.entry.name),
+            createdAt: Date.now(),
+          },
+          directory,
+        )
+      }
+      if (directory) {
+        const { recordMetrics } = await import("./evaluate/metrics.js")
+        recordMetrics(
+          directory,
+          techniques.length > 0
+            ? { domain: "c6-technique", key: "technique.retrieved", delta: techniques.length, chapter: chapterNumber }
+            : { domain: "c6-technique", key: "technique.search.empty", delta: 1, chapter: chapterNumber },
+        )
+      }
+    } catch {
+      // 技法库不可用时静默降级，不影响正常写作
+      techniques = []
     }
-  } catch {
-    // 技法库不可用时静默降级，不影响正常写作
-    techniques = []
   }
 
   return {
@@ -1008,17 +1029,6 @@ export async function assembleSnapshot(
   }
 }
 
-function inferSceneType(chapterTitle: string, synopsis: string): string {
-  const text = `${chapterTitle} ${synopsis}`
-  if (/战斗|冲突|对决|打斗|交战/.test(text)) return "action"
-  if (/对话|谈判|交谈|质问/.test(text)) return "dialogue"
-  if (/描写|环境|风景|氛围/.test(text)) return "description"
-  if (/悬念|谜团|线索|伏笔/.test(text)) return "suspense"
-  if (/情感|回忆|内心|情绪/.test(text)) return "emotion_shift"
-  if (/过渡|转场|时间流逝/.test(text)) return "transition"
-  return "general"
-}
-
 // ── 快照工具输出序列化 ──
 
 export interface SnapshotToolOutput {
@@ -1027,17 +1037,34 @@ export interface SnapshotToolOutput {
     character_count: number
     plot_thread_count: number
     technique_count: number
+    candidate_count: number
+    injection_enabled?: boolean
+    active_technique_count?: number
+    active_technique_ids?: string[]
+    active_count?: number
+    active_ids?: string[]
+    content_nature?: "general" | "adult"
     relationship_context_truncated: boolean
   }
 }
 
+export interface SnapshotTechniqueOptions {
+  injectionEnabled?: boolean
+  activeTechniques?: RetrievedTechnique[]
+  /** shadow 模式下 writer/reviser 不接收任何可用于写作的技法内容。 */
+  hideTechniques?: boolean
+  /** 本次快照采用的章节内容性质（供 pipeline 原样传播给 writer/reviser 技法工具）。 */
+  contentNature?: "general" | "adult"
+}
+
 /**
  * 将 assembleSnapshot 产出的快照序列化为 assemble_context_snapshot 工具的文本输出。
- * 纯函数：技法一律以 shadow 候选段输出，注入由 pipeline agent 评估后经 confirm_techniques 完成。
+ * 纯渲染：推荐/激活集合由调用方按运行时配置与当前章节传入，候选段与激活段严格区分。
  */
 export function formatSnapshotToolOutput(
   snapshot: NonNullable<Awaited<ReturnType<typeof assembleSnapshot>>>,
   hookStats: { hooks: Array<{ hookType: string }>; warning?: string | null },
+  options?: SnapshotTechniqueOptions,
 ): SnapshotToolOutput {
   const lines: string[] = [`小说：${snapshot.novelTitle}（${snapshot.genre}）`, `梗概：${snapshot.synopsis}`]
   if (snapshot.storySpine) {
@@ -1259,18 +1286,37 @@ export function formatSnapshotToolOutput(
     lines.push(`最近钩子使用：${recent}`)
   }
   if (hookStats.warning) lines.push(`⚠️ 钩子轮换警告：${hookStats.warning}`)
-  // ── P7: 技法候选（一律 shadow 段输出；注入由 pipeline 评估后调 confirm_techniques 完成） ──
-  if (snapshot.techniques.length > 0) {
-    lines.push("")
-    lines.push("═══ 技法候选（shadow mode：仅供 pipeline 评估与 auditor 反馈，严禁直接注入 writer prompt）═══")
-    lines.push(...formatTechniquesForShadow(snapshot.techniques))
+  // ── P7: 推荐/激活段与未激活候选段分离，禁止两套互相矛盾的技法列表 ──
+  const hideTechniques = options?.hideTechniques === true
+  const active = hideTechniques ? [] : (options?.activeTechniques ?? [])
+  const candidates = hideTechniques
+    ? []
+    : snapshot.techniques.filter((item) => !active.some((activeItem) => activeItem.entry.id === item.entry.id)).slice(0, 5)
+  if (!hideTechniques) {
+    if (active.length > 0) {
+      lines.push("")
+      lines.push("═══ 本章推荐技法（已激活，可交付 writer/reviser）═══")
+      lines.push(...formatTechniqueGuidanceLines(active))
+    }
+    if (candidates.length > 0) {
+      lines.push("")
+      lines.push("═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈，严禁直接作为 writer 正文指令）═══")
+      lines.push(...formatTechniquesForShadow(candidates))
+    }
   }
   return {
     output: lines.join("\n"),
     metadata: {
       character_count: snapshot.activeCharacters.length,
       plot_thread_count: snapshot.plotThreads.length,
-      technique_count: snapshot.techniques.length,
+      technique_count: hideTechniques ? 0 : snapshot.techniques.length,
+      candidate_count: candidates.length,
+      ...(options?.injectionEnabled !== undefined ? { injection_enabled: options.injectionEnabled } : {}),
+      active_technique_count: active.length,
+      active_technique_ids: active.map((item) => item.entry.id),
+      active_count: active.length,
+      active_ids: active.map((item) => item.entry.id),
+      ...(options?.contentNature ? { content_nature: options.contentNature } : {}),
       relationship_context_truncated: snapshot.relationshipContextTruncated ?? false,
     },
   }

@@ -5,7 +5,7 @@
  * - checkContinuity：continuity.checked + 37 维逐维结果键
  * - hook-rotation：hook.checked + 同型连打警告 hook.warning.<type>
  * - syncArcProgress：arc.beats_drafted / arc.started / arc.completed
- * - confirmTechniques：technique.confirmed / injected / p7.trimmed
+ * - confirmTechniques：仅格式化时记录 p7.trimmed（真实注入由写章成功路径统计）
  * - save_technique 工具：technique.learn.created / merged / rejected 回流漏斗
  */
 
@@ -154,7 +154,7 @@ function makeTechnique(overrides: Partial<TechniqueEntry>): TechniqueEntry {
     commonMisuse: "描写与情绪脱节",
     confidence: 0.9,
     status: "verified",
-    scope: "adult",
+    scope: "general",
     embedding: null,
     usageCount: 0,
     lastUsedAt: null,
@@ -165,7 +165,7 @@ function makeTechnique(overrides: Partial<TechniqueEntry>): TechniqueEntry {
 }
 
 describe("confirmTechniques 埋点", () => {
-  test("P7 超预算裁剪：confirmed=1、injected<候选数、p7.trimmed 记差额", async () => {
+  test("P7 超预算裁剪：p7.trimmed 记差额，不虚增激活或注入统计", async () => {
     const longInstruction = "写对话时每3句插入一个角色的微小动作来暗示态度变化，".repeat(20)
     for (let i = 0; i < 5; i++) {
       await upsertTechnique(
@@ -180,8 +180,9 @@ describe("confirmTechniques 埋点", () => {
     expect(result.injected).toBeLessThan(5)
 
     const c6 = domainEntries("c6-technique")
-    expect(sumByKey(c6, "technique.confirmed")).toBe(1)
-    expect(sumByKey(c6, "technique.injected")).toBe(result.injected)
+    expect(sumByKey(c6, "technique.confirmed")).toBe(0)
+    expect(sumByKey(c6, "technique.activated")).toBe(0)
+    expect(sumByKey(c6, "technique.injected")).toBe(0)
     expect(sumByKey(c6, "technique.p7.trimmed")).toBe(5 - result.injected)
   })
 })
@@ -198,7 +199,15 @@ describe("save_technique 工具埋点", () => {
     scope: "adult" as const,
   }
 
+  function seedNovel() {
+    getDb(projectDir)
+      .insert(NovelTable)
+      .values({ id: "novel-1", title: "埋点书", genre: "玄幻", synopsis: "", status: "draft" })
+      .run()
+  }
+
   test("入库成功记 technique.learn.created", async () => {
+    seedNovel()
     const result = await createWritingTools().save_technique.execute(validArgs, createToolContext(projectDir))
     const meta = "metadata" in result ? result.metadata : undefined
     expect(meta?.action).toBe("created")
@@ -206,6 +215,7 @@ describe("save_technique 工具埋点", () => {
   })
 
   test("模糊指令被拒记 technique.learn.rejected，且不产生 created", async () => {
+    seedNovel()
     const err = await createWritingTools()
       .save_technique.execute(
         { ...validArgs, name: "模糊技法", instruction: "要注意对话节奏" },

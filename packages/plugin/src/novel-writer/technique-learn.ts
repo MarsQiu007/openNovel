@@ -6,14 +6,23 @@ import { normalizeTechnique } from "./technique-normalize.js"
 import {
   upsertTechniqueTx,
   findTechniquesByNameTx,
+  findTechniqueByIdTx,
   mergeTechniqueEvidenceTx,
   listTechniques,
-  incrementTechniqueUsage,
+  retrieveTechniques,
   retireTechniqueAsPromoted,
 } from "./technique-store.js"
-import { applyP7Budget, formatTechniquesForPrompt } from "./technique-inject.js"
+import { applyP7Budget, formatTechniqueCandidate, formatTechniquesForPrompt } from "./technique-inject.js"
+import { inferChapterSceneTypes } from "./technique-retrieval.js"
+import { CANONICAL_SCENE_TYPES, canonicalSceneIntersection } from "./technique.js"
 import { recordMetricsBatch } from "./evaluate/metrics.js"
-import type { TechniqueEntry, TechniqueLevel, TechniqueScope, TechniqueStatus } from "./technique.js"
+import type {
+  TechniqueEntry,
+  TechniqueLevel,
+  TechniquePurpose,
+  TechniqueScope,
+  TechniqueStatus,
+} from "./technique.js"
 
 export interface SaveTechniqueInput {
   name: string
@@ -25,6 +34,9 @@ export interface SaveTechniqueInput {
   commonMisuse: string
   /** 内容性质（必填，无缺省）：general=通用写法；adult=成人内容。只影响召回闸门，不决定存储位置。 */
   scope: TechniqueScope
+  whenToUse?: string
+  problemTags?: string[]
+  novelId?: string | null
 }
 
 export type SaveTechniqueResult =
@@ -48,7 +60,12 @@ export function preflightTechnique(
   if (filtered.length === 0) {
     return { ok: false, reason: "模糊指令或无证据" }
   }
-  const entry = normalizeTechnique(filtered[0])
+  const entry = normalizeTechnique({
+    ...filtered[0],
+    whenToUse: input.whenToUse,
+    problemTags: input.problemTags,
+    novelId: input.novelId,
+  })
   // 入库前证据规范化：缺 sourceTitle 按 sourceLocation 回填、其余补空串；不可修复的候选拒绝入库
   const normalized = normalizeTechniqueEvidence(entry.evidence)
   if (!normalized.ok) return { ok: false, reason: normalized.reason }
@@ -66,12 +83,14 @@ export function saveTechniqueTx(
   const ready = preflight.ready
 
   if (mergeTargetId) {
+    const target = findTechniqueByIdTx(tx, mergeTargetId, input.novelId)
+    if (!target) return { action: "rejected", reason: "合并目标不存在或不属于当前书籍" }
     const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence)
     if (!ok) return { action: "rejected", reason: "合并目标不存在" }
     return { action: "merged", technique_id: mergeTargetId }
   }
 
-  const sameName = findTechniquesByNameTx(tx, ready.name)
+  const sameName = findTechniquesByNameTx(tx, ready.name, input.novelId)
   if (sameName.length > 0) {
     const target = sameName[0]
     mergeTechniqueEvidenceTx(tx, target.id, ready.evidence)
@@ -93,74 +112,171 @@ export async function saveTechnique(
 
 export interface SearchTechniquesFilter {
   keyword?: string
+  query?: string
+  novelId?: string | null
+  purpose?: TechniquePurpose
   sceneType?: string
+  sceneTypes?: string[]
+  contextText?: string
   level?: TechniqueLevel
   status?: TechniqueStatus
   limit?: number
+  cursor?: string
+  allowAdult?: boolean
+  chapterOrder?: number
 }
 
-/** search_techniques 工具的核心逻辑（当前书籍库单源）。 */
+export type TechniqueSearchEmptyReason = "library_empty" | "filtered_out" | "no_relevant"
+
+export interface TechniqueSearchResult {
+  lines: string[]
+  count: number
+  matched: number
+  total: number
+  unverified: number
+  nextCursor?: string
+  emptyReason?: TechniqueSearchEmptyReason
+  sceneCounts: Record<string, number>
+  problemTagCounts: Array<{ tag: string; count: number }>
+}
+
+function encodeCursor(offset: number): string {
+  return Buffer.from(JSON.stringify({ offset }), "utf8").toString("base64url")
+}
+
+function decodeCursor(cursor: string | undefined): number {
+  if (!cursor) return 0
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"))
+    if (typeof parsed !== "object" || parsed === null || !("offset" in parsed)) return 0
+    const offset = (parsed as { offset?: unknown }).offset
+    return typeof offset === "number" && Number.isInteger(offset) && offset >= 0 ? offset : 0
+  } catch {
+    return 0
+  }
+}
+
+/** search_techniques 工具的核心逻辑（当前书籍库单源，自然语言问题检索 + 分页）。 */
 export async function searchTechniques(
   filter: SearchTechniquesFilter,
   directory: string | null,
-): Promise<{ lines: string[]; count: number; total: number; unverified: number }> {
-  const all = await listTechniques(directory)
-  const keyword = filter.keyword?.trim().toLowerCase() ?? ""
-  const matched = all
-    .filter(
-      (entry) =>
-        keyword === "" || `${entry.name} ${entry.principle} ${entry.instruction}`.toLowerCase().includes(keyword),
-    )
-    .filter((entry) => filter.sceneType === undefined || entry.sceneTypes.includes(filter.sceneType))
-    .filter((entry) => filter.level === undefined || entry.level === filter.level)
-    .filter((entry) => filter.status === undefined || entry.status === filter.status)
-    .slice(0, filter.limit ?? 10)
-
-  const lines = matched.map(
-    (entry) =>
-      `- [${entry.id}] ${entry.name}（${entry.status}/${entry.confidence.toFixed(2)}）：${entry.instruction.slice(0, 80)}`,
+): Promise<TechniqueSearchResult> {
+  const all = await listTechniques(directory, filter.novelId)
+  const offset = decodeCursor(filter.cursor)
+  const limit = Math.max(1, Math.min(filter.limit ?? 10, 50))
+  const queryText = (filter.query ?? filter.keyword ?? "").trim()
+  const contextText = filter.contextText ?? (filter.query && filter.keyword ? filter.keyword : "")
+  const sceneTypes =
+    filter.sceneTypes ??
+    (filter.sceneType !== undefined
+      ? [filter.sceneType]
+      : queryText.length > 0 || contextText.length > 0
+        ? inferChapterSceneTypes(undefined, [queryText, contextText].filter(Boolean).join("\n"), undefined)
+        : undefined)
+  const retrievalBase = {
+    novelId: filter.novelId,
+    contextText,
+    sceneType: filter.sceneType,
+    sceneTypes,
+    level: filter.level,
+    purpose: filter.purpose,
+    status: filter.status,
+    allowAdult: filter.allowAdult,
+  }
+  const rankedAll = await retrieveTechniques(
+    {
+      ...retrievalBase,
+      query: queryText || undefined,
+      requireRelevance: queryText.length > 0,
+      limit: Number.MAX_SAFE_INTEGER,
+    },
+    directory,
+    filter.chapterOrder,
   )
-  // total/unverified 为过滤前计数：空结果反馈据此区分"库为空"与"过滤后无匹配"
+  const page = rankedAll.slice(offset, offset + limit)
+  const lines = page.map((item) => formatTechniqueCandidate(item))
+  const nextOffset = offset + page.length
+  const hasMore = page.length === limit && rankedAll.length > nextOffset
+  let emptyReason: TechniqueSearchEmptyReason | undefined
+  if (rankedAll.length === 0) {
+    if (all.length === 0) {
+      emptyReason = "library_empty"
+    } else if (queryText.length === 0) {
+      emptyReason = "filtered_out"
+    } else {
+      const pool = await retrieveTechniques(
+        { ...retrievalBase, limit: 1, requireRelevance: false },
+        directory,
+        filter.chapterOrder,
+      )
+      emptyReason = pool.length > 0 ? "no_relevant" : "filtered_out"
+    }
+  }
+  const sceneCounts: Record<string, number> = {}
+  const problemTagMap = new Map<string, number>()
+  for (const entry of all) {
+    if (entry.status === "archived" || entry.status === "retired") continue
+    if (filter.allowAdult !== true && entry.scope === "adult") continue
+    const scenes = canonicalSceneIntersection(entry.sceneTypes)
+    for (const scene of scenes.length > 0 ? scenes : ["general"]) {
+      if (CANONICAL_SCENE_TYPES.includes(scene)) sceneCounts[scene] = (sceneCounts[scene] ?? 0) + 1
+    }
+    for (const tag of new Set((entry.problemTags ?? []).map((value) => value.trim()).filter(Boolean))) {
+      problemTagMap.set(tag, (problemTagMap.get(tag) ?? 0) + 1)
+    }
+  }
   return {
     lines,
-    count: matched.length,
+    count: page.length,
+    matched: rankedAll.length,
     total: all.length,
     unverified: all.filter((entry) => entry.status === "unverified").length,
+    sceneCounts,
+    problemTagCounts: [...problemTagMap.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((left, right) => right.count - left.count || left.tag.localeCompare(right.tag))
+      .slice(0, 20),
+    ...(hasMore ? { nextCursor: encodeCursor(nextOffset) } : {}),
+    ...(emptyReason ? { emptyReason } : {}),
   }
 }
 
-/** confirm_techniques 工具的核心逻辑：本书库取条目 + 计数 + 预算裁剪 + 段落格式化。 */
+/**
+ * confirm_techniques 兼容入口的纯格式化核心：只校验 id/预算并返回指导段。
+ * 真正的激活集合写入与幂等计数由 activate_techniques/激活服务完成。
+ */
 export async function confirmTechniques(
   ids: string[],
   directory: string | null,
-  chapterOrder?: number,
-): Promise<{ section: string; injected: number; injected_ids: string[] }> {
-  const all = await listTechniques(directory)
+  options?: { novelId?: string | null; allowAdult?: boolean },
+): Promise<{ section: string; injected: number; injected_ids: string[]; trimmed_ids: string[] }> {
+  const all = await listTechniques(directory, options?.novelId)
+  const wanted = new Set(ids)
   const picked = all
-    .filter((entry) => ids.includes(entry.id))
+    .filter(
+      (entry) =>
+        wanted.has(entry.id) &&
+        entry.status !== "archived" &&
+        entry.status !== "retired" &&
+        (options?.allowAdult === true || entry.scope !== "adult"),
+    )
     .map((entry) => ({ entry, matchScore: entry.confidence }))
-  if (picked.length === 0) return { section: "", injected: 0, injected_ids: [] }
+  if (picked.length === 0) return { section: "", injected: 0, injected_ids: [], trimmed_ids: [] }
 
   const budgeted = applyP7Budget(picked)
-  // 自评价埋点：注入数与 P7 截断量（C6 技法信号）
-  if (directory) {
-    const p7Trimmed = picked.length - budgeted.length
+  const keptIds = new Set(budgeted.map((item) => item.entry.id))
+  const trimmedIds = picked.map((item) => item.entry.id).filter((id) => !keptIds.has(id))
+  // 自评价埋点：仅在格式化入口记录 P7 截断量；激活计数由 activate_techniques 负责。
+  if (directory && trimmedIds.length > 0) {
     recordMetricsBatch(directory, [
-      { domain: "c6-technique", key: "technique.confirmed", delta: 1 },
-      { domain: "c6-technique", key: "technique.injected", delta: budgeted.length },
-      ...(p7Trimmed > 0
-        ? [{ domain: "c6-technique", key: "technique.p7.trimmed", delta: p7Trimmed }]
-        : []),
+      { domain: "c6-technique", key: "technique.p7.trimmed", delta: trimmedIds.length },
     ])
-  }
-  for (const t of budgeted) {
-    // 饱和度账本（agent-memory-system §2.2）：带章序记录按章使用分布
-    await incrementTechniqueUsage(t.entry.id, directory, chapterOrder)
   }
   return {
     section: formatTechniquesForPrompt(budgeted),
     injected: budgeted.length,
     injected_ids: budgeted.map((t) => t.entry.id),
+    trimmed_ids: trimmedIds,
   }
 }
 
@@ -179,8 +295,9 @@ export async function promoteTechniqueToSpec(
   id: string,
   directory: string,
   layer = "book",
+  novelId?: string | null,
 ): Promise<PromoteTechniqueResult> {
-  const all = await listTechniques(directory)
+  const all = await listTechniques(directory, novelId)
   const entry = all.find((item) => item.id === id)
   if (!entry) return { ok: false, error: `技法不存在：${id.slice(0, 8)}` }
 

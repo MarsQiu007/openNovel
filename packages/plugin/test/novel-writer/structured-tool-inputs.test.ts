@@ -115,6 +115,54 @@ describe("白名单整数参数无损归一（IntegerInput）", () => {
   })
 })
 
+describe("技法检索与激活工具输入契约", () => {
+  test("search_techniques 解码 query/purpose/chapter_number/content_nature/cursor", () => {
+    const tools = createWritingTools()
+    const decoded = Schema.decodeUnknownSync(tools.search_techniques.args)({
+      novel_id: NOVEL_ID,
+      query: "对话平淡缺少潜台词",
+      purpose: "draft",
+      chapter_number: "2",
+      content_nature: "general",
+      cursor: "eyJvZmZzZXQiOjJ9",
+    })
+    expect(decoded.chapter_number).toBe(2)
+    expect(decoded.purpose).toBe("draft")
+  })
+
+  test("activate_techniques 仅接受 draft/revise 与 replace/add，并接受章节序号字符串", () => {
+    const args = createWritingTools().activate_techniques.args
+    const decoded = Schema.decodeUnknownSync(args)({
+      novel_id: NOVEL_ID,
+      ids: ["tech-1"],
+      chapter_number: "3",
+      purpose: "revise",
+      mode: "add",
+      content_nature: "general",
+    })
+    expect(decoded.chapter_number).toBe(3)
+    expect(() => Schema.decodeUnknownSync(args)({ ids: [], chapter_id: "c1", purpose: "outline" })).toThrow()
+    expect(() => Schema.decodeUnknownSync(args)({ ids: [], chapter_id: "c1", mode: "merge" })).toThrow()
+  })
+
+  test("save_technique 接受 when_to_use/problem_tags 并拒绝非法 problem_tags", () => {
+    const args = createWritingTools().save_technique.args
+    const base = {
+      name: "潜台词留白",
+      principle: "让未说出口的内容留在动作里",
+      instruction: "对话中用一个动作停顿并转移话题，避免直接解释角色动机",
+      scene_types: ["dialogue"],
+      level: "dialogue",
+      evidence: [{ source_title: "书", source_location: "第1章", excerpt: "他停下筷子", annotation: "停顿" }],
+      common_misuse: "动作过多",
+      scope: "general",
+      when_to_use: "对话显得直白时",
+      problem_tags: ["对话平淡", "潜台词不足"],
+    }
+    expect(() => Schema.decodeUnknownSync(args)(base)).not.toThrow()
+    expect(() => Schema.decodeUnknownSync(args)({ ...base, problem_tags: "对话平淡" })).toThrow()
+  })
+})
 describe("结构化批量设定写入（save_novel_settings）", () => {
   test("结构化数组直接写入：角色 ref + 关系 + 世界观 + 中文键 style_guide 与嵌套/字符串 rules", async () => {
     const db = await seedNovel()

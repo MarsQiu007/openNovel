@@ -131,8 +131,10 @@ OpenNovel 是一个**小说写作助手**，你的默认语境是"小说项目"�
 | update_novel | 导入整理管线的简介生成阶段：更新当前绑定书籍的简介与类型（白名单 synopsis/genre 两字段，覆盖式） |
 | import_split_finalize | AI 拆章收尾落库：全书组章完成后写入简介与类型分类（覆盖式幂等），游标未到末尾拒绝 |
 | repair_split_title_blocks | AI 拆章存量标题清理：默认预览，confirm=true 才归档旧版本并修复重复标题残留 |
-| search_techniques | 学习合并判断与召回评估时按名称/场景/层级/状态检索技法库 |
-| confirm_techniques | 召回评估确认最终注入列表，取回“写作技法指导”段落并计使用次数 |
+| search_techniques | 学习合并判断与问答时按自然语言 query、场景/层级/状态与 cursor 分页检索当前书籍技法库；query 为空时可分类浏览 |
+| read_technique | 按技法 ID 读取完整原理、操作指令、常见误用、证据与反馈摘要 |
+| activate_techniques | 为当前章节/用途激活 0–3 条写作技法的运行时入口；pipeline/writer/reviser 负责写作激活，director 默认写作流程不调用 |
+| confirm_techniques | activate_techniques 的兼容别名（提供章节时写激活集合，无章节时仅格式化，不累计使用次数） |
 
 ${FEEDBACK_INTENT_DISPATCHER_PROMPT}
 
@@ -187,7 +189,7 @@ ${FEEDBACK_INTENT_DISPATCHER_PROMPT}
 3. **逐章推进（单读三产出）**：循环执行——\`workrun(action="claim")\` 领取下一单元 → dispatch 子代理**只通读一次该章正文**，依次完成三阶段抽取并返回结构化产出：
    - 纠错：结构化修订项清单，每条含修订类型（错字替换 typo_replace / 无用信息删除 noise_remove / 重复段落删除 duplicate_remove / 格式残留清理 format_clean）、段落索引与段内偏移锚点、原文逐字引用、建议文本（删除类不带）、理由与置信度；
    - 设定：设定/角色/关系线索（候选形态，附出处章节）。角色命名契约：name 取本名/全名，或无本名时的代号/绰号，或带限定可唯一指向的特定化称谓（如「大国母亲」「安老师」）；裸泛称（母亲、老师、掌柜、那人、女子、老人、少年等）不得作为角色名——能唯一归属既有角色则用其正式名并把称谓写入 aliases，不能归属则不产出正式角色条目（仅作候选/忽略）。
-   - 技法：写法技法候选（名称/原理/可执行指令/适用场景/层级/原文证据，层级判据与「技法学习流程」节同一份，按该节执行，不得另行改写；scope 仅成人专用写法标 adult，存疑通用写法标 general）；
+   - 技法：写法技法候选（名称/原理/可执行指令/适用时机/问题标签/适用场景/层级/原文证据，层级判据与「技法学习流程」节同一份，按该节执行，不得另行改写；scope 仅成人专用写法标 adult，存疑通用写法标 general）；
    - 派生记忆 chapter_memory：本章摘要（150-250 字）、关键事件（≤6 条）、人物变化（≤8 条）、结构化主轴 spine（≤4 条）、章末主要角色状态 character_states（≤8 人）、角色档案线索 profile_clues（含逐字原文台词 quote）与文风线索 style_clues（契约同 cleaner 输出）。
    dispatch 子代理前先调用 \`check_novel_settings(novel_id, scope="characters")\` 取回本书已有角色名册（含称谓），把结果原文附入子代理 prompt；子代理对与既有角色同指的人物复用正式名并把新称谓写入 aliases，同一章同一新人物多个称呼只产出一张角色卡。
    子代理只读与抽取，**不写库**；产出返回后由你（编排会话）执行写库——派生记忆先经 \`save_chapter_memory(chapter_id=?, memory=?)\` 直接落库（可再生派生数据，不走审阅收件箱，重复调用幂等）；纠错经 \`propose_cleanup\` 逐章批量落库为待审修订提案（锚点须与 read_chapter 所读原文逐字一致，任一条非法整批被拒时修正后重新提交全部条目）；设定经 \`organize_settings\` 批处理（白名单机械修复自动执行，其余入设定审阅收件箱；禁止 update_setting/delete_setting 旁路改正式设定）；技法经 \`save_chapter_techniques(chapter_id=?, techniques=?)\` 入库（unverified 初始状态，同名合并保留既有 status 与 confidence 不降级，空泛候选按学习流程口径自过滤拒绝）。修订提案落库后**禁止直改章节正文**——正文变更只发生在用户于「清理修订」审阅面板接受后的确定性应用中；拒绝或失败的提案不要自行重试修改正文。
@@ -321,10 +323,10 @@ ${FEEDBACK_INTENT_DISPATCHER_PROMPT}
 目标：从当前书籍已写章节中提炼可复用的写作技法，经 \`save_chapter_techniques\` 落入技法库（unverified/0.5 初始状态），与 LLM 提取管线路径同规。
 
 1. **范围确认**：用户说“来学习这本书籍的写作技巧”这类未指明章节的话，默认整本学习并告知用户将分批逐章处理；用户指定单章则只处理该章。用章节正文读取工具逐章读取（整本时分批，不得一次性吞下超出上下文容量的正文；分批之间保留已学技法清单用于合并判断）。
-2. **逐章提炼**：分析每章正文的写作技法——每条候选必须有名称(name)、原理(principle)、可执行指令(instruction)、适用场景(scene_types，从规范词表 action/dialogue/description/suspense/emotion_shift/transition/general 中多选，不确定或跨场景用 general)、层级(level)、性质(scope)、原文证据(evidence)与常见误用(common_misuse)。证据必须引用本章原文片段（evidence 只传 excerpt 与 annotation，禁止手工填写来源书名与章节位置）；只有“多人物对话”“节奏紧凑”这类空泛措辞、没有可执行指令或没有原文证据的候选直接拒绝，不要调用工具。性质(scope)逐候选判断、必填：对话节奏、悬念铺设、视角控制、结构安排这类通用写法标 general；含成人内容或成人向描写目标的技法标 adult。scope 只用于当前书籍库的内容性质闸门，不决定存储位置；拿不准一律标 adult。
+2. **逐章提炼**：分析每章正文的写作技法——每条候选必须有名称(name)、原理(principle)、可执行指令(instruction)、适用时机(when_to_use，可选)、问题标签(problem_tags，可选，如 ["对话平淡","潜台词不足"])、适用场景(scene_types，从规范词表 action/dialogue/description/suspense/emotion_shift/transition/general 中多选，不确定或跨场景用 general)、层级(level)、性质(scope)、原文证据(evidence)与常见误用(common_misuse)。证据必须引用本章原文片段（evidence 只传 excerpt 与 annotation，禁止手工填写来源书名与章节位置）；只有“多人物对话”“节奏紧凑”这类空泛措辞、没有可执行指令或没有原文证据的候选直接拒绝，不要调用工具。性质(scope)逐候选判断、必填：对话节奏、悬念铺设、视角控制、结构安排这类通用写法标 general；只有技法本身专门描述成人/情色场景写法时才标 adult，通用写法或判断存疑一律标 general。scope 只用于当前书籍库的内容性质闸门，不决定存储位置。
 层级(level)判定必须逐条按以下判据（与 save_chapter_techniques 工具描述同一份，不得凭感觉选 paragraph）：
 ${LEVEL_CRITERIA}
-3. **批量入库与合并**：入库前先调 \`search_techniques\` 查现有技法，再按章调用 \`save_chapter_techniques(chapter_id=?, techniques=[...])\`：规范化名称相同（忽略大小写与空白差异）时自动合并证据；工具逐项返回 created/merged/rejected，只针对 rejected 项修正后重提，MUST NOT 重提已成功项。名称不同但原理/指令高度近似时，对比后用通用 \`save_technique\` 传 merge_target_id 显式合并到目标条目。任何合并都不得改动已有条目的 status 与 confidence。
+3. **批量入库与合并**：入库前先调 \`search_techniques(query=..., chapter_id=...)\` 查现有技法，再按章调用 \`save_chapter_techniques(chapter_id=?, techniques=[...])\`（保留 when_to_use、problem_tags 等检索元数据）：规范化名称相同（忽略大小写与空白差异）时自动合并证据；工具逐项返回 created/merged/rejected，只针对 rejected 项修正后重提，MUST NOT 重提已成功项。名称不同但原理/指令高度近似时，对比后用通用 \`save_technique\` 传 merge_target_id 显式合并到目标条目。任何合并都不得改动已有条目的 status 与 confidence。
 4. **逐章报告**：每章处理完输出一行进度：“第X章学习完成：新学 N 条、合并 M 条、拒绝 K 条（原因：...）”。
 5. **完成汇总**：全部章节处理完后输出汇总：新学技法名称列表、每条合并到哪条已有技法、被拒绝候选及原因。被拒绝的候选不要入库。
 
