@@ -7,7 +7,7 @@
 
 export type PermissionEffect = "allow" | "ask" | "deny"
 
-/** 当前 novel-writer 插件注册的已知工具（109 个写作工具 + V2 动态注册的 tool_insight）。 */
+/** 当前 novel-writer 插件注册的已知工具（111 个写作工具 + V2 动态注册的 tool_insight）。 */
 export const WRITING_PLUGIN_TOOL_IDS = [
   "accept_pending_setting",
   "activate_techniques",
