@@ -168,6 +168,8 @@ export async function searchTechniques(
   directory: string | null,
 ): Promise<TechniqueSearchResult> {
   const all = await listTechniques(directory, filter.novelId)
+  // 停用/归档条目不参与默认检索（仅显式 status 过滤时可见），总数与空库判定只统计可检索条目
+  const searchable = all.filter((entry) => entry.status !== "archived" && entry.status !== "retired")
   const offset = decodeCursor(filter.cursor)
   const limit = Math.max(1, Math.min(filter.limit ?? 10, 50))
   const queryText = (filter.query ?? filter.keyword ?? "").trim()
@@ -205,7 +207,7 @@ export async function searchTechniques(
   const hasMore = page.length === limit && rankedAll.length > nextOffset
   let emptyReason: TechniqueSearchEmptyReason | undefined
   if (rankedAll.length === 0) {
-    if (all.length === 0) {
+    if (searchable.length === 0) {
       emptyReason = "library_empty"
     } else if (queryText.length === 0) {
       emptyReason = "filtered_out"
@@ -235,8 +237,8 @@ export async function searchTechniques(
     lines,
     count: page.length,
     matched: rankedAll.length,
-    total: all.length,
-    unverified: all.filter((entry) => entry.status === "unverified").length,
+    total: searchable.length,
+    unverified: searchable.filter((entry) => entry.status === "unverified").length,
     sceneCounts,
     problemTagCounts: [...problemTagMap.entries()]
       .map(([tag, count]) => ({ tag, count }))

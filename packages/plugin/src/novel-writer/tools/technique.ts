@@ -702,7 +702,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       } else if (result.matched > 0 && args.cursor) {
         output = "没有更多结果"
       } else if (result.emptyReason === "library_empty") {
-        output = "本书技法库为空"
+        output = "本书技法库为空（停用/归档条目不计入可检索技法）"
       } else if (result.emptyReason === "no_relevant") {
         output = `未找到与「${queryText}」相关的技法：本书库共 ${result.total} 条，但当前没有达到相关性门槛的候选；可换用更具体的问题词、场景类型后重试`
       } else {

@@ -218,6 +218,16 @@ describe("search_techniques 空结果反馈（工具层）", () => {
     expect(result.output).toContain("技法库为空")
   })
 
+  test("仅剩停用/归档条目时按库空反馈，不误报为过滤条件无匹配", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "learn-tool-archived-only-"))
+    await upsertTechnique(makeTechnique({ name: "只剩归档技法", status: "archived", scope: "general" }), dir)
+    const result = await createWritingTools().search_techniques.execute({}, toolCtx(dir))
+    expect(result.metadata?.empty_reason).toBe("library_empty")
+    expect(result.metadata?.total).toBe(0)
+    expect(result.output).toContain("技法库为空")
+    expect(result.output).not.toContain("过滤条件命中 0 条")
+  })
+
   test("库非空但过滤后无匹配时包含总数与未验证数，不表述为库为空", async () => {
     const dir = mkdtempSync(join(tmpdir(), "learn-tool-nomatch-"))
     await upsertTechnique(makeTechnique({ name: "未验证技法A", sceneTypes: ["dialogue"] }), dir)

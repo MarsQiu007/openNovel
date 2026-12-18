@@ -111,7 +111,7 @@ describe("formatSnapshotToolOutput 技法候选", () => {
   })
 })
 
-// ── 3.3 注入已移至 confirm_techniques：快照统一 shadow 输出 ──
+// ── formatSnapshotToolOutput：未传 activeTechniques 时只输出未激活候选段 ──
 
 import { upsertTechnique } from "../../src/novel-writer/technique-store.js"
 import type { TechniqueEntry } from "../../src/novel-writer/technique.js"
