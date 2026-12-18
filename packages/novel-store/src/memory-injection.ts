@@ -1,7 +1,8 @@
 /**
- * 记忆注入召回组装器（agent-memory-system §5.1 五件套 / §2.4 物化快照）。
+ * 记忆注入召回组装器（agent-memory-system §2.4 物化快照，保留四类记忆卡）。
  *
- * 五件套：出场角色卡 / 活跃伏笔卡 / 相邻章新事实 / planned 设定 / 本书技巧卡（含饱和度账本）。
+ * 四件套：出场角色卡 / 活跃伏笔卡 / 相邻章新事实 / planned 设定。
+ * 技法不再从这里生成独立技巧卡通道，统一由 plugin 技法检索层负责。
  * 体量预算 <4K tokens，按权重三信号（引用频次 + 近因 + 确认级别）排序截断；
  * 同一数据库输入必得同一 payload（确定性：排序带 id 决胜、payload 不含时间戳）。
  *
@@ -10,24 +11,20 @@
  *
  * 与 design 的实施偏差（记录在 tasks 实施记录）：
  * - design 写"当前卷 planned 设定"，但设定表无卷归属字段，取全书 planned 集合。
- * 饱和度账本汇总为卷级口径（"卷二已用 11/14 章"），无卷书稿回退近 N 章窗口。
  *
  * 本模块由 plugin 下沉至 novel-store：章审批通过（server 路由）与 update_chapter
  * 状态推进（plugin 工具）两条路径都要触发快照重建，存储层是双方唯一共同依赖
  * （同 entity-refs 的下沉先例）。
  */
 
-import { and, desc, eq, gte, isNull, lt, or, sql } from "drizzle-orm"
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm"
 import {
-  getDb,
   CharacterTable,
   CharacterStateTable,
   ChapterTable,
   ForeshadowingTable,
   MemoryFactTable,
   MemoryInjectionSnapshotTable,
-  TechniqueTable,
-  VolumeTable,
   WorldEntryTable,
   type Db,
 } from "./index.js"
@@ -68,40 +65,26 @@ export interface MemoryPlannedSettingCard {
   summary: string
 }
 
-export interface MemoryTechniqueCard {
-  id: string
-  name: string
-  instruction: string
-  confidence: number
-  usageCount: number
-  ledgerSummary: string
-}
-
 export interface MemoryInjectionPayload {
   characters: MemoryCharacterCard[]
   foreshadows: MemoryForeshadowCard[]
   recentFacts: MemoryFactCard[]
   plannedSettings: MemoryPlannedSettingCard[]
-  techniques: MemoryTechniqueCard[]
 }
 
 // ─── 预算与权重 ───
 
-/** 五件套分段预算（tokens），合计不超总量 */
+/** 四件套分段预算（tokens），合计不超总量 */
 export const MEMORY_INJECTION_BUDGET = {
   total: 4000,
   characters: 1200,
   foreshadows: 600,
   recentFacts: 800,
   plannedSettings: 600,
-  techniques: 800,
 } as const
 
 /** 相邻章窗口：前 3 章 */
 const RECENT_CHAPTER_WINDOW = 3
-/** 技巧账本近因窗口：近 14 章 */
-const TECHNIQUE_LEDGER_WINDOW = 14
-
 /** 与 budget.ts 同口径：1 token ≈ 1.5 中文字符 */
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 1.5)
@@ -109,7 +92,7 @@ function estimateTokens(text: string): number {
 
 /**
  * 权重三信号：引用频次（封顶 10）+ 近因（5 章内线性衰减）+ 确认级别
- * （approved/established=3，reviewed/verified=2，pending/planned=1）。
+ * （approved/established=3，reviewed=2，pending/planned=1）。
  */
 function weightScore(frequency: number, chapterDistance: number | null, confirmation: number): number {
   const recency = chapterDistance === null ? 0 : Math.max(0, 5 - chapterDistance)
@@ -138,7 +121,7 @@ function pickWithinBudget<T>(items: Weighted<T>[], budget: number): { picked: T[
   return { picked, used }
 }
 
-// ─── 五件套组装 ───
+// ─── 四件套组装 ───
 
 async function buildCharacterCards(db: Db, novelId: string, chapterOrder: number) {
   const characters = await db
@@ -333,97 +316,6 @@ async function buildPlannedSettingCards(db: Db, novelId: string) {
   ]
 }
 
-/** 账本条目（Wave 8 写入方落地）：{ chapter: 章节序号, count: 使用次数 } */
-function parseUsageLedger(raw: string): Array<{ chapter: number; count: number }> {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.flatMap((entry: unknown) => {
-      if (typeof entry !== "object" || entry === null) return []
-      if (!("chapter" in entry) || !("count" in entry)) return []
-      if (typeof entry.chapter !== "number" || typeof entry.count !== "number") return []
-      return [{ chapter: entry.chapter, count: entry.count }]
-    })
-  } catch {
-    return []
-  }
-}
-
-/** 卷级账本范围：目标章所属卷的卷序、章序区间与章数（无卷书稿为 null，回退近 N 章窗口） */
-interface VolumeLedgerRange {
-  volumeOrder: number
-  min: number
-  max: number
-  chapterCount: number
-}
-
-/** 饱和度账本汇总（design §5.1「断章悬念卷二已用 11/14 章」）：卷级优先 → 近 N 章窗口 → 历史累计 */
-function summarizeUsageLedger(
-  ledger: Array<{ chapter: number; count: number }>,
-  usageCount: number,
-  chapterOrder: number,
-  volumeRange: VolumeLedgerRange | null,
-): string {
-  if (volumeRange) {
-    const usedChapters = ledger.filter(
-      (entry) => entry.count > 0 && entry.chapter >= volumeRange.min && entry.chapter <= volumeRange.max,
-    ).length
-    if (usedChapters > 0) return `卷${volumeRange.volumeOrder}已用 ${usedChapters}/${volumeRange.chapterCount} 章`
-  }
-  const recentUses = ledger
-    .filter((entry) => chapterOrder - entry.chapter >= 0 && chapterOrder - entry.chapter <= TECHNIQUE_LEDGER_WINDOW)
-    .reduce((sum, entry) => sum + entry.count, 0)
-  return recentUses > 0 ? `近${TECHNIQUE_LEDGER_WINDOW}章已用 ${recentUses} 次` : `历史累计 ${usageCount} 次`
-}
-
-async function buildTechniqueCards(db: Db, novelId: string, chapterOrder: number, volumeId: string | null) {
-  const rows = await db
-    .select()
-    .from(TechniqueTable)
-    .where(
-      and(
-        eq(TechniqueTable.status, "verified"),
-        or(isNull(TechniqueTable.novel_id), eq(TechniqueTable.novel_id, novelId)),
-      ),
-    )
-    .all()
-  const volumeRange = volumeId === null ? null : await resolveVolumeLedgerRange(db, novelId, volumeId)
-  return rows.map((row): Weighted<MemoryTechniqueCard> => {
-    const ledgerSummary = summarizeUsageLedger(parseUsageLedger(row.usage_ledger), row.usage_count, chapterOrder, volumeRange)
-    return {
-      value: {
-        id: row.id,
-        name: row.name,
-        instruction: row.instruction,
-        confidence: row.confidence,
-        usageCount: row.usage_count,
-        ledgerSummary,
-      },
-      id: row.id,
-      score: weightScore(row.usage_count, null, 2),
-      tokens: estimateTokens(row.name + row.instruction + ledgerSummary),
-    }
-  })
-}
-
-/** 解析目标卷的活章范围（deleted 章不在本书表内——章表无软删，直接全量计） */
-async function resolveVolumeLedgerRange(db: Db, novelId: string, volumeId: string): Promise<VolumeLedgerRange | null> {
-  const [volume] = await db.select({ order: VolumeTable.order }).from(VolumeTable).where(eq(VolumeTable.id, volumeId)).all()
-  if (!volume) return null
-  const chapters = await db
-    .select({ order: ChapterTable.order })
-    .from(ChapterTable)
-    .where(and(eq(ChapterTable.novel_id, novelId), eq(ChapterTable.volume_id, volumeId)))
-    .all()
-  if (chapters.length === 0) return null
-  return {
-    volumeOrder: volume.order,
-    min: Math.min(...chapters.map((c) => c.order)),
-    max: Math.max(...chapters.map((c) => c.order)),
-    chapterCount: chapters.length,
-  }
-}
-
 // ─── 对外入口 ───
 
 export interface BuiltMemoryInjection {
@@ -432,7 +324,7 @@ export interface BuiltMemoryInjection {
 }
 
 /**
- * 为目标章（即将起草的章）组装五件套注入包。章节行不存在时返回 null。
+ * 为目标章（即将起草的章）组装四件套注入包。章节行不存在时返回 null。
  * 纯读、确定性：同一数据库状态必得同一 payload。
  */
 export async function buildMemoryInjection(
@@ -441,7 +333,7 @@ export async function buildMemoryInjection(
   chapterId: string,
 ): Promise<BuiltMemoryInjection | null> {
   const [chapter] = await db
-    .select({ order: ChapterTable.order, volume_id: ChapterTable.volume_id })
+    .select({ order: ChapterTable.order })
     .from(ChapterTable)
     .where(and(eq(ChapterTable.id, chapterId), eq(ChapterTable.novel_id, novelId)))
     .limit(1)
@@ -453,10 +345,6 @@ export async function buildMemoryInjection(
   const foreshadows = pickWithinBudget(await buildForeshadowCards(db, novelId, chapterOrder), MEMORY_INJECTION_BUDGET.foreshadows)
   const recentFacts = pickWithinBudget(await buildRecentFactCards(db, novelId, chapterOrder), MEMORY_INJECTION_BUDGET.recentFacts)
   const plannedSettings = pickWithinBudget(await buildPlannedSettingCards(db, novelId), MEMORY_INJECTION_BUDGET.plannedSettings)
-  const techniques = pickWithinBudget(
-    await buildTechniqueCards(db, novelId, chapterOrder, chapter.volume_id),
-    MEMORY_INJECTION_BUDGET.techniques,
-  )
 
   return {
     payload: {
@@ -464,9 +352,8 @@ export async function buildMemoryInjection(
       foreshadows: foreshadows.picked,
       recentFacts: recentFacts.picked,
       plannedSettings: plannedSettings.picked,
-      techniques: techniques.picked,
     },
-    budgetUsed: characters.used + foreshadows.used + recentFacts.used + plannedSettings.used + techniques.used,
+    budgetUsed: characters.used + foreshadows.used + recentFacts.used + plannedSettings.used,
   }
 }
 
@@ -528,8 +415,13 @@ export async function readMemoryInjectionSnapshot(
     if (!("foreshadows" in parsed && Array.isArray(parsed.foreshadows))) return null
     if (!("recentFacts" in parsed && Array.isArray(parsed.recentFacts))) return null
     if (!("plannedSettings" in parsed && Array.isArray(parsed.plannedSettings))) return null
-    if (!("techniques" in parsed && Array.isArray(parsed.techniques))) return null
-    return parsed as MemoryInjectionPayload
+    // 旧快照可能仍带 techniques 字段；只投影当前四件套，避免旧通道泄漏到运行时。
+    return {
+      characters: parsed.characters as MemoryInjectionPayload["characters"],
+      foreshadows: parsed.foreshadows as MemoryInjectionPayload["foreshadows"],
+      recentFacts: parsed.recentFacts as MemoryInjectionPayload["recentFacts"],
+      plannedSettings: parsed.plannedSettings as MemoryInjectionPayload["plannedSettings"],
+    }
   } catch {
     return null
   }

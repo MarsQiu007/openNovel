@@ -132,7 +132,7 @@ describe("记忆系统数据层", () => {
       }
       expect(tech.usage_ledger).toBe("[]")
       expect(tech.promoted_from).toBeNull()
-      expect(tech.novel_id).toBeNull()
+      // 单书项目的历史空归属在 technique-retrieval 迁移中幂等回填唯一书\n      expect(tech.novel_id).toBe("novel-1")
     } finally {
       db.close()
     }

@@ -95,6 +95,7 @@ export function runMigrations(exec: ExecFn, query: QueryFn): void {
   migrateChapterLengthRange(exec, query)
   migrateReviewTrail(exec, query)
   migrateMemoryColumns(exec, query)
+  migrateTechniqueRetrieval(exec, query)
   migrateCharacterProfile(exec, query)
   migrateArchiveTextHash(exec, query)
   migrateChapterSplitCleaningPending(exec, query)
@@ -224,6 +225,8 @@ function cleanupOrphanRows(exec: ExecFn): void {
     "DELETE FROM annotations WHERE novel_id NOT IN (SELECT id FROM novels)",
     "DELETE FROM annotation_rounds WHERE novel_id NOT IN (SELECT id FROM novels)",
     "DELETE FROM outline_canvas_layout WHERE novel_id NOT IN (SELECT id FROM novels)",
+    "DELETE FROM technique_activation WHERE chapter_id NOT IN (SELECT id FROM chapters) OR novel_id NOT IN (SELECT id FROM novels) OR technique_id NOT IN (SELECT id FROM techniques)",
+    "DELETE FROM technique_activation_state WHERE chapter_id NOT IN (SELECT id FROM chapters) OR novel_id NOT IN (SELECT id FROM novels)",
   ]
   try {
     // 逐条执行：带悬空外键的旧表（如指向不存在 session 表的 session_novel）
@@ -918,5 +921,80 @@ export function migrateChapterSplitCleaningPending(exec: ExecFn, query: QueryFn)
     }
   } catch {
     // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带该列创建
+  }
+}
+
+/**
+ * 技法检索层迁移（technique-retrieval，幂等）：
+ * - 补 when_to_use / problem_tags 可空列；
+ * - 单书项目将历史 null novel_id 回填为唯一书，多书项目保持 null；
+ * - 建立并重建 technique_fts 全文索引，索引失败不阻断技法表打开。
+ */
+export function migrateTechniqueRetrieval(exec: ExecFn, query: QueryFn): void {
+  try {
+    const tableRows = query("SELECT name FROM sqlite_master WHERE type='table' AND name='techniques'")
+    if (!Array.isArray(tableRows) || tableRows.length === 0) return
+    const colsResult = query("PRAGMA table_info(techniques)")
+    const cols = Array.isArray(colsResult) ? (colsResult as Array<Record<string, unknown>>) : []
+    let needsRebuild = false
+    if (!cols.some((column) => column.name === "when_to_use")) {
+      exec("ALTER TABLE techniques ADD COLUMN when_to_use text")
+      needsRebuild = true
+    }
+    if (!cols.some((column) => column.name === "problem_tags")) {
+      exec("ALTER TABLE techniques ADD COLUMN problem_tags text")
+      needsRebuild = true
+    }
+    try {
+      const nullNovelCount = query("SELECT count(*) AS n FROM techniques WHERE novel_id IS NULL")
+      const pendingOwnership =
+        Array.isArray(nullNovelCount) &&
+        typeof (nullNovelCount[0] as { n?: unknown } | undefined)?.n === "number" &&
+        ((nullNovelCount[0] as { n: number }).n > 0)
+      const novelRows = query("SELECT id FROM novels LIMIT 2")
+      if (Array.isArray(novelRows) && novelRows.length === 1 && typeof novelRows[0]?.id === "string") {
+        if (pendingOwnership) {
+          const novelId = novelRows[0].id.replace(/'/g, "''")
+          exec(`UPDATE techniques SET novel_id = '${novelId}' WHERE novel_id IS NULL`)
+          needsRebuild = true
+        }
+      }
+    } catch {
+      // novels 表缺失或旧库不完整时跳过归属回填，不阻断打开
+    }
+    try {
+      const existing = query("SELECT name FROM sqlite_master WHERE type='table' AND name='technique_fts'")
+      const hadFtsTable = Array.isArray(existing) && existing.length > 0
+      exec(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS technique_fts USING fts5(novel_id UNINDEXED, technique_id UNINDEXED, text, tokenize = 'trigram')",
+      )
+      if (!hadFtsTable) needsRebuild = true
+      const techniqueCount = query("SELECT count(*) AS n FROM techniques")
+      const ftsCount = query("SELECT count(*) AS n FROM technique_fts")
+      const techniqueRows =
+        Array.isArray(techniqueCount) && typeof (techniqueCount[0] as { n?: unknown } | undefined)?.n === "number"
+          ? (techniqueCount[0] as { n: number }).n
+          : 0
+      const indexedRows =
+        Array.isArray(ftsCount) && typeof (ftsCount[0] as { n?: unknown } | undefined)?.n === "number"
+          ? (ftsCount[0] as { n: number }).n
+          : 0
+      if (techniqueRows !== indexedRows) needsRebuild = true
+      if (!needsRebuild) return
+      exec("DELETE FROM technique_fts")
+      exec(
+        `INSERT INTO technique_fts (novel_id, technique_id, text)
+         SELECT COALESCE(novel_id, ''), id,
+           COALESCE(name, '') || ' ' || COALESCE(principle, '') || ' ' || COALESCE(instruction, '') || ' ' ||
+           COALESCE(common_misuse, '') || ' ' || COALESCE(when_to_use, '') || ' ' ||
+           REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(problem_tags, '[]'), '[', ' '), ']', ' '), '"', ' '), ',', ' ') || ' ' ||
+           REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(evidence, '[]'), '[', ' '), ']', ' '), '{', ' '), '}', ' ')
+         FROM techniques`,
+      )
+    } catch {
+      // FTS5 不可用时保持技法表可读，检索侧回退到内存字段匹配
+    }
+  } catch {
+    // 旧库表不完整时跳过，不能因检索元数据迁移阻断数据库打开
   }
 }

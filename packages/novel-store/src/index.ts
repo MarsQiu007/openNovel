@@ -18,6 +18,7 @@ import { serializeCharacterProfile, type CharacterProfile } from "./profile.js"
 import { Option, Schema } from "effect"
 import { TechniqueEvidence } from "@opennovel-ai/schema/technique"
 import { inspectEvidenceElement } from "./migrate.js"
+import { deleteTechniqueFtsRow, replaceTechniqueFtsRow } from "./technique-fts.js"
 import { join } from "path"
 import { homedir } from "os"
 import { xdgData } from "xdg-basedir"
@@ -548,7 +549,7 @@ export const MemoryFactTable = sqliteTable(
 )
 
 /**
- * 物化注入包（design §2.4）— 章审批通过时为「下一章」预计算的五件套序列化结果，
+ * 物化注入包（design §2.4）— 章审批通过时为「下一章」预计算的四件套序列化结果，
  * 起草开始时一次数据库读。同一输入必得同一注入包（确定性，可测试）。
  */
 export const MemoryInjectionSnapshotTable = sqliteTable(
@@ -556,7 +557,7 @@ export const MemoryInjectionSnapshotTable = sqliteTable(
   {
     novel_id: text().notNull(),
     chapter_id: text().notNull(),
-    /** 五件套序列化结果（JSON） */
+    /** 四件套序列化结果（JSON）；历史快照可能含已移除的 techniques 字段 */
     payload: text().notNull().default("{}"),
     budget_used: integer().notNull().default(0),
     built_at: integer()
@@ -879,6 +880,10 @@ export const TechniqueTable = sqliteTable("techniques", {
   level: text().notNull(),
   evidence: text().notNull().default("[]"),
   common_misuse: text().notNull().default(""),
+  /** 检索元数据：适用时机（可空，旧数据无需回填） */
+  when_to_use: text(),
+  /** 检索元数据：问题标签 JSON 字符串数组（可空，旧数据无需回填） */
+  problem_tags: text(),
   confidence: real().notNull().default(0.5),
   status: text().notNull().default("unverified"),
   scope: text().notNull().default("general"),
@@ -891,7 +896,7 @@ export const TechniqueTable = sqliteTable("techniques", {
   usage_ledger: text().notNull().default("[]"),
   /** 晋升来源留痕：本条目由哪条技巧固化而来（retired 不删行） */
   promoted_from: text(),
-  /** 书级归属（书库内多书分域；NULL=历史遗留行，对所有书可见） */
+  /** 书级归属（书库内多书分域；NULL=历史遗留行，仅单书项目可回填，多书不跨书返回） */
   novel_id: text(),
   created_at: integer().notNull().$default(() => Date.now()),
   updated_at: integer().notNull().$default(() => Date.now()),
@@ -899,6 +904,44 @@ export const TechniqueTable = sqliteTable("techniques", {
   index("technique_status_idx").on(table.status),
   index("technique_level_idx").on(table.level),
 ])
+
+/** 章节-技法-用途激活集合（运行态关联，不复制技法正文；replace 通过 active 切换集合）。 */
+export const TechniqueActivationTable = sqliteTable(
+  "technique_activation",
+  {
+    novel_id: text().notNull(),
+    chapter_id: text().notNull(),
+    technique_id: text().notNull(),
+    purpose: text().notNull(),
+    /** auto=自动预选，on_demand=agent 按需激活 */
+    channel: text().notNull().default("auto"),
+    active: integer().notNull().default(1),
+    created_at: integer()
+      .notNull()
+      .$default(() => Date.now()),
+    updated_at: integer()
+      .notNull()
+      .$default(() => Date.now()),
+  },
+  (table) => [
+    primaryKey({ columns: [table.novel_id, table.chapter_id, table.technique_id, table.purpose] }),
+    index("technique_activation_chapter_idx").on(table.novel_id, table.chapter_id, table.purpose, table.active),
+  ],
+)
+
+/** 章节-用途的激活上下文状态；即使集合被清空也保留状态，避免 writer 再次自动预选覆盖 pipeline 的清空决定。 */
+export const TechniqueActivationStateTable = sqliteTable(
+  "technique_activation_state",
+  {
+    novel_id: text().notNull(),
+    chapter_id: text().notNull(),
+    purpose: text().notNull(),
+    updated_at: integer()
+      .notNull()
+      .$default(() => Date.now()),
+  },
+  (table) => [primaryKey({ columns: [table.novel_id, table.chapter_id, table.purpose] })],
+)
 
 export const TechniqueFeedbackTable = sqliteTable("technique_feedback", {
   id: text().primaryKey(),
@@ -1013,9 +1056,13 @@ JOIN chapters c ON c.id = s.chapter_id
 WHERE NOT EXISTS (
   SELECT 1 FROM chapter_summary_fts f WHERE f.novel_id = c.novel_id AND f.chapter_id = s.chapter_id
 );
-CREATE TABLE IF NOT EXISTS techniques (id text PRIMARY KEY, name text NOT NULL, principle text NOT NULL, instruction text NOT NULL, scene_types text DEFAULT '[]' NOT NULL, level text NOT NULL, evidence text DEFAULT '[]' NOT NULL, common_misuse text DEFAULT '' NOT NULL, confidence real DEFAULT 0.5 NOT NULL, status text DEFAULT 'unverified' NOT NULL, scope text DEFAULT 'general' NOT NULL, scope_reviewed_at integer, embedding text, usage_count integer DEFAULT 0 NOT NULL, last_used_at integer, usage_ledger text DEFAULT '[]' NOT NULL, promoted_from text, novel_id text, created_at integer NOT NULL, updated_at integer NOT NULL);
+CREATE TABLE IF NOT EXISTS techniques (id text PRIMARY KEY, name text NOT NULL, principle text NOT NULL, instruction text NOT NULL, scene_types text DEFAULT '[]' NOT NULL, level text NOT NULL, evidence text DEFAULT '[]' NOT NULL, common_misuse text DEFAULT '' NOT NULL, when_to_use text, problem_tags text, confidence real DEFAULT 0.5 NOT NULL, status text DEFAULT 'unverified' NOT NULL, scope text DEFAULT 'general' NOT NULL, scope_reviewed_at integer, embedding text, usage_count integer DEFAULT 0 NOT NULL, last_used_at integer, usage_ledger text DEFAULT '[]' NOT NULL, promoted_from text, novel_id text, created_at integer NOT NULL, updated_at integer NOT NULL);
 CREATE INDEX IF NOT EXISTS technique_status_idx ON techniques(status);
 CREATE INDEX IF NOT EXISTS technique_level_idx ON techniques(level);
+CREATE VIRTUAL TABLE IF NOT EXISTS technique_fts USING fts5(novel_id UNINDEXED, technique_id UNINDEXED, text, tokenize = 'trigram');
+CREATE TABLE IF NOT EXISTS technique_activation (novel_id text NOT NULL, chapter_id text NOT NULL, technique_id text NOT NULL, purpose text NOT NULL, channel text DEFAULT 'auto' NOT NULL, active integer DEFAULT 1 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, technique_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE, FOREIGN KEY (technique_id) REFERENCES techniques(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS technique_activation_chapter_idx ON technique_activation(novel_id, chapter_id, purpose, active);
+CREATE TABLE IF NOT EXISTS technique_activation_state (novel_id text NOT NULL, chapter_id text NOT NULL, purpose text NOT NULL, updated_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS technique_feedback (id text PRIMARY KEY, technique_id text NOT NULL, chapter_id text NOT NULL, score real NOT NULL, was_used integer DEFAULT 0 NOT NULL, comment text DEFAULT '' NOT NULL, created_at integer NOT NULL);
 CREATE INDEX IF NOT EXISTS technique_feedback_technique_id_idx ON technique_feedback(technique_id);
 CREATE INDEX IF NOT EXISTS technique_feedback_chapter_id_idx ON technique_feedback(chapter_id);
@@ -1385,6 +1432,12 @@ export type CreateTechniqueData = {
   status?: TechniqueStatus
   /** 内容性质：general=通用写法；adult=成人内容技法。缺省 general。 */
   scope?: "general" | "adult"
+  /** 检索元数据：适用时机（可选，内部/agent 入库路径使用）。 */
+  whenToUse?: string
+  /** 检索元数据：问题标签（可选，内部/agent 入库路径使用）。 */
+  problemTags?: ReadonlyArray<string>
+  /** 书级归属（内部/agent 入库路径使用；管理面板旧入口可缺省为 null）。 */
+  novelId?: string | null
 }
 
 export type UpdateTechniqueData = Partial<CreateTechniqueData>
@@ -1395,14 +1448,9 @@ function toTechnique(row: TechniqueRecord) {
     name: row.name,
     principle: row.principle,
     instruction: row.instruction,
-    sceneTypes: JSON.parse(row.scene_types) as string[],
+    sceneTypes: parseTechniqueStringArray(row.scene_types),
     level: row.level as TechniqueLevel,
-    evidence: JSON.parse(row.evidence) as Array<{
-      sourceTitle: string
-      sourceLocation: string
-      excerpt: string
-      annotation: string
-    }>,
+    evidence: parseTechniqueEvidence(row.evidence),
     commonMisuse: row.common_misuse,
     confidence: row.confidence,
     status: row.status as TechniqueStatus,
@@ -1412,6 +1460,33 @@ function toTechnique(row: TechniqueRecord) {
     ...(row.last_used_at != null ? { lastUsedAt: row.last_used_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  }
+}
+
+function parseTechniqueStringArray(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []
+  } catch {
+    return []
+  }
+}
+
+function parseTechniqueEvidence(raw: string): Array<{
+  sourceTitle: string
+  sourceLocation: string
+  excerpt: string
+  annotation: string
+}> {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is { sourceTitle: string; sourceLocation: string; excerpt: string; annotation: string } =>
+        typeof item === "object" && item !== null && !Array.isArray(item),
+    )
+  } catch {
+    return []
   }
 }
 
@@ -1502,16 +1577,33 @@ export async function createTechnique(input: CreateTechniqueData, directory?: st
     level: input.level ?? "paragraph",
     evidence: JSON.stringify(input.evidence ?? []),
     common_misuse: input.commonMisuse?.trim() ?? "",
+    when_to_use: input.whenToUse?.trim() || null,
+    problem_tags: input.problemTags
+      ? JSON.stringify(input.problemTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0))
+      : null,
     confidence: 0.5,
     status: input.status ?? "unverified",
     scope: input.scope ?? "general",
     embedding: null,
     usage_count: 0,
     last_used_at: null,
+    novel_id: input.novelId ?? null,
     created_at: now,
     updated_at: now,
   }
   await db.insert(TechniqueTable).values(values).run()
+  replaceTechniqueFtsRow(db, {
+    id: values.id,
+    novelId: values.novel_id,
+    name: values.name,
+    principle: values.principle,
+    instruction: values.instruction,
+    commonMisuse: values.common_misuse,
+    whenToUse: values.when_to_use,
+    problemTags: values.problem_tags,
+    sceneTypes: input.sceneTypes ?? ["general"],
+    evidence: input.evidence ?? [],
+  })
   return toTechnique(values as TechniqueRecord)
 }
 
@@ -1528,11 +1620,29 @@ export async function updateTechnique(id: string, patch: UpdateTechniqueData, di
     level: patch.level ?? row.level,
     evidence: patch.evidence ? JSON.stringify(patch.evidence) : row.evidence,
     common_misuse: patch.commonMisuse?.trim() ?? row.common_misuse,
+    when_to_use: patch.whenToUse !== undefined ? patch.whenToUse.trim() || null : row.when_to_use,
+    problem_tags:
+      patch.problemTags !== undefined
+        ? JSON.stringify(patch.problemTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0))
+        : row.problem_tags,
     status: patch.status ?? row.status,
     scope: patch.scope ?? (row.scope ?? "general"),
+    novel_id: patch.novelId !== undefined ? patch.novelId : row.novel_id,
     updated_at: Date.now(),
   }
   await db.update(TechniqueTable).set(next).where(eq(TechniqueTable.id, id)).run()
+  replaceTechniqueFtsRow(db, {
+    id,
+    novelId: next.novel_id,
+    name: next.name,
+    principle: next.principle,
+    instruction: next.instruction,
+    commonMisuse: next.common_misuse,
+    whenToUse: next.when_to_use,
+    problemTags: next.problem_tags,
+    sceneTypes: parseTechniqueStringArray(next.scene_types),
+    evidence: next.evidence,
+  })
   return toTechnique({ ...row, ...next })
 }
 
@@ -1546,6 +1656,8 @@ export async function deleteTechnique(id: string, directory?: string | null) {
     .limit(1)
     .all()
   if (!row) return false
+  deleteTechniqueFtsRow(db, id)
+  await db.delete(TechniqueActivationTable).where(eq(TechniqueActivationTable.technique_id, id)).run()
   await db.delete(TechniqueFeedbackTable).where(eq(TechniqueFeedbackTable.technique_id, id)).run()
   await db.delete(TechniqueTable).where(eq(TechniqueTable.id, id)).run()
   return true
@@ -1619,10 +1731,20 @@ export function writeTechniqueInjection(
  * 书级内容性质读取： novels 表首行 content_nature 列（'general' | 'adult'）。
  * 运行时闸门唯一判定来源；无行、缺列或任何异常一律按 'general' 从紧回落，不中断写作主流程。
  */
-export async function getBookContentNature(directory?: string | null): Promise<"adult" | "general"> {
+export async function getBookContentNature(
+  directory?: string | null,
+  novelId?: string | null,
+): Promise<"adult" | "general"> {
   try {
     const db = getDb(directory)
-    const [row] = db.select({ content_nature: NovelTable.content_nature }).from(NovelTable).limit(1).all()
+    const [row] = novelId
+      ? db
+          .select({ content_nature: NovelTable.content_nature })
+          .from(NovelTable)
+          .where(eq(NovelTable.id, novelId))
+          .limit(1)
+          .all()
+      : db.select({ content_nature: NovelTable.content_nature }).from(NovelTable).limit(1).all()
     return row?.content_nature === "adult" ? "adult" : "general"
   } catch {
     return "general"
@@ -3859,6 +3981,7 @@ export * from "./conflict-impact.js"
 export * from "./upgrade.js"
 export * from "./sync-error-classifier.js"
 export * from "./style-rules.js"
+export { deleteTechniqueFtsRow, replaceTechniqueFtsRow } from "./technique-fts.js"
 
 // ─── 统一事务入口 ───
 // 事务纪律（机制唯一性 / 双形态选用 / 同步回调强制 / 嵌套检测）见 AGENTS.md 与 tx.ts 头注释。
