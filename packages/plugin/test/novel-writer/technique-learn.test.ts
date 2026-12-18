@@ -117,6 +117,42 @@ describe("saveTechnique 合并与过滤", () => {
     expect(merged[0].evidence.length).toBe(2)
   })
 
+  test("同名合并补齐缺失的检索元数据并并集问题标签", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "learn-merge-meta-"))
+    const first = await saveTechnique(makeInput({ name: "元数据合并技法" }), undefined, dir)
+    expect(first.action).toBe("created")
+    const second = await saveTechnique(
+      makeInput({
+        name: "元数据合并技法",
+        evidence: [{ sourceTitle: "书D", sourceLocation: "第4章", excerpt: "他移开视线", annotation: "回避" }],
+        whenToUse: "对话显得直白时",
+        problemTags: ["对话平淡", "潜台词不足"],
+      }),
+      undefined,
+      dir,
+    )
+    expect(second.action).toBe("merged")
+    const merged = (await listTechniques(dir)).filter((e) => e.name === "元数据合并技法")
+    expect(merged).toHaveLength(1)
+    expect(merged[0].whenToUse).toBe("对话显得直白时")
+    expect(merged[0].problemTags).toEqual(["对话平淡", "潜台词不足"])
+    expect(merged[0].evidence).toHaveLength(2)
+
+    await saveTechnique(
+      makeInput({
+        name: "元数据合并技法",
+        evidence: [{ sourceTitle: "书E", sourceLocation: "第5章", excerpt: "他把茶杯推远", annotation: "疏离" }],
+        whenToUse: "另一条适用时机不应覆盖已有值",
+        problemTags: ["节奏拖沓"],
+      }),
+      undefined,
+      dir,
+    )
+    const after = (await listTechniques(dir)).filter((e) => e.name === "元数据合并技法")[0]
+    expect(after.whenToUse).toBe("对话显得直白时")
+    expect(after.problemTags).toEqual(["对话平淡", "潜台词不足", "节奏拖沓"])
+  })
+
   test("显式 merge_target_id 合并到近似技法", async () => {
     const dir = mkdtempSync(join(tmpdir(), "learn-explicit-"))
     const target = makeTechnique({ name: "近似技法目标", scope: "adult" })

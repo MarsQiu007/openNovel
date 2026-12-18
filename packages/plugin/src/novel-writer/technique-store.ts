@@ -245,17 +245,37 @@ export async function findTechniquesByName(
   return findTechniquesByNameTx(getDb(directory), name, novelId)
 }
 
-/** 按 excerpt 去重追加证据,不改 status/confidence/usage_count(合并不动状态机) */
-export function mergeTechniqueEvidenceTx(db: Db | Tx, id: string, evidence: TechniqueEvidence[]): boolean {
+/**
+ * 按 excerpt 去重追加证据，不改 status/confidence/usage_count（合并不动状态机）；
+ * 同时补齐检索元数据：when_to_use 仅在原值为空时补，problem_tags 取并集。
+ */
+export function mergeTechniqueEvidenceTx(
+  db: Db | Tx,
+  id: string,
+  evidence: TechniqueEvidence[],
+  metadata?: { whenToUse?: string; problemTags?: string[] },
+): boolean {
   const [row] = db.select().from(TechniqueTable).where(eq(TechniqueTable.id, id)).all()
   if (!row) return false
   const existing = parseEvidence(row.evidence)
   const known = new Set(existing.map((e) => e.excerpt))
   const merged = [...existing, ...evidence.filter((e) => !known.has(e.excerpt))]
   const mergedJson = JSON.stringify(merged)
+  const existingWhenToUse = (row.when_to_use ?? "").trim()
+  const incomingWhenToUse = metadata?.whenToUse?.trim() ?? ""
+  const nextWhenToUse =
+    existingWhenToUse.length > 0 ? row.when_to_use : incomingWhenToUse.length > 0 ? incomingWhenToUse : row.when_to_use
+  const nextProblemTags = [
+    ...new Set([...parseStringArray(row.problem_tags), ...(metadata?.problemTags ?? []).map((tag) => tag.trim())]),
+  ].filter((tag) => tag.length > 0)
   db
     .update(TechniqueTable)
-    .set({ evidence: mergedJson, updated_at: Date.now() })
+    .set({
+      evidence: mergedJson,
+      when_to_use: nextWhenToUse,
+      problem_tags: nextProblemTags.length > 0 ? JSON.stringify(nextProblemTags) : row.problem_tags,
+      updated_at: Date.now(),
+    })
     .where(eq(TechniqueTable.id, id))
     .run()
   replaceTechniqueFtsRow(db, {
@@ -265,8 +285,8 @@ export function mergeTechniqueEvidenceTx(db: Db | Tx, id: string, evidence: Tech
     principle: row.principle,
     instruction: row.instruction,
     commonMisuse: row.common_misuse,
-    whenToUse: row.when_to_use,
-    problemTags: row.problem_tags,
+    whenToUse: nextWhenToUse,
+    problemTags: nextProblemTags,
     sceneTypes: parseStringArray(row.scene_types),
     evidence: merged,
   })

@@ -39,7 +39,8 @@ const EXPLORATION_SLOTS = 2
 const SCENE_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ["action", /战斗|冲突|对决|打斗|交战|动作|追逐|厮杀/],
   ["dialogue", /对话|谈判|交谈|质问|争论|争吵|洽谈/],
-  ["description", /描写|环境|风景|氛围|景物|场景/],
+  // 不把「场景」当关键词：章纲的「### 场景 N」结构标题或场景清单会让每章都被误判为 description
+  ["description", /描写|环境|风景|氛围|景物/],
   ["suspense", /悬念|谜团|线索|伏笔|悬疑|调查|谜案/],
   ["emotion_shift", /情感|回忆|内心|情绪|悲痛|欢喜|愤怒|告别|转折/],
   ["transition", /过渡|转场|时间流逝|时隔|数日后|多年后/],
@@ -206,8 +207,10 @@ export function rankTechniques(
   const queryText = [input.query ?? "", input.contextText ?? ""].filter((text) => text.trim().length > 0).join(" ")
 
   const filtered = entries.flatMap((entry): RetrievedTechnique[] => {
-    if (entry.status === "archived" || entry.status === "retired") return []
-    if (input.status !== undefined && entry.status !== input.status) return []
+    // 默认硬排除停用/归档；显式 status 过滤（如浏览归档条目）按精确状态取数。
+    if (input.status === undefined) {
+      if (entry.status === "archived" || entry.status === "retired") return []
+    } else if (entry.status !== input.status) return []
     if (input.novelId && entry.novelId && entry.novelId !== input.novelId) return []
     if (input.minConfidence !== undefined && entry.confidence < input.minConfidence) return []
     if (input.allowAdult !== true && entry.scope === "adult") return []

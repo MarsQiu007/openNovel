@@ -63,6 +63,10 @@ describe("统一技法检索：场景与排序", () => {
     )
     expect(scenes).toEqual(expect.arrayContaining(["action", "dialogue", "suspense", "transition"]))
     expect(inferChapterSceneTypes("空白章节", "", null)).toEqual(["general"])
+    // 「### 场景」是场景清单的结构标题，不应单独把章节推断为 description
+    expect(
+      inferChapterSceneTypes("茶馆夜谈", "## 关键场景\n### 场景 1\n- 地点：茶馆", "### 场景 1\n- 地点：茶馆"),
+    ).toEqual(["general"])
   })
 
   test("general 与历史空交集标签作为跨场景通配，具体不匹配仍排除", () => {
@@ -78,6 +82,21 @@ describe("统一技法检索：场景与排序", () => {
 
     const broad = rankTechniques([general, legacy, exact, wrong], { sceneType: "general", limit: 10 })
     expect(broad).toHaveLength(4)
+  })
+
+  test("显式 status 过滤可检索归档条目；默认检索仍硬排除归档与退役", () => {
+    const archived = makeEntry("归档技法", { status: "archived" })
+    const retired = makeEntry("退役技法", { status: "retired" })
+    const active = makeEntry("在用技法", { status: "verified" })
+    const byDefault = rankTechniques([archived, retired, active], { sceneType: "dialogue", limit: 10 })
+    expect(byDefault.map((item) => item.entry.id)).toEqual([active.id])
+
+    const archivedOnly = rankTechniques([archived, retired, active], {
+      sceneType: "dialogue",
+      status: "archived",
+      limit: 10,
+    })
+    expect(archivedOnly.map((item) => item.entry.id)).toEqual([archived.id])
   })
 
   test("具体场景命中、问题标签或文本相关是自动预选实质信号；通用通配与高置信度不足", () => {

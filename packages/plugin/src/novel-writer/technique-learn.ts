@@ -85,7 +85,10 @@ export function saveTechniqueTx(
   if (mergeTargetId) {
     const target = findTechniqueByIdTx(tx, mergeTargetId, input.novelId)
     if (!target) return { action: "rejected", reason: "合并目标不存在或不属于当前书籍" }
-    const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence)
+    const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence, {
+      whenToUse: ready.whenToUse,
+      problemTags: ready.problemTags,
+    })
     if (!ok) return { action: "rejected", reason: "合并目标不存在" }
     return { action: "merged", technique_id: mergeTargetId }
   }
@@ -93,7 +96,10 @@ export function saveTechniqueTx(
   const sameName = findTechniquesByNameTx(tx, ready.name, input.novelId)
   if (sameName.length > 0) {
     const target = sameName[0]
-    mergeTechniqueEvidenceTx(tx, target.id, ready.evidence)
+    mergeTechniqueEvidenceTx(tx, target.id, ready.evidence, {
+      whenToUse: ready.whenToUse,
+      problemTags: ready.problemTags,
+    })
     return { action: "merged", technique_id: target.id }
   }
 
