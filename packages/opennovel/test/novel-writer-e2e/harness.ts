@@ -205,7 +205,7 @@ export function requestTexts(llm: TestLLMServer["Service"]): string[] {
 }
 /**
  * 找到指定工具首次被调用后、紧随其后的 tool 结果消息内容（序列化字符串）。
- * 用于断言"真实工具执行结果"（如 confirm_techniques 返回的指导段），
+ * 用于断言"真实工具执行结果"（如 assemble_context_snapshot / activate_techniques 返回的指导段），
  * 而非假 LLM 编造的 tool call 参数。
  */
 export function toolResultAfter(llm: TestLLMServer["Service"], name: string, fromHit = 0): string | undefined {

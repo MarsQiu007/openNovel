@@ -1,15 +1,15 @@
 /**
- * 用例 recall-eval：映射 technique-chat-learn 5.3 召回评估验收。
+ * 用例 recall-eval：technique-retrieval 端到端验收。
  *
  * technique_injection=true 下跑一章写作流水线：
- * 快照给出"技法候选"（verified 高置信 + unverified 新品曝光）→ pipeline 评估后
- * confirm_technique 只确认高置信条目 → 指导段（真实工具结果）仅含确认技法、
- * usage_count 对确认技法递增、shadow log 留痕含未验证新品 → writer 写作落库 →
- * auditor 仅拿到确认列表。
+ * 快照自动预选场景相关的已激活 T1、未验证新品 T2 仅留在候选曝光位 → pipeline 无需
+ * confirm_techniques 即可把推荐交付 writer → 真实 write_chapter 成功落库后仅对
+ * 最终激活集合累计使用次数、shadow log 留痕含未验证新品 → auditor 只收到激活集合。
  */
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { getDb, ChapterTable, NovelTable, TechniqueTable } from "@opennovel-ai/novel-store"
+import { getDb, ChapterTable, NovelTable, TechniqueActivationTable, TechniqueTable } from "@opennovel-ai/novel-store"
+import { and } from "drizzle-orm"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { buildTestNovel, dbSnapshot, eq, REWRITE_CONTENT, shadowLogRows, useIsolatedBookDb } from "./fixture.js"
 import { driveTurn, hitCount, it, providerCfg, toolCallsOf, toolResultAfter } from "./harness.js"
@@ -30,13 +30,13 @@ const T2 = {
   instruction: "环境描写逐层堆砌氛围（未验证新品乙）",
 }
 
-/** 预置技法：T1 verified/0.9，T2 unverified/0.5（新品曝光位）。scene_types 留空=跨场景通用。 */
-function seedTechniques(dir: string) {
+/** 预置技法：T1 场景精确命中自动预选，T2 通用场景未验证新品只进入候选曝光位。 */
+function seedTechniques(dir: string, novelId: string) {
   const db = getDb(dir)
   const now = Date.now()
   const base = {
+    novel_id: novelId,
     principle: "用具体细节承载情绪与信息",
-    scene_types: "[]",
     level: "sentence",
     evidence: JSON.stringify([
       { source_title: "技法e2e测试书", source_location: "第1章", excerpt: "青瓷茶杯", annotation: "具象锚点" },
@@ -47,12 +47,12 @@ function seedTechniques(dir: string) {
     created_at: now,
     updated_at: now,
   }
-  db.insert(TechniqueTable).values({ ...base, id: T1.id, name: T1.name, instruction: T1.instruction, confidence: 0.9, status: "verified" }).run()
-  db.insert(TechniqueTable).values({ ...base, id: T2.id, name: T2.name, instruction: T2.instruction, confidence: 0.5, status: "unverified" }).run()
+  db.insert(TechniqueTable).values({ ...base, id: T1.id, name: T1.name, instruction: T1.instruction, scene_types: JSON.stringify(["suspense"]), confidence: 0.9, status: "verified" }).run()
+  db.insert(TechniqueTable).values({ ...base, id: T2.id, name: T2.name, instruction: T2.instruction, scene_types: JSON.stringify(["general"]), confidence: 0.5, status: "unverified" }).run()
 }
 
 e2e(
-  "recall-eval：召回评估只确认相关技法，指导段/计数/shadow/auditor 范围正确",
+  "recall-eval：自动预选相关技法，推荐交付/计数/shadow/auditor 范围正确",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
@@ -61,7 +61,7 @@ e2e(
         const novel = buildTestNovel(dir, { techniqueInjection: true })
         // 双闸门要求书级内容性质同步放行，否则本书库受限范围技法在快照候选段被过滤，confirm 链路不会触发
         getDb(dir).update(NovelTable).set({ content_nature: "adult" }).where(eq(NovelTable.id, novel.novelId)).run()
-        seedTechniques(dir)
+        seedTechniques(dir, novel.novelId)
         // 第 1 章补非空章纲，保证流水线 plan 步成功
         getDb(dir).update(ChapterTable).set({ outline: "章纲：周慕云夜探盐仓，发现暗格与绣样线索。" }).where(eq(ChapterTable.id, novel.chapters[0].id)).run()
         const chapterId = novel.chapters[0].id
@@ -82,11 +82,10 @@ e2e(
           chapter_number: 1,
           content_nature: "adult",
         })
-        // 快照候选段含 T2（未验证新品）→ 评估后只确认 T1
-        yield* llm.toolMatch((hit) => bodyText(hit).includes(T2.name), "confirm_techniques", { ids: [T1.id] })
-        yield* llm.toolMatch((hit) => bodyText(hit).includes("写作技法指导"), "subagent", {
+        // 快照已自动激活场景匹配的 T1（T2 仅作为未验证候选曝光）；pipeline 不再依赖 confirm，直接派发 writer
+        yield* llm.toolMatch((hit) => bodyText(hit).includes("本章推荐技法（已激活") && bodyText(hit).includes(T1.name), "subagent", {
           description: "写作第一章正文",
-          prompt: `写作任务：按写作技法指导段落重写第1章正文（章节标题：茶馆夜谈），写完调用 write_chapter。chapter_id=${chapterId}`,
+          prompt: `写作任务：按快照「本章推荐技法」中的 ${T1.name} 重写第1章正文（章节标题：茶馆夜谈），content_nature=adult，写完调用 write_chapter。chapter_id=${chapterId}`,
           agent: "writer",
         })
         yield* llm.toolMatch((hit) => bodyText(hit).includes("写作任务"), "write_chapter", {
@@ -100,7 +99,7 @@ e2e(
         })
         yield* llm.toolMatch((hit) => bodyText(hit).includes("连续性检查结果"), "subagent", {
           description: "审计第一章",
-          prompt: `mode: settings_focus\n审计任务：对第1章做设定一致性专项审计。retrieved_techniques=[{"id":"${T1.id}","name":"${T1.name}","instruction":"${T1.instruction}"}]。chapter_id=${chapterId}`,
+          prompt: `mode: settings_focus\n审计任务：对第1章做设定一致性专项审计。retrieved_techniques=[{"id":"${T1.id}","name":"${T1.name}","instruction":"${T1.instruction}","source":"active"}]。chapter_id=${chapterId}`,
           agent: "auditor",
         })
         yield* llm.textMatch((hit) => bodyText(hit).includes("审计任务"), "审计完成：全部维度 PASS。")
@@ -109,19 +108,25 @@ e2e(
         const turn = yield* driveTurn("写第 1 章")
         expect(turn.result?.type).toBe("assistant")
 
-        // 4.1 confirm_techniques 恰好一次，参数为确认子集（含 T1、不含 T2）
-        const confirms = toolCallsOf(llm, "confirm_techniques", before)
-        expect(confirms.length).toBe(1)
-        expect(confirms[0].arguments).toContain(T1.id)
-        expect(confirms[0].arguments).not.toContain(T2.id)
+        // 4.1 不再调用 confirm_techniques；快照已自动激活 T1，writer 无需确认即可获得推荐
+        expect(toolCallsOf(llm, "confirm_techniques", before)).toHaveLength(0)
+        expect(toolCallsOf(llm, "activate_techniques", before)).toHaveLength(0)
+        const snapshotResult = toolResultAfter(llm, "assemble_context_snapshot", before)
+        expect(snapshotResult).toBeDefined()
+        expect(snapshotResult).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
+        expect(snapshotResult).toContain(T1.name)
+        expect(snapshotResult).toContain("技法候选（未激活")
 
-        // 4.2 真实工具结果（指导段）只含确认技法；被否决候选不进指导段
-        const guidance = toolResultAfter(llm, "confirm_techniques", before)
-        expect(guidance).toBeDefined()
-        expect(guidance).toContain(T1.name)
-        expect(guidance).not.toContain(T2.name)
+        const db = getDb(dir)
+        const activeRows = db
+          .select()
+          .from(TechniqueActivationTable)
+          .where(and(eq(TechniqueActivationTable.novel_id, novel.novelId), eq(TechniqueActivationTable.chapter_id, chapterId)))
+          .all()
+          .filter((row) => row.purpose === "draft" && row.active === 1)
+        expect(activeRows.map((row) => row.technique_id)).toEqual([T1.id])
 
-        // 4.2 usage_count 只对确认技法递增
+        // 4.2 真实 write_chapter 成功落库后 usage_count 只对最终激活的 T1 递增
         const snap = dbSnapshot(dir)
         const t1 = snap.techniques.find((t) => t.id === T1.id)
         const t2 = snap.techniques.find((t) => t.id === T2.id)

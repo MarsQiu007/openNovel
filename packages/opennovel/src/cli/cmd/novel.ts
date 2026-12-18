@@ -238,6 +238,7 @@ const ExtractTechniquesCommand = effectCmd({
       .option("output", { type: "string", describe: "输出 JSON 路径", demandOption: true })
       .option("chunk-size", { type: "number", describe: "分段大小", default: 3000 })
       .option("overlap", { type: "number", describe: "分段重叠", default: 500 })
+      .option("novel", { type: "string", describe: "技法归属小说 ID（多书项目必填；单书项目可省略）" })
       .option("noImport", {
         type: "boolean",
         describe: "仅产出 JSON，不入库（默认提取完成后直接入库）",
@@ -272,7 +273,9 @@ const ExtractTechniquesCommand = effectCmd({
         `分段 ${result.segments}，高亮 ${result.highlights}，提取 ${result.techniques} 条技法 -> ${args.output}`,
       )
       if (!args.noImport && result.techniques > 0) {
-        const imported = yield* Effect.promise(() => importExtractedTechniques(args.output, args.dir ?? null))
+        const imported = yield* Effect.promise(() =>
+          importExtractedTechniques(args.output, args.dir ?? null, (args as { novel?: string }).novel ?? null),
+        )
         console.log(`已入库 ${imported} 条技法（unverified，等待 auditor 反馈验证）`)
       }
     } catch (error) {
@@ -292,12 +295,13 @@ const SeedTechniquesCommand = effectCmd({
   builder: (yargs: Argv) =>
     yargs
       .option("input", { type: "string", describe: "种子技法 JSON 路径", demandOption: true })
-      .option("dir", { type: "string", describe: "小说项目目录（默认当前目录）" }),
+      .option("dir", { type: "string", describe: "小说项目目录（默认当前目录）" })
+      .option("novel", { type: "string", describe: "技法归属小说 ID（多书项目必填；单书项目可省略）" }),
   handler: Effect.fn("Cli.novel.seed-techniques")(function* (
-    args: { input: string; dir?: string },
+    args: { input: string; dir?: string; novel?: string },
   ) {
     try {
-      const count = yield* Effect.promise(() => importSeedTechniques(args.input, args.dir ?? null))
+      const count = yield* Effect.promise(() => importSeedTechniques(args.input, args.dir ?? null, args.novel ?? null))
       console.log(`已导入 ${count} 条种子技法（verified，本书库）`)
     } catch (error) {
       yield* fail(error instanceof Error ? error.message : String(error))
