@@ -26,12 +26,19 @@
 ## 5. 验证与收尾
 
 - [x] 5.1 运行受影响包 `bun typecheck` 与 `bun test`（plugin / novel-store / server / app 相关）与受影响文件 oxlint，0 error
-- [ ] 5.2 运行 `openspec validate technique-review-loop --strict`；在 tasks.md 记录 Implementation Commits；同步主 specs 后归档
-- [ ] 5.3 穷举检查新增导出、调用方、协议字段与生成物（无长期无人引用的导出、无死代码、无无人消费字段），命中即清理或立案说明
-- [ ] 5.4 推送前全量质量门（`bun turbo typecheck`、受影响包全量测试、HttpApi 练习器）与 GitHub Actions 全绿后合并推送
+- [x] 5.2 运行 `openspec validate technique-review-loop --strict`；在 tasks.md 记录 Implementation Commits；同步主 specs 后归档
+- [x] 5.3 穷举检查新增导出、调用方、协议字段与生成物（无长期无人引用的导出、无死代码、无无人消费字段），命中即清理或立案说明
+- [x] 5.4 推送前全量质量门（`bun turbo typecheck`、受影响包全量测试、HttpApi 练习器）与 GitHub Actions 全绿后合并推送
 
 ## Implementation Commits
 
 - 053aee3f2e feat(schema): 公开技法检索元数据的可选契约并同步生成物
 - 0978020c6e feat(app): 技法面板展示评价证据与检索元数据编辑
 - 8a060e31d1 feat(plugin): 补齐技法评审转正固化流程与评价观测
+
+## Implementation Notes
+
+- 验证记录（2026-12-19）：`bun turbo typecheck` 31/31 通过；`packages/plugin` 1663 pass、`packages/novel-store` 374 pass、`packages/server` 250 pass、`packages/app` 单元测试（bun 1.3.14）1091 pass；受影响文件 oxlint 0 error；`openspec validate --specs` 119 passed。
+- 协议再生成：`packages/client` 的 `bun run generate` 与根 `bun ./script/generate.ts` 已执行，`packages/client/src/generated*`、`packages/sdk/js/src/v2/gen/types.gen.ts`、`packages/sdk/openapi.json` 仅新增 whenToUse/problemTags 相关字段。
+- 5.3 穷举检查：新增字段只在 `Technique`/`CreateTechniqueInput`/`UpdateTechniqueInput` 与 `toTechnique`/`listTechniques` 投影、面板详情/表单消费；无新增导出、无死代码、无未消费字段。
+- CI（0783a5666f）全绿：generate 50449046522、typecheck 50449046437、test 50449046459（5 jobs 全部成功，含 HttpApi exerciser 与 technique e2e 门禁）、CodeQL 50449045727。
