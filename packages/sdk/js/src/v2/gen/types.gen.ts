@@ -6790,6 +6790,8 @@ export type NovelTechnique = {
   level: NovelTechniqueLevel
   evidence: Array<NovelTechniqueEvidence>
   commonMisuse: string
+  whenToUse?: string
+  problemTags?: Array<string>
   confidence: number
   status: NovelTechniqueStatus
   scope: NovelTechniqueScope
@@ -6807,6 +6809,8 @@ export type NovelCreateTechniqueInput = {
   level?: NovelTechniqueLevel
   evidence?: Array<NovelTechniqueEvidence>
   commonMisuse?: string
+  whenToUse?: string
+  problemTags?: Array<string>
   status?: NovelTechniqueStatus
   scope?: NovelTechniqueScope
 }
@@ -6843,6 +6847,8 @@ export type NovelUpdateTechniqueInput = {
   level?: NovelTechniqueLevel
   evidence?: Array<NovelTechniqueEvidence>
   commonMisuse?: string
+  whenToUse?: string
+  problemTags?: Array<string>
   status?: NovelTechniqueStatus
   scope?: NovelTechniqueScope
 }

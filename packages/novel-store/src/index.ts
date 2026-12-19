@@ -1443,6 +1443,7 @@ export type CreateTechniqueData = {
 export type UpdateTechniqueData = Partial<CreateTechniqueData>
 
 function toTechnique(row: TechniqueRecord) {
+  const problemTags = parseTechniqueStringArray(row.problem_tags ?? "")
   return {
     id: row.id,
     name: row.name,
@@ -1452,6 +1453,9 @@ function toTechnique(row: TechniqueRecord) {
     level: row.level as TechniqueLevel,
     evidence: parseTechniqueEvidence(row.evidence),
     commonMisuse: row.common_misuse,
+    // 检索元数据可空：空值不携带 key（optional 契约允许缺省）
+    ...(row.when_to_use != null && row.when_to_use.trim().length > 0 ? { whenToUse: row.when_to_use } : {}),
+    ...(problemTags.length > 0 ? { problemTags } : {}),
     confidence: row.confidence,
     status: row.status as TechniqueStatus,
     scope: (row.scope ?? "general") as "general" | "adult",
@@ -1536,6 +1540,8 @@ export async function listTechniques(directory?: string | null) {
       level: TechniqueTable.level,
       evidence: TechniqueTable.evidence,
       common_misuse: TechniqueTable.common_misuse,
+      when_to_use: TechniqueTable.when_to_use,
+      problem_tags: TechniqueTable.problem_tags,
       confidence: TechniqueTable.confidence,
       status: TechniqueTable.status,
       scope: TechniqueTable.scope,

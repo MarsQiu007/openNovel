@@ -48172,6 +48172,15 @@
           "commonMisuse": {
             "type": "string"
           },
+          "whenToUse": {
+            "type": "string"
+          },
+          "problemTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "confidence": {
             "type": "number",
             "minimum": 0,
@@ -48248,6 +48257,15 @@
           },
           "commonMisuse": {
             "type": "string"
+          },
+          "whenToUse": {
+            "type": "string"
+          },
+          "problemTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "status": {
             "$ref": "#/components/schemas/NovelTechniqueStatus"
@@ -48361,6 +48379,15 @@
           },
           "commonMisuse": {
             "type": "string"
+          },
+          "whenToUse": {
+            "type": "string"
+          },
+          "problemTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "status": {
             "$ref": "#/components/schemas/NovelTechniqueStatus"

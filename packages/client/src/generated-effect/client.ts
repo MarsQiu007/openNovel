@@ -3011,6 +3011,8 @@ type Endpoint20_1Input = {
   readonly level?: Endpoint20_1Request["payload"]["level"]
   readonly evidence?: Endpoint20_1Request["payload"]["evidence"]
   readonly commonMisuse?: Endpoint20_1Request["payload"]["commonMisuse"]
+  readonly whenToUse?: Endpoint20_1Request["payload"]["whenToUse"]
+  readonly problemTags?: Endpoint20_1Request["payload"]["problemTags"]
   readonly status?: Endpoint20_1Request["payload"]["status"]
   readonly scope?: Endpoint20_1Request["payload"]["scope"]
 }
@@ -3025,6 +3027,8 @@ const Endpoint20_1 = (raw: RawClient["server.technique"]) => (input: Endpoint20_
       level: input["level"],
       evidence: input["evidence"],
       commonMisuse: input["commonMisuse"],
+      whenToUse: input["whenToUse"],
+      problemTags: input["problemTags"],
       status: input["status"],
       scope: input["scope"],
     },
@@ -3072,6 +3076,8 @@ type Endpoint20_6Input = {
   readonly level?: Endpoint20_6Request["payload"]["level"]
   readonly evidence?: Endpoint20_6Request["payload"]["evidence"]
   readonly commonMisuse?: Endpoint20_6Request["payload"]["commonMisuse"]
+  readonly whenToUse?: Endpoint20_6Request["payload"]["whenToUse"]
+  readonly problemTags?: Endpoint20_6Request["payload"]["problemTags"]
   readonly status?: Endpoint20_6Request["payload"]["status"]
   readonly scope?: Endpoint20_6Request["payload"]["scope"]
 }
@@ -3087,6 +3093,8 @@ const Endpoint20_6 = (raw: RawClient["server.technique"]) => (input: Endpoint20_
       level: input["level"],
       evidence: input["evidence"],
       commonMisuse: input["commonMisuse"],
+      whenToUse: input["whenToUse"],
+      problemTags: input["problemTags"],
       status: input["status"],
       scope: input["scope"],
     },

@@ -65,6 +65,38 @@ describe("技法库管理", () => {
     expect(await deleteTechnique(created.id, directory)).toBe(false)
   })
 
+  test("检索元数据读写：whenToUse / problemTags 输出、省略与清空", async () => {
+    mkdirSync(directory, { recursive: true })
+    const created = await createTechnique(
+      {
+        name: "检索元数据技法",
+        instruction: "对话平淡时用一个具体动作暗示潜台词",
+        sceneTypes: ["dialogue"],
+        whenToUse: "对话显得直白时",
+        problemTags: ["对话平淡", "潜台词不足"],
+      },
+      directory,
+    )
+    expect(created.whenToUse).toBe("对话显得直白时")
+    expect(created.problemTags).toEqual(["对话平淡", "潜台词不足"])
+
+    const fromGet = await getTechnique(created.id, directory)
+    expect(fromGet?.technique.whenToUse).toBe("对话显得直白时")
+    expect(fromGet?.technique.problemTags).toEqual(["对话平淡", "潜台词不足"])
+    const listed = (await listTechniques(directory)).find((item) => item.id === created.id)
+    expect(listed?.whenToUse).toBe("对话显得直白时")
+    expect(listed?.problemTags).toEqual(["对话平淡", "潜台词不足"])
+
+    await updateTechnique(created.id, { whenToUse: "", problemTags: [] }, directory)
+    const cleared = (await getTechnique(created.id, directory))?.technique
+    expect(cleared !== undefined && "whenToUse" in cleared).toBe(false)
+    expect(cleared !== undefined && "problemTags" in cleared).toBe(false)
+
+    const legacy = await createTechnique({ name: "无元数据技法", instruction: "直接写动作" }, directory)
+    expect("whenToUse" in legacy).toBe(false)
+    expect("problemTags" in legacy).toBe(false)
+  })
+
   test("注入开关读写保留既有配置字段", () => {
     mkdirSync(directory, { recursive: true })
     const configPath = join(directory, ".novel", "config.json")

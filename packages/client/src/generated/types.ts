@@ -8277,6 +8277,8 @@ export type ServerTechniqueListOutput = ReadonlyArray<{
     readonly annotation: string
   }>
   readonly commonMisuse: string
+  readonly whenToUse?: string
+  readonly problemTags?: ReadonlyArray<string>
   readonly confidence: number
   readonly status: "unverified" | "verified" | "shadow" | "archived"
   readonly scope: "general" | "adult"
@@ -8305,6 +8307,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["name"]
@@ -8323,6 +8327,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["instruction"]
@@ -8341,6 +8347,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["principle"]
@@ -8359,6 +8367,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["sceneTypes"]
@@ -8377,6 +8387,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["level"]
@@ -8395,6 +8407,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["evidence"]
@@ -8413,9 +8427,51 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["commonMisuse"]
+  readonly whenToUse?: {
+    readonly name: string
+    readonly instruction: string
+    readonly principle?: string | undefined
+    readonly sceneTypes?: ReadonlyArray<string> | undefined
+    readonly level?: ("paragraph" | "sentence" | "dialogue" | "description" | "transition") | undefined
+    readonly evidence?:
+      | ReadonlyArray<{
+          readonly sourceTitle: string
+          readonly sourceLocation: string
+          readonly excerpt: string
+          readonly annotation: string
+        }>
+      | undefined
+    readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
+    readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
+    readonly scope?: ("general" | "adult") | undefined
+  }["whenToUse"]
+  readonly problemTags?: {
+    readonly name: string
+    readonly instruction: string
+    readonly principle?: string | undefined
+    readonly sceneTypes?: ReadonlyArray<string> | undefined
+    readonly level?: ("paragraph" | "sentence" | "dialogue" | "description" | "transition") | undefined
+    readonly evidence?:
+      | ReadonlyArray<{
+          readonly sourceTitle: string
+          readonly sourceLocation: string
+          readonly excerpt: string
+          readonly annotation: string
+        }>
+      | undefined
+    readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
+    readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
+    readonly scope?: ("general" | "adult") | undefined
+  }["problemTags"]
   readonly status?: {
     readonly name: string
     readonly instruction: string
@@ -8431,6 +8487,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["status"]
@@ -8449,6 +8507,8 @@ export type ServerTechniqueCreateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["scope"]
@@ -8468,6 +8528,8 @@ export type ServerTechniqueCreateOutput = {
     readonly annotation: string
   }>
   readonly commonMisuse: string
+  readonly whenToUse?: string
+  readonly problemTags?: ReadonlyArray<string>
   readonly confidence: number
   readonly status: "unverified" | "verified" | "shadow" | "archived"
   readonly scope: "general" | "adult"
@@ -8524,6 +8586,8 @@ export type ServerTechniqueDetailOutput = {
       readonly annotation: string
     }>
     readonly commonMisuse: string
+    readonly whenToUse?: string
+    readonly problemTags?: ReadonlyArray<string>
     readonly confidence: number
     readonly status: "unverified" | "verified" | "shadow" | "archived"
     readonly scope: "general" | "adult"
@@ -8563,6 +8627,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["name"]
@@ -8581,6 +8647,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["principle"]
@@ -8599,6 +8667,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["instruction"]
@@ -8617,6 +8687,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["sceneTypes"]
@@ -8635,6 +8707,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["level"]
@@ -8653,6 +8727,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["evidence"]
@@ -8671,9 +8747,51 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["commonMisuse"]
+  readonly whenToUse?: {
+    readonly name?: string | undefined
+    readonly principle?: string | undefined
+    readonly instruction?: string | undefined
+    readonly sceneTypes?: ReadonlyArray<string> | undefined
+    readonly level?: ("paragraph" | "sentence" | "dialogue" | "description" | "transition") | undefined
+    readonly evidence?:
+      | ReadonlyArray<{
+          readonly sourceTitle: string
+          readonly sourceLocation: string
+          readonly excerpt: string
+          readonly annotation: string
+        }>
+      | undefined
+    readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
+    readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
+    readonly scope?: ("general" | "adult") | undefined
+  }["whenToUse"]
+  readonly problemTags?: {
+    readonly name?: string | undefined
+    readonly principle?: string | undefined
+    readonly instruction?: string | undefined
+    readonly sceneTypes?: ReadonlyArray<string> | undefined
+    readonly level?: ("paragraph" | "sentence" | "dialogue" | "description" | "transition") | undefined
+    readonly evidence?:
+      | ReadonlyArray<{
+          readonly sourceTitle: string
+          readonly sourceLocation: string
+          readonly excerpt: string
+          readonly annotation: string
+        }>
+      | undefined
+    readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
+    readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
+    readonly scope?: ("general" | "adult") | undefined
+  }["problemTags"]
   readonly status?: {
     readonly name?: string | undefined
     readonly principle?: string | undefined
@@ -8689,6 +8807,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["status"]
@@ -8707,6 +8827,8 @@ export type ServerTechniqueUpdateInput = {
         }>
       | undefined
     readonly commonMisuse?: string | undefined
+    readonly whenToUse?: string | undefined
+    readonly problemTags?: ReadonlyArray<string> | undefined
     readonly status?: ("unverified" | "verified" | "shadow" | "archived") | undefined
     readonly scope?: ("general" | "adult") | undefined
   }["scope"]
@@ -8726,6 +8848,8 @@ export type ServerTechniqueUpdateOutput = {
     readonly annotation: string
   }>
   readonly commonMisuse: string
+  readonly whenToUse?: string
+  readonly problemTags?: ReadonlyArray<string>
   readonly confidence: number
   readonly status: "unverified" | "verified" | "shadow" | "archived"
   readonly scope: "general" | "adult"

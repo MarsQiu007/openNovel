@@ -41,6 +41,8 @@ export const Technique = Schema.Struct({
   level: TechniqueLevel,
   evidence: Schema.Array(TechniqueEvidence),
   commonMisuse: Schema.String,
+  whenToUse: optional(Schema.String),
+  problemTags: optional(Schema.Array(Schema.String)),
   confidence: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)),
   status: TechniqueStatus,
   scope: TechniqueScope,
@@ -76,6 +78,8 @@ export const CreateTechniqueInput = Schema.Struct({
   level: Schema.optional(TechniqueLevel),
   evidence: Schema.optional(Schema.Array(TechniqueEvidence)),
   commonMisuse: Schema.optional(Schema.String),
+  whenToUse: Schema.optional(Schema.String),
+  problemTags: Schema.optional(Schema.Array(Schema.String)),
   status: Schema.optional(TechniqueStatus),
   scope: Schema.optional(TechniqueScope),
 }).annotate({ identifier: "Novel.CreateTechniqueInput" })
@@ -89,6 +93,8 @@ export const UpdateTechniqueInput = Schema.Struct({
   level: Schema.optional(TechniqueLevel),
   evidence: Schema.optional(Schema.Array(TechniqueEvidence)),
   commonMisuse: Schema.optional(Schema.String),
+  whenToUse: Schema.optional(Schema.String),
+  problemTags: Schema.optional(Schema.Array(Schema.String)),
   status: Schema.optional(TechniqueStatus),
   scope: Schema.optional(TechniqueScope),
 }).annotate({ identifier: "Novel.UpdateTechniqueInput" })
