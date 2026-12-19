@@ -331,6 +331,12 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
         ctx.directory,
       )
       await updateConfidenceFromFeedback(args.technique_id, ctx.directory)
+      recordMetrics(ctx.directory, {
+        domain: "c6-technique",
+        key: "technique.feedback.recorded",
+        delta: 1,
+        chapter: chapter.order,
+      })
       if (args.was_used) {
         recordMetrics(ctx.directory, {
           domain: "c6-technique",
@@ -893,6 +899,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
         }
         throw toolFailure("state_conflict", `转正失败：${result.error}`)
       }
+      recordMetrics(ctx.directory, { domain: "c6-technique", key: "technique.verified", delta: 1 })
       return { title: "verify_technique", output: `技法 ${args.technique_id.slice(0, 8)} 已经作者确认转正（verified）` }
     },
   }),
@@ -925,6 +932,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
         }
         throw toolFailure("state_conflict", `固化失败：${result.error}`)
       }
+      recordMetrics(ctx.directory, { domain: "c6-technique", key: "technique.promoted", delta: 1 })
       return {
         title: "promote_technique",
         output: `技法 ${args.technique_id.slice(0, 8)} 已固化进 ${result.spec_path}（技法行 retired 留痕，后续经写作规范通道注入）`,

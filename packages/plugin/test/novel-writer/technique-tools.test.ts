@@ -313,6 +313,31 @@ describe("技法工具：快照自动预选与按需激活", () => {
     expect(readMetrics(dir).entries.some((e) => e.key === "technique.feedback.used" && e.delta === 1)).toBe(true)
   })
 
+  test("评价与验证指标：feedback.recorded、verified、promoted 各自累计", async () => {
+    await seedBase()
+    const entry = makeTechnique("可转正技法", { status: "unverified" })
+    await upsertTechnique(entry, dir)
+    const { tools, ctx } = toolsAndCtx("director")
+    await tools.activate_techniques.execute(
+      { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: [entry.id] },
+      ctx,
+    )
+    const auditor = toolsAndCtx("auditor")
+    await auditor.tools.record_technique_feedback.execute(
+      { technique_id: entry.id, chapter_id: "c1", score: 0.8, was_used: false, comment: "未体现" },
+      auditor.ctx,
+    )
+    const recorded = readMetrics(dir).entries
+    expect(recorded.some((e) => e.key === "technique.feedback.recorded" && e.delta === 1)).toBe(true)
+    expect(recorded.some((e) => e.key === "technique.feedback.used")).toBe(false)
+
+    await tools.verify_technique.execute({ novel_id: "n1", technique_id: entry.id }, ctx)
+    expect(readMetrics(dir).entries.some((e) => e.key === "technique.verified" && e.delta === 1)).toBe(true)
+
+    await tools.promote_technique.execute({ novel_id: "n1", technique_id: entry.id, layer: "book" }, ctx)
+    expect(readMetrics(dir).entries.some((e) => e.key === "technique.promoted" && e.delta === 1)).toBe(true)
+  })
+
   test("activate 追加超三拒绝，replace 空集合清空，confirm 兼容别名复用同一语义", async () => {
     await seedBase()
     const { tools, ctx } = toolsAndCtx("pipeline")

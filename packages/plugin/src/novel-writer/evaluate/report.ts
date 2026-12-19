@@ -341,6 +341,40 @@ function sectionA(agg: Aggregates): string[] {
   } else {
     lines.push(`- 批注读取 ${listed} 次，未决（open）问题 ${open} 条。`)
   }
+
+  lines.push("", "### 技法使用")
+  const techniqueRetrieved = sum(agg, "c6-technique", "technique.retrieved")
+  const techniqueAutoSelected = sum(agg, "c6-technique", "technique.auto_selected")
+  const techniquePulled = sum(agg, "c6-technique", "technique.pulled")
+  const techniqueSearchEmpty = sum(agg, "c6-technique", "technique.search.empty")
+  const techniqueInjected = sum(agg, "c6-technique", "technique.injected")
+  const feedbackRecorded = sum(agg, "c6-technique", "technique.feedback.recorded")
+  const feedbackUsed = sum(agg, "c6-technique", "technique.feedback.used")
+  const techniqueVerified = sum(agg, "c6-technique", "technique.verified")
+  const techniquePromoted = sum(agg, "c6-technique", "technique.promoted")
+  const techniqueTotal =
+    techniqueRetrieved +
+    techniqueAutoSelected +
+    techniquePulled +
+    techniqueSearchEmpty +
+    techniqueInjected +
+    feedbackRecorded +
+    feedbackUsed +
+    techniqueVerified +
+    techniquePromoted
+  if (techniqueTotal === 0) {
+    lines.push("- 暂无数据（窗口内无技法检索/注入/反馈/转正/固化记录）。")
+  } else {
+    lines.push(
+      `- 技法候选命中 ${techniqueRetrieved} · 自动预选 ${techniqueAutoSelected} · 按需搜索 ${techniquePulled} · 空结果 ${techniqueSearchEmpty}`,
+    )
+    lines.push(
+      `- 注入 ${techniqueInjected} · 反馈 ${feedbackRecorded} · 实际使用 ${feedbackUsed}${
+        feedbackRecorded > 0 ? `（使用率 ${Math.round((feedbackUsed / feedbackRecorded) * 100)}%）` : ""
+      }`,
+    )
+    lines.push(`- 转正 ${techniqueVerified} · 固化 ${techniquePromoted}`)
+  }
   return lines
 }
 

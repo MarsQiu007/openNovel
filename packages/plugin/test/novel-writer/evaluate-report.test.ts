@@ -45,6 +45,27 @@ function seedWindowEntries() {
   ])
 }
 
+describe("generateReport 技法使用小结", () => {
+  test("汇总技法检索/注入/反馈使用率与转正固化计数", () => {
+    recordMetricsBatch(projectDir, [
+      { domain: "c6-technique", key: "technique.retrieved", delta: 5 },
+      { domain: "c6-technique", key: "technique.auto_selected", delta: 3 },
+      { domain: "c6-technique", key: "technique.pulled", delta: 2 },
+      { domain: "c6-technique", key: "technique.search.empty", delta: 1 },
+      { domain: "c6-technique", key: "technique.injected", delta: 3 },
+      { domain: "c6-technique", key: "technique.feedback.recorded", delta: 4 },
+      { domain: "c6-technique", key: "technique.feedback.used", delta: 3 },
+      { domain: "c6-technique", key: "technique.verified", delta: 1 },
+      { domain: "c6-technique", key: "technique.promoted", delta: 1 },
+    ])
+    const result = generateReport(projectDir, { kind: "all" }, Date.now())
+    expect(result.markdown).toContain("### 技法使用")
+    expect(result.markdown).toContain("技法候选命中 5 · 自动预选 3 · 按需搜索 2 · 空结果 1")
+    expect(result.markdown).toContain("注入 3 · 反馈 4 · 实际使用 3（使用率 75%）")
+    expect(result.markdown).toContain("转正 1 · 固化 1")
+  })
+})
+
 describe("generateReport 三分部报告", () => {
   test("窗口内数据：A/B/C 分部齐全，命中规则逐条输出且全文确定性", () => {
     seedWindowEntries()
@@ -91,6 +112,7 @@ describe("generateReport 三分部报告", () => {
     expect(result.markdown).toContain("暂无数据（窗口内无回滚/审批/版本对比记录）")
     expect(result.markdown).toContain("本轮无配置建议（规则均未命中或窗口内无数据）")
     expect(result.markdown).toContain("### 七域计数表\n- 暂无数据。")
+    expect(result.markdown).toContain("### 技法使用\n- 暂无数据（窗口内无技法检索/注入/反馈/转正/固化记录）。")
     expect(result.markdown).toContain("窗口内无可归类失败信号。")
     // 不编造：不出现任何带数字的建议行
     expect(result.markdown).not.toContain("[B1]")

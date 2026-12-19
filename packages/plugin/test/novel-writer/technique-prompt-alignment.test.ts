@@ -93,6 +93,16 @@ describe("技法学习与查询 prompt 对齐（director）", () => {
     expect(prompt).toContain("confirm_techniques")
   })
 
+  test("director 具备技法评审、作者确认转正与固化的对话流程", () => {
+    const prompt = directorAgent.prompt
+    expect(prompt).toContain("verify_technique")
+    expect(prompt).toContain("promote_technique")
+    expect(prompt).toContain("看看我的技法库")
+    expect(prompt).toContain("作者明确确认后调用")
+    expect(prompt).toContain("MUST NOT 因置信度高、反馈好或使用次数多而自行转正或固化")
+    expect(prompt).toContain("确认该技法为 verified")
+  })
+
   test("通用技法存疑口径统一为 general", () => {
     expect(directorAgent.prompt).toContain("通用写法或判断存疑一律标 general")
     expect(directorAgent.prompt).not.toContain("拿不准一律标 adult")
