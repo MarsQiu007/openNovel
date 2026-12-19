@@ -308,6 +308,17 @@ function TechniqueDetail(props: {
   const deleteTechnique = useDeleteTechnique()
 
   const feedbacks = createMemo(() => query.data?.feedbacks ?? [])
+  const feedbackSummary = createMemo(() => {
+    const list = feedbacks()
+    const used = list.filter((item) => item.wasUsed).length
+    const average = list.length > 0 ? list.reduce((sum, item) => sum + item.score, 0) / list.length : 0
+    return {
+      total: list.length,
+      used,
+      rate: list.length > 0 ? Math.round((used / list.length) * 100) : null,
+      average: Math.round(average * 100),
+    }
+  })
 
   const handleDelete = () => {
     const technique = props.technique
@@ -359,8 +370,26 @@ function TechniqueDetail(props: {
             }>
               <div class="space-y-4">
                 <DetailField label="原理" value={technique().principle || "未填写"} />
+                <DetailField label="适用时机" value={technique().whenToUse?.trim() || "未标注"} />
                 <DetailField label="指令" value={technique().instruction} />
+                <div>
+                  <h4 class="text-xs font-medium uppercase tracking-wider text-v2-text-text-muted">问题标签</h4>
+                  <Show
+                    when={(technique().problemTags?.length ?? 0) > 0}
+                    fallback={<p class="mt-1 text-sm text-v2-text-text-muted">未标注</p>}
+                  >
+                    <div class="mt-1 flex flex-wrap gap-1.5">
+                      <For each={technique().problemTags ?? []}>{(tag) => <Tag variant="neutral">{tag}</Tag>}</For>
+                    </div>
+                  </Show>
+                </div>
                 <DetailField label="常见误用" value={technique().commonMisuse || "未填写"} />
+                <DetailField
+                  label="使用统计"
+                  value={`累计使用 ${technique().usageCount} 次 · 最近使用 ${
+                    technique().lastUsedAt ? formatDate(technique().lastUsedAt) : "尚未使用"
+                  }`}
+                />
                 <div>
                   <h4 class="text-xs font-medium uppercase tracking-wider text-v2-text-text-muted">场景标签</h4>
                   <div class="mt-1 flex flex-wrap gap-1.5">
@@ -391,9 +420,14 @@ function TechniqueDetail(props: {
                 <div>
                   <h4 class="text-xs font-medium uppercase tracking-wider text-v2-text-text-muted">反馈记录</h4>
                   <Show
-                    when={feedbacks().length > 0}
+                    when={feedbackSummary().total > 0}
                     fallback={<p class="mt-1 text-sm text-v2-text-text-muted">暂无反馈</p>}
                   >
+                    <p class="mt-1 text-sm text-v2-text-text-muted">
+                      共 {feedbackSummary().total} 条 · 实际使用 {feedbackSummary().used} 条
+                      {feedbackSummary().rate !== null ? `（使用率 ${feedbackSummary().rate}%）` : ""} · 平均评分{" "}
+                      {feedbackSummary().average}%
+                    </p>
                     <For each={feedbacks()}>
                       {(feedback) => (
                         <div class="mt-2 rounded-md bg-v2-background-bg-layer-02 p-3">
@@ -449,6 +483,8 @@ function TechniqueForm(props: {
   const [status, setStatus] = createSignal<TechniqueStatus>(props.technique?.status ?? "unverified")
   const [scope, setScope] = createSignal<TechniqueScope>(props.technique?.scope ?? "general")
   const [commonMisuse, setCommonMisuse] = createSignal(props.technique?.commonMisuse ?? "")
+  const [whenToUse, setWhenToUse] = createSignal(props.technique?.whenToUse ?? "")
+  const [problemTags, setProblemTags] = createSignal((props.technique?.problemTags ?? []).join(", "))
   const [evidence, setEvidence] = createSignal(props.technique ? formatEvidenceText(props.technique) : "")
   const [touched, setTouched] = createSignal(false)
 
@@ -471,6 +507,8 @@ function TechniqueForm(props: {
       status: status(),
       scope: scope(),
       commonMisuse: commonMisuse().trim(),
+      whenToUse: whenToUse().trim(),
+      problemTags: problemTags().split(/[，,]/).map((item) => item.trim()).filter(Boolean),
       evidence: parseEvidenceText(evidence()),
     }
     if (props.mode === "create") {
@@ -504,6 +542,12 @@ function TechniqueForm(props: {
         <Show when={instructionInvalid()}>
           <p class="mt-1 text-xs text-v2-text-text-danger">指令必填</p>
         </Show>
+      </FormField>
+      <FormField label="适用时机">
+        <TextInputV2 value={whenToUse()} onInput={(event) => setWhenToUse(event.currentTarget.value)} fluid />
+      </FormField>
+      <FormField label="问题标签（用逗号分隔）">
+        <TextInputV2 value={problemTags()} onInput={(event) => setProblemTags(event.currentTarget.value)} fluid />
       </FormField>
       <FormField label="场景标签（用逗号分隔）">
         <TextInputV2 value={scenes()} onInput={(event) => setScenes(event.currentTarget.value)} fluid />
