@@ -20,7 +20,7 @@
 
 ### D1：实战可用度 utility
 
-- 由 feedback 派生：`usedCount`（was_used=1 条数）、`feedbackCount`、`usedRate = usedCount/feedbackCount`、`avgScore = 已使用条目的平均分`；`utility = usedRate * avgScore`（0–1）；无反馈时 `null`（中性）。
+- 由 feedback 派生：`usedCount`（was_used=1 条数）、`feedbackCount`、`usedRate = usedCount/feedbackCount`、`avgScore = 已使用条目的平均分`；`utility = usedRate * avgScore`（0–1）；无反馈时 `null`（中性）；有反馈但 usedCount=0 时 utility=0（负面信号）。
 - 现有 `confidence`（贝叶斯）继续保留并由 `updateConfidenceFromFeedback` 更新；utility 是“可被再次选中”的可用性排序依据，不改状态（不自动 verified）。
 - `usage_count` 是注入计数（写章成功即给本图激活集合全部 +1），**不**作为“高使用”依据。
 
@@ -28,7 +28,7 @@
 
 - 常量：`POOL_SIZE = 45`，`EXPLORE_RATIO = 0.2`（→ 36 高使用 + 9 探索）。
 - 范围：当前书库、排除 archived/retired、内容性质双闸门之后；**不做内容相关性过滤**（全库）。
-- 取数：按 `utility` 降序（并列用 usedCount、confidence、createdAt）取 36；从余下条目里筛「极少/从未使用」（usedCount ≤ 1），用确定性随机（seed = hash(novelId + chapterNumber + purpose)）抽 9。若某一侧不足，从剩余池按顺序/随机补足；库 ≤45 全取。
+- 取数：高使用排序键 = 有反馈且 usedCount>0 的按 `utility` 降序（并列 usedCount、confidence、createdAt）→ 无反馈（null，中性，按 confidence 排序）→ 有反馈但 usedCount=0（utility=0，负面信号）取 36；从余下条目里筛「极少/从未使用」（usedCount ≤ 1），用确定性随机（seed = hash(novelId + chapterNumber + purpose)）抽 9。若某一侧不足，从剩余池按顺序/随机补足；库 ≤45 全取。
 - 随机必须确定性（同章两次快照结果一致，便于测试与可复现）。
 - 池抽样沿用 shadow log 记录（小说/章节/场景摘要/池 id 与名称），与既有检索日志同表。
 - 既有 `rankTechniques` 的 `unverified` 曝光位（2 条）仍只服务搜索与兜底候选；写作路径的探索由池的 20% 随机探索承担，不再另加曝光位。
@@ -36,7 +36,7 @@
 
 ### D3：第二级：专职「技法挑选」子代理 + 算法兜底
 
-- 新 agent `technique-curator`（subagent，隐藏可选）：输入由 pipeline 的 prompt 给出（章纲全文/场景清单/用户反馈/池卡原文），无写工具（只允许 `read_technique` 可选查看详情）。
+- 新 agent `technique-curator`（subagent，`hidden: true` 不出现在用户可选列表）：输入由 pipeline 的 prompt 给出（章纲全文/场景清单/用户反馈/池卡原文），无写工具（只允许 `read_technique` 可选查看详情）。
 - 输出 JSON：`{"selected_ids": [...], "sections": [{"title": "场景1 · …", "points": [{"text": "…", "ids": ["…"]}]}]}`；要求 8–20 条、只选池内 id、每关键场景至少 1 条（若有合适）、按场景分组、每要点括注 id。
 - pipeline 步骤 2.5：派发 curator → 校验（id ⊆ 池、数量 ≤20；池外 id 或超 20 判非法；少于 8 仅在池内可匹配候选不足时合法）→ `activate_techniques(purpose="draft", mode="replace", ids=selected_ids, guidance=渲染文本)`；校验失败/子代理失败 → 兜底：用 `rankTechniques`（以章纲为上下文）在池内排序取前 20 且只取达到相关信号的（不足 8 如实少给），机械按场景分组为 guidance。
 - 快照在已激活时输出 `guidance` 文本 + 激活卡；未激活时输出技法池（供 pipeline 交给 curator）。`outline/audit` 与 shadow 模式保持只读候选（≤5）。
@@ -59,7 +59,7 @@
 
 ### D6：统一沉淀与同类迭代
 
-- `saveTechniqueTx`（三条路径共用）增加「相似匹配」：先规范化同名；再计算候选与同书现有条目的文本相似度（名称/指令 bigram 组合，阈值保守），命中最高分 ≥ 阈值 → 合并到该条目；否则新建。
+- `saveTechniqueTx`（三条路径共用）增加「相似匹配」：先规范化同名（完全一致即合并）；否则计算候选与同书现有条目的文本相似度——沿用检索去重口径：指令 bigram Jaccard ≥ 0.92 且 名称 bigram ≥ 0.5 → 取最高分条目合并；不满足 → 新建。常量为命名常量，补误合并边界测试。
 - 迭代合并（`mergeTechniqueEvidenceTx` 扩展）：证据去重追加；`problem_tags` 并集；`scene_types` 并集；`when_to_use` 空则补；`instruction`/`principle` 以更长（更完整）文本替换；status 与 confidence 不降级；刷新 FTS。
 - CLI `importTechniquesFromJson` 改走 `saveTechniqueTx`（保留 seed 的 verified/0.8 语义：通过选项传入）。
 - 合并时 status 不降级、可取高（`verified` 优先于 `unverified`），confidence 取较高值；这样种子导入（verified/0.8）命中已有 unverified 条目时提升为 verified，同时满足“不得降级”。
