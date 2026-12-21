@@ -20,7 +20,7 @@
 
 #### Scenario: 无激活状态返回池
 
-- **WHEN** 注入开启、purpose=draft 且该章节尚无激活状态
+- **WHEN** 注入开启、purpose=draft、由 pipeline 等编排方调用且该章节尚无激活状态
 - **THEN** 快照输出技法池段与池数量，metadata 含池计数与 id 列表，且不产生激活记录
 
 #### Scenario: 已激活返回整合指导
