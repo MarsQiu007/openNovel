@@ -4,8 +4,8 @@
 
 ### Requirement: 快照自动预选并交付推荐技法
 
-**Reason**: 自动预选 2–3 条的选择面过窄，被「全库技法池（40–50）+ 规划后精挑 8–20 并整合」的两级选择取代。
-**Migration**: 见 technique-pool-selection 与新增 Requirement: 快照输出技法池或已激活指导——draft/revise 无激活状态时快照输出技法池，已激活时输出整合要点与激活卡。
+**Reason**: 自动预选 2–3 条的选择面过窄，被「全库技法池（最多 50 条）+ 规划后精挑 8–20 并整合」的两级选择取代。
+**Migration**: 见 technique-pool-selection 与新增 Requirement: 快照输出技法池或已激活指导——draft/revise 无激活状态时快照输出技法池（writer/reviser 调用走全库算法兜底），已激活时输出整合要点与激活 id/名称清单。
 
 ### Requirement: 技法激活与跨 agent 激活集合
 
@@ -16,7 +16,7 @@
 
 ### Requirement: 快照输出技法池或已激活指导
 
-当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 按调用方与激活状态分别输出：pipeline 等编排方在尚无激活状态时得到「技法池」（40–50 条，见 technique-pool-selection）且 MUST NOT 被自动激活；writer/reviser 在尚无激活状态时 MUST 触发算法兜底（从池内按章纲相关度取 8–20 条写入激活集合并生成机械分组要点），不得把裸技法池当作写作指导；该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法集合（含 id）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
+当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 按调用方与激活状态分别输出：pipeline 等编排方在尚无激活状态时得到「技法池」（最多 50 条，见 technique-pool-selection）且 MUST NOT 被自动激活；writer/reviser 在尚无激活状态时 MUST 触发算法兜底（以统一检索从全库按章纲相关度取 8–20 条写入激活集合并生成机械分组要点），不得把裸技法池当作写作指导；该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法 id/名称清单，MUST NOT 默认展开 8–20 张完整技法卡（完整 instruction 经 `read_technique` 按需读取）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
 
 #### Scenario: 无激活状态返回池
 
@@ -26,7 +26,12 @@
 #### Scenario: 已激活返回整合指导
 
 - **WHEN** 该章节与用途已有激活状态与整合要点
-- **THEN** 快照输出整合写作要点与激活集合的 id/卡，metadata 含激活数
+- **THEN** 快照输出整合写作要点、激活集合的 id 与名称清单，metadata 含激活数
+
+#### Scenario: 已激活不展开原始技法卡
+
+- **WHEN** 该章节与用途已有 12 条激活技法
+- **THEN** writer/reviser 快照只输出整合写作要点与激活 id/名称清单，不输出这 12 条各自的完整 instruction/whenToUse，需要细节时由 writer 调用 `read_technique` 按需读取
 
 #### Scenario: outline 与 shadow 只读
 
@@ -36,11 +41,11 @@
 #### Scenario: writer 无激活状态时兜底
 
 - **WHEN** 注入开启、purpose=draft，pipeline 未写入激活集合而 writer 自行调用快照
-- **THEN** 快照以算法兜底从池内选出 8–20 条并写入激活集合与机械分组要点，writer 不会拿到裸池或空指导
+- **THEN** 快照以统一检索从全库按章纲相关度选出 8–20 条（不足 8 如实少给）并写入激活集合与机械分组要点，writer 不会拿到裸池或空指导
 
 ### Requirement: 技法激活集合与整合要点
 
-`activate_techniques`（兼容保留 `confirm_techniques`）SHALL 校验技法属于当前书且通过内容性质与停用过滤，将选中的 0–20 条技法按章节与用途绑定为本轮激活集合，并可携带整合写作要点一并持久化；仅接受 `draft`/`revise` 用途；默认 `replace` SHALL 以给定 ids 替换该章节与用途的激活集合（空列表清空并清空整合要点），显式 `add` 模式 MUST 仅在合并后总数为 1–20 条时生效，超过上限 MUST 拒绝。激活 SHALL 按章节、技法与用途幂等；注入计数 SHALL 按章节与技法去重并在成功落库时更新；同一激活集合与整合要点 SHALL 对 pipeline、writer、reviser、auditor 共享。
+`activate_techniques`（兼容保留 `confirm_techniques`）SHALL 校验技法属于当前书且通过内容性质与停用过滤，将选中的 0–20 条技法按章节与用途绑定为本轮激活集合，并可携带整合写作要点（≤3000 字符）一并持久化；仅接受 `draft`/`revise` 用途；默认 `replace` SHALL 以给定 ids 替换该章节与用途的激活集合（空列表清空并清空整合要点），显式 `add` 模式 MUST 仅在合并后总数为 1–20 条时生效，超过上限 MUST 拒绝。激活 SHALL 按章节、技法与用途幂等；注入计数 SHALL 按章节与技法去重并在成功落库时更新；同一激活集合与整合要点 SHALL 对 pipeline、writer、reviser、auditor 共享。
 
 #### Scenario: pipeline 写入精挑集合
 
@@ -71,12 +76,12 @@
 
 ### Requirement: 单一技法上下文来源
 
-同一轮写作的技法池、精挑激活集合、按需检索与 auditor 评估 SHALL 引用同一书级统一检索结果与同一激活集合；上下文快照 MUST NOT 同时输出两套不一致的技法列表，MUST NOT 让未被消费的独立已验证技巧卡覆盖或重复技法指导；未激活池条目与已激活技法卡 MUST 明确区分。
+同一轮写作的技法池、精挑激活集合、按需检索与 auditor 评估 SHALL 引用同一书级统一检索结果与同一激活集合；上下文快照 MUST NOT 同时输出两套不一致的技法列表，MUST NOT 让未被消费的独立已验证技巧卡覆盖或重复技法指导；未激活池条目与已激活指导（整合要点 + id/名称清单） MUST 明确区分。
 
 #### Scenario: 快照只出现一套技法视图
 
 - **WHEN** 注入开启并组装某章上下文快照
-- **THEN** 快照的技法区只包含统一检索产生的技法池/整合要点与激活卡，不并排出现独立的 `verified`-only 技巧列表，且元数据中的激活 id 与 writer 可见集合一致
+- **THEN** 快照的技法区只包含统一检索产生的技法池/整合要点与激活 id/名称清单，不并排出现独立的 `verified`-only 技巧列表，且元数据中的激活 id 与 writer 可见集合一致
 
 #### Scenario: 按需激活后审计看到同一集合
 
@@ -85,7 +90,7 @@
 
 ### Requirement: 写作 agent 主动按需调用技法
 
-pipeline、writer、reviser、auditor 与 outliner SHALL 按最小权限获得技法检索、读取或激活能力，director SHALL 仅在问答/学习入口检索或读取且不参与默认写作激活；系统提示词 MUST 说明具体触发条件，包括对话平淡、转场生硬、节奏拖沓、情绪直述、悬念不足与人物模板化，允许 agent 在精挑整合要点不足或遇到具体问题时主动检索并激活。写作执行类 agent MUST NOT 在无需要时强制调用，MUST NOT 在正文中写入技法名称或控制层标签，MUST NOT 获得保存、转正或晋升技法权限。
+pipeline、writer、reviser、auditor 与 outliner SHALL 按最小权限获得技法检索、读取或激活能力，director SHALL 仅在问答/学习入口检索或读取且不参与默认写作激活；系统提示词 MUST 说明具体触发条件，包括对话平淡、转场生硬、节奏拖沓、情绪直述、悬念不足与人物模板化，允许 agent 在精挑整合要点不足或遇到具体问题时主动检索并激活。写作执行类 agent MUST NOT 在无需要时强制调用，MUST NOT 在正文中写入技法名称或控制层标签，MUST NOT 获得保存、转正或晋升技法权限。已激活快照不展开原始指令时，agent 需要核对细节 SHALL 使用 `read_technique` 查看原始指令。
 
 #### Scenario: writer 主动检索并激活
 
@@ -123,7 +128,7 @@ pipeline、writer、reviser、auditor 与 outliner SHALL 按最小权限获得�
 
 ### Requirement: 章节与任务上下文驱动技法检索
 
-写作或修订阶段：系统 SHALL 先以当前书构建全库技法池（不按内容过滤，见 technique-pool-selection），并以章节标题、章节大纲与场景清单、任务阶段、修订时的用户反馈与当前正文作为「规划后精挑」的上下文；shadow 模式、outline/audit 阶段与按需检索 SHALL 以同一上下文经统一检索生成候选。场景判定 MUST 采用多场景并集并受当前章节内容约束，MUST NOT 让整书简介覆盖章节场景；检索候选 SHALL 为每条候选提供 id、名称、适用时机、相关原因与一句可执行指令。
+写作或修订阶段：系统 SHALL 先以当前书构建全库技法池（高使用与探索名额不按内容过滤，另设内容相关保底槽，见 technique-pool-selection），并以章节标题、章节大纲与场景清单、任务阶段、修订时的用户反馈与当前正文作为「规划后精挑」的上下文；shadow 模式、outline/audit 阶段与按需检索 SHALL 以同一上下文经统一检索生成候选。场景判定 MUST 采用多场景并集并受当前章节内容约束，MUST NOT 让整书简介覆盖章节场景；检索候选 SHALL 为每条候选提供 id、名称、适用时机、相关原因与一句可执行指令。
 
 #### Scenario: 多场景并存章节召回
 

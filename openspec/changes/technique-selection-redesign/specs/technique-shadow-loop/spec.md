@@ -4,7 +4,7 @@
 
 ### Requirement: 按场景检索技法候选
 
-注入关闭（shadow 模式）以及 outline/audit 阶段组装上下文时，系统 SHALL 按当前章节标题、章节大纲/场景清单与任务上下文推断一个或多个场景，经统一技法检索生成候选，并 MUST 将每次非空检索写入 shadow log（小说、章节、场景类型或查询摘要、候选 id 与名称）。候选组装 MUST 应用内容性质双闸门。注入开启的 draft/revise 写作阶段由全库技法池 + 规划后精挑取代（见 technique-pool-selection），池抽样同样写入 shadow log。候选上限与预算受注入规范约束，MUST NOT 仅按全库置信度取固定 5 条。
+注入关闭（shadow 模式）以及 outline/audit 阶段组装上下文时，系统 SHALL 按当前章节标题、章节大纲/场景清单与任务上下文推断一个或多个场景，经统一技法检索生成候选，并 MUST 将每次非空检索写入 shadow log（小说、章节、场景类型或查询摘要、候选 id 与名称）。候选组装 MUST 应用内容性质双闸门。注入开启的 draft/revise 写作阶段由全库技法池（三槽）+ 规划后精挑取代（见 technique-pool-selection），池抽样同样写入 shadow log。候选上限与预算受注入规范约束，MUST NOT 仅按全库置信度取固定 5 条。
 
 #### Scenario: 有匹配技法时检索
 
@@ -39,16 +39,21 @@
 #### Scenario: 激活集合与普通候选可区分
 
 - **WHEN** 本轮已有精挑激活或按需激活的技法
-- **THEN** 工具输出单独列出已激活技法卡与整合要点，普通候选不会混入 writer 正文指令
+- **THEN** 工具输出单独列出已激活技法 id/名称清单与整合要点（不展开完整原始卡），普通候选不会混入 writer 正文指令
 
 ### Requirement: auditor 逐条反馈技法运用情况
 
-当本章存在候选或激活技法时，系统 SHALL 将待评估技法（id、名称、指令与激活来源）传递给 auditor：shadow 模式传递全部候选，注入模式传递本轮激活集合（精挑集合与按需增补）。auditor SHALL 对每条传入技法评估是否实际运用、给出 0–1 评分与评语，并可通过批量反馈入口一次提交；未被传入的候选不提交反馈。
+当本章存在候选或激活技法时，系统 SHALL 将待评估技法（id、名称、原始 instruction 与激活来源）传递给 auditor：shadow 模式传递全部候选，注入模式传递本轮激活集合（精挑集合与按需增补）。auditor SHALL 对照技法原始 instruction（而非整合要点的转述）判断是否实际使用：仅对实际使用的条目给出 0–1 评分与评语，未使用条目只提交 `was_used=false`；可通过批量反馈入口一次提交；未被传入的候选不提交反馈。
 
 #### Scenario: auditor 提交反馈
 
 - **WHEN** 本章存在激活或候选技法且 auditor 完成章节审计
-- **THEN** 每条传入技法在技法反馈表中有一条对应记录，包含是否使用与评分
+- **THEN** 每条传入技法在技法反馈表中有一条对应记录，包含是否使用；实际使用的条目带评分与评语，未使用的条目只有 was_used=false
+
+#### Scenario: auditor 对照原始 instruction 而非整合转述
+
+- **WHEN** 整合要点对某技法做了转述而激活集合仍含该技法原始 instruction
+- **THEN** auditor 以该技法原始 instruction 为判断与评分依据，不以整合要点转述替代原始指令
 
 #### Scenario: 候选为空时跳过
 
