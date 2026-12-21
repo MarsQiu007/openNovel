@@ -53,7 +53,7 @@
 
 ### D5：批量反馈
 
-- 指标：新增 `technique.pool_sampled`（池大小）、`technique.curated`（精挑激活条数）、`technique.fallback`（兜底次数）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除，自评报告「技法使用」小节的「自动预选」行改为「精挑入选」。
+- 指标：新增 `technique.pool_sampled`（池构建时记池大小）、`technique.curated`（`activate_techniques` 成功时按最终激活数记）、`technique.fallback`（writer/reviser 兜底快照或 pipeline 以 `fallback: true` 激活时 +1）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除；`technique.retrieved` 仅由 shadow/outline 候选检索与兜底候选产生。自评报告「技法使用」小节的四段行改为「技法池抽样 · 精挑入选 · 按需搜索 · 空结果」。
 - 新增工具 `record_technique_feedback_batch`：`{chapter_id, items: [{technique_id, score, was_used, comment}]}`；逐条走与单条相同的校验（章节属于当前书、注入模式要求激活、score 归一到 0–1）、写 feedback、更新 confidence、记指标；单条 `record_technique_feedback` 保留。
 - 审计 prompt 改为对激活集合一次性批量提交。
 
