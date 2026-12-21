@@ -34,6 +34,6 @@
 ## 6. 验证与收尾
 
 - [ ] 6.1 受影响包 `bun typecheck`、`bun test`（plugin / novel-store / opennovel e2e）与 oxlint 0 error
-- [ ] 6.2 `openspec validate technique-selection-redesign --strict`；记录 Implementation Commits；同步主 specs 后归档
+- [ ] 6.2 `openspec validate technique-selection-redesign --strict`；记录 Implementation Commits；同步主 specs（含把 technique-injection / technique-retrieval 的 Purpose 段里「自动预选 / 1000 token 预算」旧措辞更新为两级选择口径）后归档
 - [ ] 6.3 穷举检查新增导出/调用方/迁移/提示词引用（无死代码、无旧语义残留：自动预选 2–3、上限 3、1000 预算等）
 - [ ] 6.4 全量质量门（`bun turbo typecheck`、受影响包全量测试、相关 e2e）与 GitHub Actions 全绿后合并推送
