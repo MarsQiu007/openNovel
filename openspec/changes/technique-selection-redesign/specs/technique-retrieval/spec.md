@@ -16,7 +16,7 @@
 
 ### Requirement: 快照输出技法池或已激活指导
 
-当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 在尚无激活状态时输出「技法池」（40–50 条，见 technique-pool-selection）并 MUST NOT 自动激活任何技法；当该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法集合（含 id）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
+当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 按调用方与激活状态分别输出：pipeline 等编排方在尚无激活状态时得到「技法池」（40–50 条，见 technique-pool-selection）且 MUST NOT 被自动激活；writer/reviser 在尚无激活状态时 MUST 触发算法兜底（从池内按章纲相关度取 8–20 条写入激活集合并生成机械分组要点），不得把裸技法池当作写作指导；该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法集合（含 id）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
 
 #### Scenario: 无激活状态返回池
 
@@ -32,6 +32,11 @@
 
 - **WHEN** purpose 为 outline 或 audit，或注入开关关闭
 - **THEN** 快照只返回只读候选（最多 5 条），不改变激活集合
+
+#### Scenario: writer 无激活状态时兜底
+
+- **WHEN** 注入开启、purpose=draft，pipeline 未写入激活集合而 writer 自行调用快照
+- **THEN** 快照以算法兜底从池内选出 8–20 条并写入激活集合与机械分组要点，writer 不会拿到裸池或空指导
 
 ### Requirement: 技法激活集合与整合要点
 
@@ -61,3 +66,57 @@
 
 - **WHEN** pipeline 以 replace 传入空 ids
 - **THEN** 当前章节该用途的激活集合与整合要点被清空，writer 不再收到该批指导，auditor 不对已移除条目提交反馈
+
+## MODIFIED Requirements
+
+### Requirement: 单一技法上下文来源
+
+同一轮写作的技法池、精挑激活集合、按需检索与 auditor 评估 SHALL 引用同一书级统一检索结果与同一激活集合；上下文快照 MUST NOT 同时输出两套不一致的技法列表，MUST NOT 让未被消费的独立已验证技巧卡覆盖或重复技法指导；未激活池条目与已激活技法卡 MUST 明确区分。
+
+#### Scenario: 快照只出现一套技法视图
+
+- **WHEN** 注入开启并组装某章上下文快照
+- **THEN** 快照的技法区只包含统一检索产生的技法池/整合要点与激活卡，不并排出现独立的 `verified`-only 技巧列表，且元数据中的激活 id 与 writer 可见集合一致
+
+#### Scenario: 按需激活后审计看到同一集合
+
+- **WHEN** writer 在写作中按需激活一条检索到的技法
+- **THEN** 该技法进入本章激活集合，auditor 评估的集合包含精挑激活与此按需激活的同一组 id
+
+### Requirement: 写作 agent 主动按需调用技法
+
+pipeline、writer、reviser、auditor 与 outliner SHALL 按最小权限获得技法检索、读取或激活能力，director SHALL 仅在问答/学习入口检索或读取且不参与默认写作激活；系统提示词 MUST 说明具体触发条件，包括对话平淡、转场生硬、节奏拖沓、情绪直述、悬念不足与人物模板化，允许 agent 在精挑整合要点不足或遇到具体问题时主动检索并激活。写作执行类 agent MUST NOT 在无需要时强制调用，MUST NOT 在正文中写入技法名称或控制层标签，MUST NOT 获得保存、转正或晋升技法权限。
+
+#### Scenario: writer 主动检索并激活
+
+- **WHEN** 精挑整合要点为空或与当前场景不匹配，且 writer 判断当前对话平淡
+- **THEN** writer 调用 `search_techniques` 以问题描述检索，选择相关技法并调用 `activate_techniques` 后再生成正文
+
+#### Scenario: 自动推荐足够时不强制检索
+
+- **WHEN** 精挑整合要点与当前场景匹配且 writer 未识别到新的具体问题
+- **THEN** writer 可以直接使用整合要点，无需为了调用工具而额外检索
+
+#### Scenario: 权限最小化
+
+- **WHEN** writer 或 reviser 尝试调用保存、转正或晋升技法工具
+- **THEN** 权限拒绝该调用，同时保留其允许的检索、读取与激活能力
+
+### Requirement: 技法检索可观测性
+
+系统 SHALL 记录技法池抽样、精挑激活、按需搜索、空结果、兜底选择与 auditor 实际使用反馈；统计 MUST 区分“检索到”“已激活/注入”“实际使用”，并按章节保留可核对记录；注入模式仅对激活集合记录使用反馈，shadow 模式保留候选反馈但不计入注入统计；技法存储或检索故障 MUST 降级为空技法上下文且不阻断写作主流程。
+
+#### Scenario: 检索与使用分别统计
+
+- **WHEN** 注入模式开启时 writer 搜索到技法但没有激活或应用
+- **THEN** 检索统计增加，激活/注入统计不增加，auditor 不对未激活条目提交使用反馈
+
+#### Scenario: 审计确认实际使用
+
+- **WHEN** auditor 将一条已激活技法标记为实际使用并给出评分
+- **THEN** 反馈记录关联该技法与章节，使用统计与注入统计保持分开更新
+
+#### Scenario: 存储故障降级
+
+- **WHEN** 技法检索或索引读取失败
+- **THEN** 写作流程继续执行并使用空技法上下文，失败被记录而不抛出到正文生成流程

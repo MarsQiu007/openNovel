@@ -20,3 +20,24 @@
 
 - **WHEN** CLI 提取或种子导入的某条技法与库内已有条目同名
 - **THEN** 合并到已有条目而非新建重复 id
+
+## MODIFIED Requirements
+
+### Requirement: 同名合并保留已有状态与置信度
+
+同名或高相似技法入库合并时 SHALL 合并证据条目（按 excerpt 去重），且 MUST NOT 降级已有条目的 `status` 与 `confidence`——尤其不得把 `verified` 条目降级为 `unverified`；合并允许保持或提升状态与置信度（例如种子导入的 verified 条目命中已有 unverified 时提升为 verified）。
+
+#### Scenario: 合并证据且保留已验证状态
+
+- **WHEN** 新候选与库中 `verified` 技法同名
+- **THEN** 证据合并到已有条目，该条目保持 `verified` 状态与原置信度
+
+#### Scenario: 重复证据不去重失败
+
+- **WHEN** 合并来源的证据与已有证据 excerpt 相同
+- **THEN** 证据列表中该 excerpt 只出现一次
+
+#### Scenario: 种子导入提升已有条目
+
+- **WHEN** 种子导入（verified）的技法与库中一条 unverified 技法同名
+- **THEN** 合并证据后该条目提升为 verified，confidence 取较高值
