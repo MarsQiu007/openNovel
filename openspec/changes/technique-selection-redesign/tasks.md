@@ -9,7 +9,7 @@
 
 ## 2. 激活扩容与整合要点持久化（plugin + novel-store）
 
-- [ ] 2.1 `technique_activation_state` 增可空 `guidance` 列 + 幂等迁移；`activateTechniqueSet` 上限 3→20 并支持 guidance 持久化/清空；补迁移与激活单测
+- [ ] 2.1 `technique_activation_state` 增可空 `guidance` 列（同步 `CREATE_TABLES_SQL` 新库建表语句）+ 幂等迁移；`activateTechniqueSet` 上限 3→20 并支持 guidance 持久化/清空；补迁移与激活单测
 - [ ] 2.2 `activate_techniques` 工具参数加 `guidance`（≤3000 字符 ≈2000 token）、上限 20、描述与 metadata 更新；`confirm_techniques` 兼容；移除激活集合的 1000-token 卡片裁剪（避免 20 条被砍回 ~10 条），新增整合要点 2000 token 预算与裁剪；`add` 不改 guidance；补测试
 - [ ] 2.3 快照读取激活状态时输出 guidance 文本；补快照输出与 metadata 测试
 
@@ -27,7 +27,7 @@
 
 ## 5. 统一沉淀与同类迭代（plugin）
 
-- [ ] 5.1 `saveTechniqueTx` 增加内容相似度匹配（同名 → 合并；否则指令 bigram Jaccard ≥0.92 且名称 bigram ≥0.5 → 合并，取最高分；否则新建）；阈值与算法常量集中；补误合并边界测试
+- [ ] 5.1 `saveTechniqueTx` 增加内容相似度匹配（同名 → 合并；否则指令 bigram Jaccard ≥0.92 且名称 bigram ≥0.5 → 合并，取最高分；否则新建；查重跳过 archived/retired 条目）；阈值与算法常量集中；补误合并边界测试
 - [ ] 5.2 迭代合并语义：证据追加、problem_tags/scene_types 并集、when_to_use 补空、更完整 instruction/principle 替换、status/confidence 不降级、刷新 FTS；补测试
 - [ ] 5.3 `cli.ts` 的 JSON 导入改走 `saveTechniqueTx` 管线（保留 seed 的 verified/0.8 语义）；拆章/学习提示词同步（统一表述）；补 CLI 测试
 

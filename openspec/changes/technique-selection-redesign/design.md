@@ -59,7 +59,7 @@
 
 ### D6：统一沉淀与同类迭代
 
-- `saveTechniqueTx`（三条路径共用）增加「相似匹配」：先规范化同名（完全一致即合并）；否则计算候选与同书现有条目的文本相似度——沿用检索去重口径：指令 bigram Jaccard ≥ 0.92 且 名称 bigram ≥ 0.5 → 取最高分条目合并；不满足 → 新建。常量为命名常量，补误合并边界测试。
+- `saveTechniqueTx`（三条路径共用）增加「相似匹配」：先规范化同名（完全一致即合并）；否则计算候选与同书现有条目的文本相似度——沿用检索去重口径：指令 bigram Jaccard ≥ 0.92 且 名称 bigram ≥ 0.5 → 取最高分条目合并；不满足 → 新建。查重/相似匹配 MUST 跳过 archived/retired 条目（不得把新学技法合并进已停用条目）。常量为命名常量，补误合并边界测试。
 - 迭代合并（`mergeTechniqueEvidenceTx` 扩展）：证据去重追加；`problem_tags` 并集；`scene_types` 并集；`when_to_use` 空则补；`instruction`/`principle` 以更长（更完整）文本替换；status 与 confidence 不降级；刷新 FTS。
 - CLI `importTechniquesFromJson` 改走 `saveTechniqueTx`（保留 seed 的 verified/0.8 语义：通过选项传入）。
 - 合并时 status 不降级、可取高（`verified` 优先于 `unverified`），confidence 取较高值；这样种子导入（verified/0.8）命中已有 unverified 条目时提升为 verified，同时满足“不得降级”。
