@@ -62,17 +62,17 @@
 #### Scenario: 只允许池内 id
 
 - **WHEN** 子代理输出包含不在技法池内的 id
-- **THEN** 该输出被视为非法并走算法兜底，不激活池外技法
+- **THEN** 该输出被视为非法：pipeline 重派 curator 重试一次，仍非法才走算法兜底，不激活池外技法
 
 #### Scenario: 要点引用必须属于入选集
 
 - **WHEN** 子代理输出的某条要点引用了不在 selected_ids 内的 id 或其 ids 为空
-- **THEN** 该输出被视为非法并走算法兜底，不激活该批结果
+- **THEN** 该输出被视为非法：pipeline 重派 curator 重试一次，仍非法才走算法兜底，不激活该批结果
 
 #### Scenario: 入选技法必须被要点覆盖
 
 - **WHEN** 子代理输出的 selected_ids 中有技法未被任何要点引用
-- **THEN** 该输出被视为非法并走算法兜底，确保整合要点覆盖全部入选技法
+- **THEN** 该输出被视为非法：pipeline 重派 curator 重试一次，仍非法才走算法兜底，确保整合要点覆盖全部入选技法
 
 #### Scenario: 相关不足不凑数
 
@@ -81,7 +81,7 @@
 
 #### Scenario: 子代理失败走算法兜底
 
-- **WHEN** 挑选子代理不可用或返回非法结构
+- **WHEN** 挑选子代理不可用，或返回非法结构且重试一次后仍非法
 - **THEN** 系统以统一检索从全库（不受池内限制）按章纲相关度取 8–20 条并机械分组为整合要点，激活集合与写作流程不受阻
 
 #### Scenario: 整合要点与激活集合共享
@@ -91,7 +91,7 @@
 
 ### Requirement: 池记录与池复用
 
-系统 SHALL 在该章该用途构建技法池时，把 `pool_ids`、达到实质相关信号的 `relevant_ids` 与上下文指纹 `context_hash` 持久化到 `technique_pool_state`，并提供只读工具 `read_technique_pool(chapter_id, purpose)` 还原池卡（`assemble_context_snapshot` 的池分支只输出池摘要，不展开全部卡片）。`context_hash` 未变时系统 SHALL 直接复用池记录，不重抽、不重复记 `technique.pool_sampled`。
+系统 SHALL 在该章该用途构建技法池时，把 `pool_ids`、达到实质相关信号的 `relevant_ids` 与上下文指纹 `context_hash`（章纲/场景清单/标题/focus/content_nature 的指纹）持久化到 `technique_pool_state`，并提供只读工具 `read_technique_pool(chapter_id, purpose)` 还原池卡（`assemble_context_snapshot` 的池分支只输出池摘要，不展开全部卡片）。`context_hash` 未变时系统 SHALL 直接复用池记录，不重抽、不重复记 `technique.pool_sampled`。
 
 #### Scenario: 池记录供精挑校验
 
@@ -138,7 +138,7 @@ auditor SHALL 先判定每条被传入技法在本章正文中是否实际使用
 
 ### Requirement: 实战可用度
 
-系统 SHALL 依据 auditor 反馈计算每条技法的「实战可用度 utility」：统计窗口为最近 20 章（含当前章；当前章号未知时退化为按创建时间最近 10 条反馈）；`utility` SHALL 等于窗口内 `was_used=true` 反馈的平均评分（0–1）；窗口内没有任何 `was_used=true` 反馈时 `utility` SHALL 为 null（中性，不视为低分）。`was_used=false` 的反馈 MUST NOT 计入 utility（不因「被选中但本章未用到」而惩罚），其对 confidence 的轻度影响仍由既有贝叶斯更新承担。旧战绩 SHALL 随窗口滚动淡出；实战可用度 MUST NOT 越过内容性质或停用硬过滤，也 MUST NOT 自动改变技法状态；随机探索槽作为无偏对照样本保留，但系统 MUST NOT 由单臂评分自动推断因果。
+系统 SHALL 依据 auditor 反馈计算每条技法的「实战可用度 utility」：统计窗口为最近 20 章（含当前章；当前章号未知时退化为按创建时间最近 10 条反馈），只统计 `source=active` 的反馈，同章同技法以 `(technique_id, chapter_id)` 唯一去重（最新一条）；`utility` SHALL 等于窗口内 `was_used=true` 反馈的平均评分（0–1）；窗口内没有任何 `was_used=true` 反馈时 `utility` SHALL 为 null（中性，不视为低分）。`was_used=false` 的反馈 MUST NOT 计入 utility（不因「被选中但本章未用到」而惩罚），其对 confidence 的轻度影响仍由既有贝叶斯更新承担。旧战绩 SHALL 随窗口滚动淡出；实战可用度 MUST NOT 越过内容性质或停用硬过滤，也 MUST NOT 自动改变技法状态；随机探索槽作为无偏对照样本保留，但系统 MUST NOT 由单臂评分自动推断因果。
 
 #### Scenario: 被选未用不降低可用度
 

@@ -22,7 +22,7 @@
 ### D1：实战可用度 utility（窗口化、饱和度降权、不惩罚未使用）
 
 - 统计窗口：`UTILITY_WINDOW_CHAPTERS = 20`——当前章节号向前 20 章（含当前章）内的该技法反馈；`chapterOrder` 未知时退化为按创建时间最近 `UTILITY_WINDOW_FALLBACK_FEEDBACKS = 10` 条反馈。
-- 窗口内统计（仅 `source=active` 反馈）：`feedbackCount`、`usedCount`（was_used=1 条数）、`avgScore`（was_used=1 条目的平均分，无则为 null）；`utility = avgScore`（0–1）；窗口内没有 was_used=1 反馈时 `null`（中性）。shadow 候选反馈（`source=shadow_candidate`）只保留观察，不参与 utility。
+- 窗口内统计（仅 `source=active` 反馈）：`feedbackCount`、`usedCount`（was_used=1 条数）、`avgScore`（was_used=1 条目的平均分，无则为 null）；`utility = avgScore`（0–1）；窗口内没有 was_used=1 反馈时 `null`（中性）。shadow 候选反馈（`source=shadow_candidate`）不参与 utility（confidence 仍沿用既有全量贝叶斯口径）。
 - 反馈去重：`technique_feedback` 以 `(technique_id, chapter_id)` 唯一（迁移先按该键去重保留最新、旧行回填 `active`）；同章同技法重复提交幂等覆盖为最新一条（score/was_used/comment/created_at），窗口统计不会同章重复加权。
 - `was_used=false` 的反馈不计入 utility（8–20 条里 writer 只能落实少数，被选中但本轮没用到不能归罪于技法）；它仍按现有 `updateConfidenceFromFeedback` 的全量贝叶斯口径影响 `confidence`——轻微负面只由 confidence 承担。
 - `usage_count` 是注入计数（写章成功即给本图激活集合全部 +1），**不**作为 utility 依据。
@@ -40,7 +40,7 @@
 - 随机必须确定性（同章两次快照一致，便于测试与可复现）。
 - 池卡输出：`[id] 名称｜场景｜适用｜问题标签｜近20章：用N次·评M次·均分X｜置信度｜指令摘要`（战绩为窗口统计，无已使用反馈时均分显示「—」）。
 - 池抽样沿用 shadow log 记录（小说/章节/场景摘要/池 id 与名称）。
-- 池记录：抽样时将 `pool_ids`、`relevant_ids`（按同章上下文与 `hasSubstantiveSignal` 口径判定的池内条目）与上下文指纹 `context_hash`（章纲/场景清单/focus 的 hash）写入 `technique_pool_state`（`novel_id` + `chapter_id` + `purpose` 主键），供结构化精挑校验、「少于 8 条合法性」判定与池复用；章节删除时级联清理。
+- 池记录：抽样时将 `pool_ids`、`relevant_ids`（按同章上下文与 `hasSubstantiveSignal` 口径判定的池内条目）与上下文指纹 `context_hash`（章纲/场景清单/标题/focus/content_nature 的 hash）写入 `technique_pool_state`（`novel_id` + `chapter_id` + `purpose` 主键），供结构化精挑校验、「少于 8 条合法性」判定与池复用；章节删除时级联清理。
 - 池复用：同章同用途再次进入池分支且 `context_hash` 一致时直接复用既有池记录（不重跑 `rankTechniques` 全库、不重复记 `technique.pool_sampled`）；`context_hash` 变化或记录缺失时重抽并覆盖。
 - 池卡不双份进上下文：池卡由只读工具 `read_technique_pool(chapter_id, purpose)` 从池记录还原（按 `pool_ids` 取条目格式化）；`assemble_context_snapshot` 的池分支只输出池摘要（计数 + id 列表），不展开 50 张卡。
 - 既有 `rankTechniques` 的 `unverified` 曝光位（2 条）仍只服务搜索/按需检索候选；池与兜底候选按「实质相关信号」筛选，不额外加曝光位。写作路径的探索由池的随机探索槽承担。
@@ -76,7 +76,7 @@
 
 ### D5：批量反馈与审计质量
 
-- 指标：新增 `technique.pool_sampled`（池构建时记池大小，复用池不重复记）、`technique.curated`（仅 `sections` 结构化精挑校验通过时按最终激活数记；writer/reviser 的按需 activate 不记）、`technique.curation.invalid`（每次结构化精挑校验失败 +1）、`technique.fallback`（`fallback: true` 工具兜底或 writer/reviser 兜底快照时 +1）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除；`technique.retrieved` 仅由 shadow/outline 候选检索与兜底候选产生。自评报告「技法使用」小节的汇总行改为「技法池抽样 · 精挑入选 · 校验失败 · 按需搜索 · 空结果」。
+- 指标：新增 `technique.pool_sampled`（池构建时记池大小，复用池不重复记）、`technique.curated`（仅 `sections` 结构化精挑校验通过时按最终激活数记；writer/reviser 的按需 activate 不记）、`technique.curation.invalid`（每次结构化精挑校验失败 +1）、`technique.fallback`（`fallback: true` 工具兜底或 writer/reviser 兜底快照时 +1）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除；`technique.retrieved` 仅由 shadow/outline 候选检索与兜底候选产生。自评报告「技法使用」小节的汇总行改为「技法池抽样 · 精挑入选 · 校验失败 · 兜底选择 · 按需搜索 · 空结果」。
 - 新增工具 `record_technique_feedback_batch`：`{chapter_id, items: [{technique_id, was_used, score?, comment?}]}`，items 1–20 条；逐条走与单条相同的校验（章节属于当前书、注入模式要求激活、score 归一到 0–1）、按 `(technique_id, chapter_id)` 幂等 upsert 写 feedback（同批重复 technique_id 以最后一条为准）、更新 confidence、记指标；`was_used=true` 时 score 必填（缺失该条判非法），`was_used=false` 时 score/comment 可省略（落库 score 记 0）。返回 `{ saved, rejected: [{ index, technique_id, reason }] }`：章节不存在等结构性错误整批失败，其余逐条校验失败的条目被拒绝并返回原因，合法条目照常落库。单条 `record_technique_feedback` 保留（同幂等、同 source 标记）。
 - 审计 prompt：auditor 先判定每条技法是否实际使用；只对实际使用的条目给出 0–1 评分与评语；未使用条目只需 `was_used=false` 一次批量提交，避免 8–20 条一次性细评导致质量打折。
 
