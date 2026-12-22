@@ -61,7 +61,7 @@
 - **保底**：`ctx.agent` 为 writer/reviser 且该章节用途尚无激活状态行时（pipeline 未走 2.5 或子代理失败），`assemble_context_snapshot` 在代码内执行同一全库兜底并写入激活集合（channel=auto_fallback，记 `technique.fallback`）与机械分组要点；pipeline 等编排方调用则只返回池（不激活）。
 - **清空语义**：「尚无激活状态」指该章该用途无状态行；pipeline 以 `replace` 空列表清空后状态行仍存在（视为本轮显式不用技法），快照不再建池或兜底，writer 可按需 `search_techniques` + `activate_techniques(add)`。
 - **入口限定**：池构建与兜底只在 `assemble_context_snapshot` 工具入口执行；`context-render.ts` 的 `loadNovelSnapshot`（系统上下文注入）走 `skipTechniques: true`，不建池、不写激活状态、不记技法指标。
-- 快照已激活时输出 guidance + 激活 id/名称清单（不展开完整卡，见 D4）；尚无激活状态时输出技法池（供 pipeline 交给 curator）。`outline`/`audit` 与 shadow 模式保持只读候选（≤5）。
+- 快照已激活时输出 guidance + 激活 id/名称清单（不展开完整卡，见 D4）；尚无激活状态时输出技法池摘要（完整池卡由 curator 经 `read_technique_pool` 自取）。`outline`/`audit` 与 shadow 模式保持只读候选（≤5）。
 - revise 阶段（pipeline 步骤 5）同样走「`assemble_context_snapshot(purpose="revise", focus=审计问题/用户反馈)` → curator → `activate_techniques(sections=..., purpose="revise")`（失败 `fallback: true`）→ reviser」。
 
 ### D4：激活上限、guidance 持久化与快照精简
