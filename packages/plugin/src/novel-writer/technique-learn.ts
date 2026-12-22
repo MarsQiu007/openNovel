@@ -11,9 +11,10 @@ import {
   listTechniques,
   retrieveTechniques,
   retireTechniqueAsPromoted,
+  listTechniqueEntriesForNovelTx,
 } from "./technique-store.js"
 import { applyP7Budget, formatTechniqueCandidate, formatTechniquesForPrompt } from "./technique-inject.js"
-import { inferChapterSceneTypes } from "./technique-retrieval.js"
+import { bigramSet, inferChapterSceneTypes, setSimilarity } from "./technique-retrieval.js"
 import { CANONICAL_SCENE_TYPES, canonicalSceneIntersection } from "./technique.js"
 import { recordMetricsBatch } from "./evaluate/metrics.js"
 import type {
@@ -39,10 +40,24 @@ export interface SaveTechniqueInput {
   novelId?: string | null
 }
 
+export interface SaveTechniqueSimilarCandidate {
+  technique_id: string
+  name: string
+  similarity: number
+}
+
 export type SaveTechniqueResult =
-  | { action: "created"; technique_id: string }
-  | { action: "merged"; technique_id: string }
+  | { action: "created"; technique_id: string; similar_candidates?: SaveTechniqueSimilarCandidate[] }
+  | { action: "merged"; technique_id: string; matched_by: "explicit" | "name" | "similarity"; similarity?: number }
   | { action: "rejected"; reason: string }
+
+/** 自动相似合并阈值（与检索去重口径一致）。 */
+export const SIMILAR_MERGE_INSTRUCTION_THRESHOLD = 0.92
+export const SIMILAR_MERGE_NAME_THRESHOLD = 0.5
+/** 相似提示阈值（未达合并阈值但进入提示区的候选）。 */
+export const SIMILAR_HINT_INSTRUCTION_THRESHOLD = 0.7
+export const SIMILAR_HINT_NAME_THRESHOLD = 0.4
+export const SIMILAR_CANDIDATE_LIMIT = 3
 
 /**
  * save_technique 工具的核心逻辑：过滤 → 规范化 → 同名/显式合并 → 写入当前书籍库。
@@ -77,30 +92,102 @@ export function saveTechniqueTx(
   tx: Tx,
   input: SaveTechniqueInput,
   mergeTargetId?: string,
+  options?: { forceNew?: boolean; seed?: boolean },
 ): SaveTechniqueResult {
   const preflight = preflightTechnique(input)
   if (!preflight.ok) return { action: "rejected", reason: preflight.reason }
-  const ready = preflight.ready
+  const base = preflight.ready
+  const ready =
+    options?.seed === true
+      ? { ...base, status: base.status === "verified" ? base.status : ("verified" as const), confidence: Math.max(base.confidence, 0.8) }
+      : base
+
+  if (mergeTargetId && options?.forceNew === true) {
+    return { action: "rejected", reason: "merge_target_id 与 force_new 不能同时传入" }
+  }
+
+  const isInactive = (status: string): boolean => status === "archived" || status === "retired"
+  const mergeMetadata = {
+    whenToUse: ready.whenToUse,
+    problemTags: ready.problemTags,
+    sceneTypes: ready.sceneTypes,
+    instruction: ready.instruction,
+    principle: ready.principle,
+    status: ready.status,
+    confidence: ready.confidence,
+  }
 
   if (mergeTargetId) {
     const target = findTechniqueByIdTx(tx, mergeTargetId, input.novelId)
     if (!target) return { action: "rejected", reason: "合并目标不存在或不属于当前书籍" }
-    const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence, {
-      whenToUse: ready.whenToUse,
-      problemTags: ready.problemTags,
-    })
+    if (isInactive(target.status)) return { action: "rejected", reason: "合并目标已停用或归档，不能作为显式合并目标" }
+    const ok = mergeTechniqueEvidenceTx(tx, mergeTargetId, ready.evidence, mergeMetadata)
     if (!ok) return { action: "rejected", reason: "合并目标不存在" }
-    return { action: "merged", technique_id: mergeTargetId }
+    return { action: "merged", technique_id: mergeTargetId, matched_by: "explicit" }
   }
 
-  const sameName = findTechniquesByNameTx(tx, ready.name, input.novelId)
+  const sameName = findTechniquesByNameTx(tx, ready.name, input.novelId).filter((entry) => !isInactive(entry.status))
   if (sameName.length > 0) {
-    const target = sameName[0]
-    mergeTechniqueEvidenceTx(tx, target.id, ready.evidence, {
-      whenToUse: ready.whenToUse,
-      problemTags: ready.problemTags,
-    })
-    return { action: "merged", technique_id: target.id }
+    const target = sameName[0]!
+    mergeTechniqueEvidenceTx(tx, target.id, ready.evidence, mergeMetadata)
+    return { action: "merged", technique_id: target.id, matched_by: "name" }
+  }
+
+  if (options?.forceNew !== true) {
+    const instructionBigrams = bigramSet(ready.instruction)
+    const nameBigrams = bigramSet(ready.name)
+    const candidates = listTechniqueEntriesForNovelTx(tx, input.novelId)
+      .filter((entry) => !isInactive(entry.status))
+      .map((entry) => ({
+        entry,
+        similarity: setSimilarity(instructionBigrams, bigramSet(entry.instruction)),
+        nameSimilarity: setSimilarity(nameBigrams, bigramSet(entry.name)),
+      }))
+    const autoMerge = candidates
+      .filter(
+        (candidate) =>
+          candidate.similarity >= SIMILAR_MERGE_INSTRUCTION_THRESHOLD &&
+          candidate.nameSimilarity >= SIMILAR_MERGE_NAME_THRESHOLD,
+      )
+      .sort(
+        (left, right) =>
+          right.similarity - left.similarity ||
+          right.nameSimilarity - left.nameSimilarity ||
+          left.entry.id.localeCompare(right.entry.id),
+      )[0]
+    if (autoMerge) {
+      mergeTechniqueEvidenceTx(tx, autoMerge.entry.id, ready.evidence, mergeMetadata)
+      return {
+        action: "merged",
+        technique_id: autoMerge.entry.id,
+        matched_by: "similarity",
+        similarity: autoMerge.similarity,
+      }
+    }
+    const similarCandidates = candidates
+      .filter(
+        (candidate) =>
+          candidate.similarity >= SIMILAR_HINT_INSTRUCTION_THRESHOLD &&
+          candidate.nameSimilarity >= SIMILAR_HINT_NAME_THRESHOLD,
+      )
+      .sort(
+        (left, right) =>
+          right.similarity - left.similarity ||
+          right.nameSimilarity - left.nameSimilarity ||
+          left.entry.id.localeCompare(right.entry.id),
+      )
+      .slice(0, SIMILAR_CANDIDATE_LIMIT)
+      .map((candidate) => ({
+        technique_id: candidate.entry.id,
+        name: candidate.entry.name,
+        similarity: Number(candidate.similarity.toFixed(4)),
+      }))
+    upsertTechniqueTx(tx, ready)
+    return {
+      action: "created",
+      technique_id: ready.id,
+      ...(similarCandidates.length > 0 ? { similar_candidates: similarCandidates } : {}),
+    }
   }
 
   upsertTechniqueTx(tx, ready)
@@ -111,9 +198,10 @@ export async function saveTechnique(
   input: SaveTechniqueInput,
   mergeTargetId: string | undefined,
   directory: string | null,
+  options?: { forceNew?: boolean; seed?: boolean },
 ): Promise<SaveTechniqueResult> {
   const db = getDb(directory)
-  return withTransaction(db, (tx) => saveTechniqueTx(tx, input, mergeTargetId))
+  return withTransaction(db, (tx) => saveTechniqueTx(tx, input, mergeTargetId, options))
 }
 
 export interface SearchTechniquesFilter {

@@ -1045,12 +1045,28 @@ export interface SnapshotToolOutput {
     active_ids?: string[]
     content_nature?: "general" | "adult"
     relationship_context_truncated: boolean
+    /** 技法池摘要（pipeline 尚无激活状态时） */
+    technique_pool_count?: number
+    technique_pool_ids?: string[]
+    /** 仅编排方调用时返回：激活集合的原始 instruction 摘要（供 auditor 传参） */
+    active_technique_briefs?: Array<{ id: string; name: string; instruction: string; source: "active" }>
+    /** 已激活的整合写作要点 */
+    guidance?: string | null
   }
 }
 
 export interface SnapshotTechniqueOptions {
   injectionEnabled?: boolean
+  /** 兼容旧路径：已激活推荐卡（完整 RetrievedTechnique）。 */
   activeTechniques?: RetrievedTechnique[]
+  /** 已激活的整合写作要点（guidance）。 */
+  guidance?: string | null
+  /** 已激活技法 id/名称清单（不展开原始 instruction）。 */
+  activatedTechniques?: Array<{ id: string; name: string }>
+  /** pipeline 尚未激活时的技法池摘要（计数 + id 列表）。 */
+  techniquePool?: { count: number; ids: string[] }
+  /** 仅编排方调用时返回的 active_technique_briefs（id/name/instruction/source）。 */
+  activeTechniqueBriefs?: Array<{ id: string; name: string; instruction: string; source: "active" }>
   /** shadow 模式下 writer/reviser 不接收任何可用于写作的技法内容。 */
   hideTechniques?: boolean
   /** 本次快照采用的章节内容性质（供 pipeline 原样传播给 writer/reviser 技法工具）。 */
@@ -1286,17 +1302,40 @@ export function formatSnapshotToolOutput(
     lines.push(`最近钩子使用：${recent}`)
   }
   if (hookStats.warning) lines.push(`⚠️ 钩子轮换警告：${hookStats.warning}`)
-  // ── P7: 推荐/激活段与未激活候选段分离，禁止两套互相矛盾的技法列表 ──
+  // ── P7: 已激活指导段（guidance + id/名称清单）/ 池摘要段 / 未激活候选段分离 ──
   const hideTechniques = options?.hideTechniques === true
-  const active = hideTechniques ? [] : (options?.activeTechniques ?? [])
+  const legacyActive = hideTechniques ? [] : (options?.activeTechniques ?? [])
+  const activated = hideTechniques ? [] : (options?.activatedTechniques ?? [])
+  const pool = hideTechniques ? undefined : options?.techniquePool
+  const guidance = hideTechniques ? undefined : options?.guidance
+  const activeIds = new Set([
+    ...legacyActive.map((item) => item.entry.id),
+    ...activated.map((item) => item.id),
+  ])
   const candidates = hideTechniques
     ? []
-    : snapshot.techniques.filter((item) => !active.some((activeItem) => activeItem.entry.id === item.entry.id)).slice(0, 5)
+    : snapshot.techniques.filter((item) => !activeIds.has(item.entry.id)).slice(0, 5)
   if (!hideTechniques) {
-    if (active.length > 0) {
+    const hasGuidance = typeof guidance === "string" && guidance.trim().length > 0
+    if ((options?.guidance !== undefined || options?.activatedTechniques !== undefined) && (hasGuidance || activated.length > 0)) {
+      lines.push("")
+      lines.push("═══ 写作技法指导（已激活，可交付 writer/reviser）═══")
+      if (hasGuidance) lines.push(guidance.trimEnd())
+      if (activated.length > 0) {
+        lines.push("")
+        lines.push("已激活技法（id / 名称；完整指令按需 read_technique）：")
+        lines.push(...activated.map((item) => `- [${item.id}] ${item.name}`))
+      }
+    } else if (legacyActive.length > 0) {
       lines.push("")
       lines.push("═══ 本章推荐技法（已激活，可交付 writer/reviser）═══")
-      lines.push(...formatTechniqueGuidanceLines(active))
+      lines.push(...formatTechniqueGuidanceLines(legacyActive))
+    }
+    if (pool) {
+      lines.push("")
+      lines.push("═══ 技法池摘要（尚未激活；仅供 pipeline 指派 curator 精挑，严禁直接作为 writer 正文指令）═══")
+      lines.push(`池计数：${pool.count}`)
+      lines.push(`池内 id：${pool.ids.join(", ")}`)
     }
     if (candidates.length > 0) {
       lines.push("")
@@ -1304,6 +1343,10 @@ export function formatSnapshotToolOutput(
       lines.push(...formatTechniquesForShadow(candidates))
     }
   }
+  const activeIdsOut = hideTechniques
+    ? []
+    : [...legacyActive.map((item) => item.entry.id), ...activated.map((item) => item.id)]
+  const activeCount = activeIdsOut.length
   return {
     output: lines.join("\n"),
     metadata: {
@@ -1312,11 +1355,16 @@ export function formatSnapshotToolOutput(
       technique_count: hideTechniques ? 0 : snapshot.techniques.length,
       candidate_count: candidates.length,
       ...(options?.injectionEnabled !== undefined ? { injection_enabled: options.injectionEnabled } : {}),
-      active_technique_count: active.length,
-      active_technique_ids: active.map((item) => item.entry.id),
-      active_count: active.length,
-      active_ids: active.map((item) => item.entry.id),
+      active_technique_count: activeCount,
+      active_technique_ids: activeIdsOut,
+      active_count: activeCount,
+      active_ids: activeIdsOut,
       ...(options?.contentNature ? { content_nature: options.contentNature } : {}),
+      ...(pool ? { technique_pool_count: pool.count, technique_pool_ids: pool.ids } : {}),
+      ...(!hideTechniques && options?.activeTechniqueBriefs !== undefined
+        ? { active_technique_briefs: options.activeTechniqueBriefs }
+        : {}),
+      ...(options?.guidance !== undefined ? { guidance: options.guidance } : {}),
       relationship_context_truncated: snapshot.relationshipContextTruncated ?? false,
     },
   }

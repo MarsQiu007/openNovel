@@ -9,7 +9,8 @@ import {
 } from "./session-store.js"
 import type { TechniqueActivationPurpose, TechniqueEntry } from "./technique.js"
 import { incrementTechniqueUsage, listTechniqueEntriesForNovel } from "./technique-store.js"
-import { trimTechniquesToBudget } from "./technique-inject.js"
+
+export const ACTIVATION_LIMIT = 20
 
 export interface ActivateTechniqueSetInput {
   novelId: string
@@ -17,8 +18,10 @@ export interface ActivateTechniqueSetInput {
   purpose: TechniqueActivationPurpose
   ids: string[]
   mode?: "replace" | "add"
-  channel?: "auto" | "on_demand"
+  channel?: "auto" | "on_demand" | "curated" | "auto_fallback"
   allowAdult?: boolean
+  /** 整合写作要点：replace 时传入（未传清空旧值）；add 模式不改动。 */
+  guidance?: string | null
   /** 可选相关性分数：自动预选使用统一检索分，手动激活缺省以置信度为序。 */
   scoreById?: Readonly<Record<string, number>>
 }
@@ -55,6 +58,32 @@ async function activeRows(novelId: string, chapterId: string, directory: string 
     .where(purpose ? and(base, eq(TechniqueActivationTable.purpose, purpose)) : base)
     .orderBy(desc(TechniqueActivationTable.updated_at), asc(TechniqueActivationTable.technique_id))
     .all()
+}
+
+export interface TechniqueActivationStateView {
+  guidance: string | null
+}
+
+/** 读取章节-用途激活状态（返回 null 表示尚无状态行；guidance 可空）。 */
+export function readTechniqueActivationState(
+  novelId: string,
+  chapterId: string,
+  purpose: TechniqueActivationPurpose,
+  directory: string | null,
+): TechniqueActivationStateView | null {
+  const row = getDb(directory)
+    .select({ guidance: TechniqueActivationStateTable.guidance })
+    .from(TechniqueActivationStateTable)
+    .where(
+      and(
+        eq(TechniqueActivationStateTable.novel_id, novelId),
+        eq(TechniqueActivationStateTable.chapter_id, chapterId),
+        eq(TechniqueActivationStateTable.purpose, purpose),
+      ),
+    )
+    .get()
+  if (!row) return null
+  return { guidance: row.guidance ?? null }
 }
 
 export async function hasActivationState(
@@ -110,7 +139,7 @@ export async function activateTechniqueSet(
 
   const ids = [...new Set(input.ids)]
   const mode = input.mode ?? "replace"
-  if (ids.length > 3) return { ok: false, reason: "激活列表最多 3 条" }
+  if (ids.length > ACTIVATION_LIMIT) return { ok: false, reason: `激活列表最多 ${ACTIVATION_LIMIT} 条` }
   if (mode === "add" && ids.length === 0) return { ok: false, reason: "追加模式至少需要 1 条技法" }
 
   const entries = await listTechniqueEntriesForNovel(input.novelId, directory)
@@ -130,12 +159,7 @@ export async function activateTechniqueSet(
 
   const now = Date.now()
   const channel = input.channel ?? "on_demand"
-  const toRetrieved = (entry: TechniqueEntry) => ({
-    entry,
-    matchScore: input.scoreById?.[entry.id] ?? entry.confidence,
-  })
   let finalEntries: TechniqueEntry[]
-  let trimmedIds: string[]
   if (mode === "add") {
     const existingEligible = existing.flatMap((row) => {
       const entry = byId.get(row.technique_id)
@@ -145,15 +169,12 @@ export async function activateTechniqueSet(
     })
     const existingIds = new Set(existingEligible.map((entry) => entry.id))
     const merged = [...existingEligible, ...selected.filter((entry) => !existingIds.has(entry.id))]
-    if (merged.length > 3) return { ok: false, reason: "追加后激活集合超过 3 条" }
-    const budgeted = trimTechniquesToBudget(merged.map(toRetrieved), { preserveOrder: true })
-    finalEntries = budgeted.kept.map((item) => item.entry)
-    trimmedIds = budgeted.trimmed.map((item) => item.entry.id)
+    if (merged.length > ACTIVATION_LIMIT) return { ok: false, reason: `追加后激活集合超过 ${ACTIVATION_LIMIT} 条` }
+    finalEntries = merged
   } else {
-    const budgeted = trimTechniquesToBudget(selected.map(toRetrieved))
-    finalEntries = budgeted.kept.map((item) => item.entry)
-    trimmedIds = budgeted.trimmed.map((item) => item.entry.id)
+    finalEntries = selected
   }
+  const trimmedIds: string[] = []
   const finalIds = new Set(finalEntries.map((entry) => entry.id))
   const existingChannels = new Map(existing.map((row) => [row.technique_id, row.channel]))
   withTransaction(db, (tx) => {
@@ -208,15 +229,22 @@ export async function activateTechniqueSet(
         })
         .run()
     }
+    const stateGuidance = mode === "replace" ? (input.guidance ?? null) : (input.guidance ?? null)
     tx.insert(TechniqueActivationStateTable)
-      .values({ novel_id: input.novelId, chapter_id: input.chapterId, purpose: input.purpose, updated_at: now })
+      .values({
+        novel_id: input.novelId,
+        chapter_id: input.chapterId,
+        purpose: input.purpose,
+        guidance: stateGuidance,
+        updated_at: now,
+      })
       .onConflictDoUpdate({
         target: [
           TechniqueActivationStateTable.novel_id,
           TechniqueActivationStateTable.chapter_id,
           TechniqueActivationStateTable.purpose,
         ],
-        set: { updated_at: now },
+        set: mode === "replace" ? { updated_at: now, guidance: input.guidance ?? null } : { updated_at: now },
       })
       .run()
   })

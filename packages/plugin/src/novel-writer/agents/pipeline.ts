@@ -143,21 +143,23 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 - 失败 -> 停止，报告"无法组装上下文快照"
 - 成功 -> 进入步骤 3
 
-### 步骤 2.5：技法召回评估（注入开启）/ 技法检索报告（shadow）
+### 步骤 2.5：技法两级选择（注入开启）/ 技法检索报告（shadow）
 
-快照末尾已按运行时 \`injection_enabled\` 区分“═══ 本章推荐技法（已激活，可交付 writer/reviser）═══”与“═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈，严禁直接作为 writer 正文指令）═══”。自动推荐无需 pipeline 先调用确认工具；pipeline 必须遵守 metadata 中的运行时开关，不凭提示词猜测。
+快照末尾已按运行时 \`injection_enabled\` 区分“═══ 写作技法指导（已激活，可交付 writer/reviser）═══”“═══ 技法池摘要（尚未激活；仅供 pipeline 指派 curator 精挑，严禁直接作为 writer 正文指令）═══”与“═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈）═══”。pipeline 必须遵守 metadata 中的运行时开关，不凭提示词猜测。
 
 **注入开关关闭（shadow mode，仅显式配置 technique_injection=false 时）**：
 - dispatch writer 之前输出一行报告：“技法检索(shadow): N 条技法候选 - [名称1, 名称2, ...]”。
-- **不要**把候选或技法内容注入 writer/reviser prompt，也不调用 \`activate_techniques\` / \`confirm_techniques\`；候选原样保留，步骤 4 全部映射为 \`retrieved_techniques\` 传给 auditor 做 shadow 反馈。
+- **不要**把候选或技法内容注入 writer/reviser prompt，也不调用 \`activate_techniques\` / \`confirm_techniques\`；候选行格式为 \`- [技法ID] 名称（置信度:x.xx｜匹配原因｜适用：...）：指令\`，原样保留，步骤 4 全部映射为 \`retrieved_techniques\` 传给 auditor 做 shadow 反馈。
 
-**注入开关开启（缺省行为：未配置或 technique_injection=true；用户在对话中直接请求续写时同样必须处理）**：
-1. **读取自动推荐**：直接读取快照中已激活的“本章推荐技法”卡；无需确认即可交付 writer。自动推荐为空或与本章明显不匹配时不得凑数。
-2. **按需评估与调整**：结合步骤 1 的本章大纲，仅在确实需要增删时调用 \`activate_techniques(purpose="draft", content_nature=..., mode="replace")\` 调整最终集合（0–3 条，空列表清空）；需要更多候选时先调用 \`search_techniques(query=..., purpose="draft", content_nature=...)\`，必要时用 \`read_technique\` 查看详情。无需调整时 MUST NOT 为调用工具而调用。
-3. **writer 交付**：完整快照（含已激活推荐卡）直接进入步骤 3 的 writer prompt；若步骤 2.5 调过 \`activate_techniques\`，把该工具返回的最终“写作技法指导”段与快照一并传入并明确以最终结果为准。未激活候选 MUST NOT 作为写作技法指导传入 writer。
-4. **auditor 传参**：在步骤 4 派发 auditor 前，以本章最新激活集合为准（必要时再次调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新 metadata.active_technique_ids），仅将该集合映射为 \`retrieved_techniques\`；未激活候选不进入 auditor 反馈。
+**注入开关开启（缺省行为：未配置或 technique_injection=true）**：
+1. **读取技法池摘要**：步骤 2 快照的“技法池摘要”段给出池计数与池内 id 列表。不得把池摘要或池卡直接作为写作技法指导传给 writer/reviser。
+2. **派发技法挑选子代理**：通过 subagent 工具 dispatch @technique-curator（agent: "technique-curator"），prompt 传入 novel_id、chapter_id、purpose="draft"、本章章纲/场景清单/用户反馈摘要；要求其调用 \`read_technique_pool(chapter_id, purpose="draft")\` 自取池卡并只输出 JSON（selected_ids + sections[points: text/ids/reason]）。
+3. **结构化提交与校验**：解析 curator 返回的 JSON，调用 \`activate_techniques(purpose="draft", mode="replace", chapter_id=..., content_nature=..., ids=selected_ids, sections=sections)\`。工具会在代码内校验（池内 id、≤20、要点 ids ⊆ selected_ids 且并集覆盖、reason 非空、≤3000 字符）并渲染 guidance。
+4. **校验失败重试 / 兜底**：若工具返回精挑校验失败，把错误原因附给 curator 重试一次（最多 1 次）并重新提交；仍失败或 curator 不可用/输出无法解析时，调用 \`activate_techniques(purpose="draft", fallback: true, chapter_id=..., content_nature=..., ids=[])\`，由工具执行全库算法兜底。
+5. **重新取已激活快照**：激活成功后 MUST 重新调用 \`assemble_context_snapshot(purpose="draft", content_nature=...)\`（此时返回“写作技法指导（已激活）”：整合要点 + 激活 id/名称清单），或使用 \`activate_techniques\` 返回的 guidance；把该指导交付 writer。**MUST NOT** 把步骤 2 的池摘要快照传给 writer。
+6. **auditor 传参**：在步骤 4 派发 auditor 前，以本章最新激活集合为准：调用 \`assemble_context_snapshot(purpose="draft")\` 读取 metadata 的 \`active_technique_briefs\`（id/name/instruction/source），或使用 \`activate_techniques\` 返回的 \`active_technique_briefs\`，映射为 \`retrieved_techniques\` 并标注 source="active"；未激活候选不进入 auditor 反馈。
 
-- 快照既无推荐卡也无候选段：shadow mode 静默进入步骤 3；注入开启则不写技法指导、步骤 4 给 auditor 传空数组并告知跳过技法使用评估。
+- 快照既无池摘要也无候选段（或激活集合为空）：不写技法指导、步骤 4 给 auditor 传空数组并告知跳过技法使用评估。
 
 ### 步骤 3：write - 调用 writer agent 生成正文
 
@@ -184,7 +186,7 @@ dispatch 前先执行反馈编译：
 
 分派任意 auditor 前，必须组装 \`retrieved_techniques\` 传入 prompt；每项包含 \`id\`、\`name\`、\`instruction\`、\`source\`（active 或 shadow_candidate）：
 - 注入开关关闭（shadow mode）：取步骤 2 快照输出中“技法候选”段落的每条候选（从 \`- [技法ID] 名称（置信度:x.xx｜匹配原因｜适用：...）：指令\` 行中提取），全部映射传入，并标注 \`source="shadow_candidate"\`。
-- 注入开关开启：仅取本章最新激活集合（快照 metadata 的 \`active_technique_ids\` 或 \`activate_techniques\` 返回的 \`active_ids\`，包含自动预选、pipeline 调整与 writer 按需增补；如 writer 可能新增，先调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新集合），映射传入并标注 \`source="active"\`；未激活候选不传入。
+- 注入开关开启：仅取本章最新激活集合（快照 metadata 的 \`active_technique_briefs\`，含 id/name/原始 instruction/source；或 \`activate_techniques\` 返回的 \`active_technique_briefs\`；如 writer 可能新增，先调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新集合），映射传入并标注 \`source="active"\`；未激活候选不传入。auditor 对照的是原始 instruction，不是 guidance 转述。
 - 快照没有“技法候选”段落且激活集合为空：传空数组并明确告知 auditor 跳过技法使用评估。
 分派任意 auditor 前，还必须把步骤 2 快照输出中的【命名角色白名单（硬约束）】和【受保护角色关系（硬约束）】段落原样传入 prompt；若快照包含“称谓绑定”“未解析称谓”行，必须一并传递。
 存在反馈意图时，分派任意 auditor 前还必须附带【写作反馈意图摘要】；摘要应包含意图编号、反馈编号、原始反馈和执行要点。
@@ -208,13 +210,15 @@ dispatch 前先执行反馈编译：
   - @auditor 返回审计结果后：若结果含 FAIL/WARN → 进入步骤 5 revise；若全 PASS 且存在反馈意图 → 追加 dispatch \`mode: feedback_focus\` 审计（不提交审批轮次）；聚焦结果含 FAIL/WARN 也进入步骤 5，否则进入步骤 6；若无反馈意图且全 PASS → 进入步骤 6
 
 ### 步骤 5：revise - 自动修订（仅步骤4为FAIL时执行）
-修订前先准备修订阶段的技法上下文：注入开启时调用 \`assemble_context_snapshot(purpose="revise", focus=<审计问题与用户反馈摘要>, content_nature=<沿用值>)\` 读取自动推荐并按需用 \`activate_techniques(purpose="revise", ...)\` 调整；shadow 模式下不激活也不向 reviser 提供技法内容。最终激活集合由 pipeline 传给 reviser 与后续 auditor。
+修订前先准备修订阶段的技法上下文：
+- 注入开启时：调用 \`assemble_context_snapshot(purpose="revise", focus=<审计问题与用户反馈摘要>, content_nature=<沿用值>)\` 获取修订阶段技法池摘要 → 同步骤 2.5 派发 @technique-curator（purpose="revise"）→ 解析 JSON 并调用 \`activate_techniques(purpose="revise", mode="replace", ..., sections=sections)\`（失败先重试 curator 一次，仍失败或 curator 不可用则 \`activate_techniques(purpose="revise", fallback: true, ids=[])\`）→ 激活成功后重新调用 \`assemble_context_snapshot(purpose="revise", focus=..., content_nature=...)\`（或使用工具返回的 guidance），把已激活的整合要点与 id/名称清单交给 reviser。
+- shadow 模式下不激活也不向 reviser 提供技法内容。最终激活集合由 pipeline 传给 reviser 与后续 auditor。
 
 通过 subagent 工具 dispatch @reviser 子 agent：
 - agent: "reviser"
 - description: "修订第X章"
-- prompt: 包含 novel_id、chapter_id、content_nature（沿用值）、章节当前正文、@auditor 的审计结果（如有）、修订阶段写作技法指导或已激活技法卡（仅注入开启时；shadow 模式传空）、【写作反馈意图摘要】（若有）和 ${FEEDBACK_INTENT_EXECUTOR_PROMPT}，指示 reviser 针对性修正问题，修订后调用 revise_chapter 工具更新数据库。注意：修订后字数不得低于快照下限（不足会被 revise_chapter 拒绝；快照注明上限时同样不得超出上限）
-- reviser 若按具体问题继续检索/激活，返回时须报告最终 active_technique_ids；pipeline 在修订后派发 auditor 时以最新 revise 阶段激活集合（必要时重读 \`assemble_context_snapshot(purpose="revise")\` metadata）映射 \`retrieved_techniques\`
+- prompt: 包含 novel_id、chapter_id、content_nature（沿用值）、章节当前正文、@auditor 的审计结果（如有）、修订阶段写作技法指导（仅注入开启时，为已激活快照/工具返回的 guidance + id/名称清单；shadow 模式传空）、【写作反馈意图摘要】（若有）和 ${FEEDBACK_INTENT_EXECUTOR_PROMPT}，指示 reviser 针对性修正问题，修订后调用 revise_chapter 工具更新数据库。注意：修订后字数不得低于快照下限（不足会被 revise_chapter 拒绝；快照注明上限时同样不得超出上限）
+- reviser 若按具体问题继续检索/激活，返回时须报告最终 active_technique_ids；pipeline 在修订后派发 auditor 时以最新 revise 阶段激活集合（必要时重读 \`assemble_context_snapshot(purpose="revise")\` metadata 的 active_technique_briefs）映射 \`retrieved_techniques\`
 - reviser 返回后，重新调用 \`check_continuity\` 验证修订结果
 - 仍 FAIL -> 停止，报告"修订后仍不通过，需人工介入"
 - PASS/WARN 且存在反馈意图 -> dispatch \`mode: feedback_focus\` 复核；结果 FAIL/WARN 时停止并报告"反馈意图仍未满足，需人工介入"

@@ -19,12 +19,12 @@ import { defineTool } from "../../v2/effect/tool.js"
 import { IntegerInput } from "./integer-input.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { resolveNovelId } from "./shared.js"
-import { activateTechniqueSet, hasActivationState, listActiveTechniqueEntries } from "../technique-activation.js"
-import { recordMetricsBatch } from "../evaluate/metrics.js"
-import { resolveBookContentNature, resolveChapterContentNature } from "../technique-nature.js"
-import { selectAutoRecommendedWithStats } from "../technique-retrieval.js"
-import { trimTechniquesToBudget } from "../technique-inject.js"
-import type { RetrievedTechnique } from "../technique.js"
+import { listActiveTechniqueEntries, readTechniqueActivationState } from "../technique-activation.js"
+import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
+import { resolveChapterContentNature } from "../technique-nature.js"
+import { applyTechniqueFallbackActivation, resolveTechniqueContext } from "../technique-selection.js"
+import { buildTechniquePool, readTechniquePoolState, recordShadowLog, writeTechniquePoolState } from "../technique-store.js"
+import type { SnapshotTechniqueOptions } from "../context.js"
 
 export const contextTools = {
   assemble_context_snapshot: defineTool({
@@ -52,6 +52,11 @@ export const contextTools = {
       const db = getDb(ctx.directory)
       const novelId = await resolveNovelId(db, args.novel_id)
       const purpose = args.purpose ?? "draft"
+      const injectionEnabled = readTechniqueInjection(ctx.directory)
+      const isWritingPhase = purpose === "draft" || purpose === "revise"
+      const isWriterCaller = ctx.agent === "writer" || ctx.agent === "reviser"
+      // 注入开启的写作阶段：池 / 激活 / 兜底在工具层处理，assembleWriterSnapshot 不再走旧候选检索。
+      const skipTechniques = injectionEnabled && isWritingPhase
       const snapshot = await assembleWriterSnapshot(
         novelId,
         args.chapter_number,
@@ -59,6 +64,7 @@ export const contextTools = {
         args.focus,
         args.content_nature,
         purpose,
+        { skipTechniques },
       )
       if (!snapshot) {
         throw toolFailure(
@@ -67,124 +73,121 @@ export const contextTools = {
         )
       }
       const hookStats = await getHookStats(novelId, 10, ctx.directory)
-      const injectionEnabled = readTechniqueInjection(ctx.directory)
-      let activeTechniques: RetrievedTechnique[] = []
-      const isWritingPhase = purpose === "draft" || purpose === "revise"
-      if (injectionEnabled && isWritingPhase) {
-        const chapter = db
-          .select({ id: ChapterTable.id })
-          .from(ChapterTable)
-          .where(and(eq(ChapterTable.novel_id, novelId), eq(ChapterTable.order, args.chapter_number)))
-          .get()
-        if (chapter) {
-          const byId = new Map(snapshot.techniques.map((item) => [item.entry.id, item]))
-          const allowAdult =
-            (await resolveBookContentNature(ctx.directory, novelId)) === "adult" &&
-            resolveChapterContentNature(args.content_nature) === "adult"
-          if (await hasActivationState(novelId, chapter.id, purpose, ctx.directory)) {
-            const activeEntries = await listActiveTechniqueEntries(
-              novelId,
-              chapter.id,
-              ctx.directory,
-              purpose,
-              allowAdult,
-            )
-            const mapped = activeEntries.map(
-              (entry) => byId.get(entry.id) ?? { entry, matchScore: entry.confidence },
-            )
-            const budgeted = trimTechniquesToBudget(mapped)
-            activeTechniques = budgeted.kept
-            if (budgeted.trimmed.length > 0) {
-              await activateTechniqueSet(
-                {
-                  novelId,
-                  chapterId: chapter.id,
-                  purpose,
-                  ids: activeTechniques.map((item) => item.entry.id),
-                  mode: "replace",
-                  channel: "auto",
-                  allowAdult,
-                },
+      const contentNature = resolveChapterContentNature(args.content_nature)
+      const options: SnapshotTechniqueOptions = {
+        injectionEnabled,
+        contentNature,
+        hideTechniques: !injectionEnabled && isWriterCaller,
+      }
+
+      if (skipTechniques) {
+        try {
+          const techniqueContext = await resolveTechniqueContext({
+            novelId,
+            chapterNumber: args.chapter_number,
+            purpose,
+            focus: args.focus,
+            contentNature: args.content_nature,
+            directory: ctx.directory,
+          })
+          const chapterId = techniqueContext.chapterId
+          if (chapterId) {
+            const state = readTechniqueActivationState(novelId, chapterId, purpose, ctx.directory)
+            if (state) {
+              const entries = await listActiveTechniqueEntries(
+                novelId,
+                chapterId,
                 ctx.directory,
+                purpose,
+                techniqueContext.allowAdult,
               )
-              if (ctx.directory) {
-                recordMetricsBatch(ctx.directory, [
-                  {
-                    domain: "c6-technique",
-                    key: "technique.p7.trimmed",
-                    delta: budgeted.trimmed.length,
-                    chapter: args.chapter_number,
-                  },
-                ])
+              options.guidance = state.guidance
+              options.activatedTechniques = entries.map((entry) => ({ id: entry.id, name: entry.name }))
+              if (!isWriterCaller) {
+                options.activeTechniqueBriefs = entries.map((entry) => ({
+                  id: entry.id,
+                  name: entry.name,
+                  instruction: entry.instruction,
+                  source: "active" as const,
+                }))
               }
-            }
-          } else {
-            const auto = selectAutoRecommendedWithStats(snapshot.techniques, 3)
-            const recommended = auto.items
-            if (recommended.length > 0) {
-              const scoreById = Object.fromEntries(
-                snapshot.techniques.map((item) => [item.entry.id, item.matchScore]),
-              )
-              const activated = await activateTechniqueSet(
-                {
+            } else if (isWriterCaller) {
+              // writer/reviser 保底：无激活状态时全库算法兜底并写入激活集合。
+              const result = await applyTechniqueFallbackActivation({
+                novelId,
+                chapterId,
+                chapterNumber: args.chapter_number,
+                purpose,
+                context: techniqueContext,
+                directory: ctx.directory,
+              })
+              options.guidance = result.guidance
+              options.activatedTechniques = (result.ok ? result.entries : []).map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+              }))
+            } else {
+              // pipeline 等编排方：返回技法池摘要（完整池卡由 curator 经 read_technique_pool 自取）。
+              const existing = readTechniquePoolState(db, novelId, chapterId, purpose)
+              if (existing && existing.contextHash === techniqueContext.contextHash) {
+                options.techniquePool = { count: existing.poolIds.length, ids: existing.poolIds }
+              } else {
+                const built = await buildTechniquePool({
                   novelId,
-                  chapterId: chapter.id,
+                  chapterId,
+                  chapterNumber: args.chapter_number,
                   purpose,
-                  ids: recommended.map((item) => item.entry.id),
-                  mode: "replace",
-                  channel: "auto",
-                  allowAdult,
-                  scoreById,
-                },
-                ctx.directory,
-              )
-              if (activated.ok) {
-                const activeIds = new Set(activated.activeIds)
-                activeTechniques = recommended
-                  .filter((item) => activeIds.has(item.entry.id))
-                  .map((item) => byId.get(item.entry.id) ?? item)
+                  queryText: techniqueContext.queryText,
+                  contextText: techniqueContext.contextText,
+                  sceneTypes: techniqueContext.sceneTypes,
+                  allowAdult: techniqueContext.allowAdult,
+                  directory: ctx.directory,
+                })
+                writeTechniquePoolState(db, {
+                  novelId,
+                  chapterId,
+                  purpose,
+                  poolIds: built.poolIds,
+                  relevantIds: built.relevantIds,
+                  contextHash: techniqueContext.contextHash,
+                })
                 if (ctx.directory) {
-                  recordMetricsBatch(ctx.directory, [
-                    {
-                      domain: "c6-technique",
-                      key: "technique.auto_selected",
-                      delta: activeTechniques.length,
-                      chapter: args.chapter_number,
-                    },
-                    ...(auto.trimmedByBudget + activated.trimmedIds.length > 0
-                      ? [
-                          {
-                            domain: "c6-technique",
-                            key: "technique.p7.trimmed",
-                            delta: auto.trimmedByBudget + activated.trimmedIds.length,
-                            chapter: args.chapter_number,
-                          },
-                        ]
-                      : []),
-                  ])
+                  recordMetrics(ctx.directory, {
+                    domain: "c6-technique",
+                    key: "technique.pool_sampled",
+                    delta: built.poolIds.length,
+                    chapter: args.chapter_number,
+                  })
                 }
+                try {
+                  const nameById = new Map(built.items.map((item) => [item.entry.id, item.entry.name]))
+                  await recordShadowLog(
+                    {
+                      id: `shadow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                      novelId,
+                      chapterNumber: args.chapter_number,
+                      sceneType: techniqueContext.sceneTypes.join(","),
+                      queryText: techniqueContext.queryText.slice(0, 200),
+                      retrievedTechniqueIds: built.poolIds,
+                      retrievedTechniqueNames: built.poolIds.map((id) => nameById.get(id) ?? ""),
+                      createdAt: Date.now(),
+                    },
+                    ctx.directory,
+                  )
+                } catch {
+                  // shadow log 写入失败不阻断快照
+                }
+                options.techniquePool = { count: built.poolIds.length, ids: built.poolIds }
               }
-            } else if (ctx.directory && auto.trimmedByBudget > 0) {
-              recordMetricsBatch(ctx.directory, [
-                {
-                  domain: "c6-technique",
-                  key: "technique.p7.trimmed",
-                  delta: auto.trimmedByBudget,
-                  chapter: args.chapter_number,
-                },
-              ])
             }
           }
+        } catch {
+          // 技法池/激活读取失败时静默降级为空技法上下文，不阻断写作主流程
         }
       }
+
       const { formatSnapshotToolOutput } = await import("../context.js")
-      const hideTechniques = !injectionEnabled && (ctx.agent === "writer" || ctx.agent === "reviser")
-      const { output, metadata } = formatSnapshotToolOutput(snapshot, hookStats, {
-        injectionEnabled,
-        activeTechniques,
-        hideTechniques,
-        contentNature: resolveChapterContentNature(args.content_nature),
-      })
+      const { output, metadata } = formatSnapshotToolOutput(snapshot, hookStats, options)
       return { title: "assemble_context_snapshot", output, metadata }
     },
   }),

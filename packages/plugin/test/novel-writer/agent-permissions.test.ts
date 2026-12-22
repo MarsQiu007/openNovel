@@ -13,6 +13,7 @@ import { pipelineAgent } from "../../src/novel-writer/agents/pipeline.js"
 import { reflectorAgent } from "../../src/novel-writer/agents/reflector.js"
 import { researchAgent } from "../../src/novel-writer/agents/research.js"
 import { reviserAgent } from "../../src/novel-writer/agents/reviser.js"
+import { techniqueCuratorAgent } from "../../src/novel-writer/agents/technique-curator.js"
 import { writerAgent } from "../../src/novel-writer/agents/writer.js"
 import { WRITING_PLUGIN_TOOL_IDS } from "../../src/novel-writer/agents/permissions.js"
 import { createWritingTools } from "./runtime-assembly-helpers.js"
@@ -46,6 +47,7 @@ const writingAgents = [
   researchAgent,
   reviserAgent,
   writerAgent,
+  techniqueCuratorAgent,
 ]
 
 describe("novel-writer agent permissions", () => {

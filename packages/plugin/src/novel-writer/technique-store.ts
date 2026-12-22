@@ -1,8 +1,10 @@
-import { eq, isNull, or, sql } from "drizzle-orm"
+import { and, eq, isNull, or, sql } from "drizzle-orm"
 import {
+  ChapterTable,
   getDb,
   TechniqueTable,
   TechniqueFeedbackTable,
+  TechniquePoolStateTable,
   TechniqueShadowLogTable,
   NovelTable,
   replaceTechniqueFtsRow,
@@ -10,16 +12,25 @@ import {
 } from "./session-store.js"
 import type { Db } from "@opennovel-ai/novel-store"
 import type {
+  TechniqueActivationPurpose,
   TechniqueEntry,
   TechniqueEvidence,
   TechniqueQuery,
   RetrievedTechnique,
   TechniqueFeedback,
+  TechniqueUsageStats,
   ShadowLogEntry,
   TechniqueLevel,
   TechniqueScope,
 } from "./technique.js"
-import { rankTechniques, type TechniqueRetrievalInput, type TechniqueRetrievalSignals } from "./technique-retrieval.js"
+import {
+  rankTechniques,
+  selectTechniquePool,
+  type TechniquePoolSelectionInput,
+  type TechniquePoolItem,
+  type TechniqueRetrievalInput,
+  type TechniqueRetrievalSignals,
+} from "./technique-retrieval.js"
 
 export function upsertTechniqueTx(db: Db | Tx, entry: TechniqueEntry): void {
   db
@@ -109,6 +120,117 @@ function parseLedger(raw: string): Array<{ chapter: number; count: number }> {
   }
 }
 
+export const UTILITY_WINDOW_CHAPTERS = 20
+export const UTILITY_WINDOW_FALLBACK_FEEDBACKS = 10
+
+function emptyUsageStats(): TechniqueUsageStats {
+  return { feedbackCount: 0, usedCount: 0, avgScore: null, utility: null, allTimeUsedCount: 0 }
+}
+
+/**
+ * 窗口化实战可用度：最近 20 章（按章序；chapterOrder 未知时退化为最近 10 条反馈）内
+ * source=active 的反馈；utility = was_used=true 反馈的平均评分（无则 null）。
+ * 同章同技法由 (technique_id, chapter_id) 唯一索引保证只存最新一条。
+ */
+export function loadTechniqueUsageStats(db: Db | Tx, chapterOrder?: number): Map<string, TechniqueUsageStats> {
+  const rows = db
+    .select({
+      technique_id: TechniqueFeedbackTable.technique_id,
+      score: TechniqueFeedbackTable.score,
+      was_used: TechniqueFeedbackTable.was_used,
+      source: TechniqueFeedbackTable.source,
+      created_at: TechniqueFeedbackTable.created_at,
+      chapter_order: ChapterTable.order,
+    })
+    .from(TechniqueFeedbackTable)
+    .leftJoin(ChapterTable, eq(TechniqueFeedbackTable.chapter_id, ChapterTable.id))
+    .all()
+
+  const stats = new Map<string, TechniqueUsageStats>()
+  const ensure = (id: string) => {
+    const existing = stats.get(id)
+    if (existing) return existing
+    const created = emptyUsageStats()
+    stats.set(id, created)
+    return created
+  }
+  for (const row of rows) {
+    if (row.was_used === 1) ensure(row.technique_id).allTimeUsedCount += 1
+  }
+
+  const grouped = new Map<string, typeof rows>()
+  const windowStart = chapterOrder === undefined ? null : Math.max(1, chapterOrder - UTILITY_WINDOW_CHAPTERS + 1)
+  for (const row of rows) {
+    if (row.source !== "active") continue
+    if (windowStart !== null) {
+      if (row.chapter_order == null || row.chapter_order < windowStart) continue
+      if (row.chapter_order > chapterOrder!) continue
+    }
+    const list = grouped.get(row.technique_id) ?? []
+    list.push(row)
+    grouped.set(row.technique_id, list)
+  }
+
+  for (const [id, list] of grouped) {
+    const windowRows =
+      chapterOrder === undefined
+        ? [...list].sort((a, b) => b.created_at - a.created_at).slice(0, UTILITY_WINDOW_FALLBACK_FEEDBACKS)
+        : list
+    const usedRows = windowRows.filter((row) => row.was_used === 1)
+    const sum = usedRows.reduce((total, row) => total + row.score, 0)
+    const avgScore = usedRows.length > 0 ? sum / usedRows.length : null
+    const entry = ensure(id)
+    entry.feedbackCount = windowRows.length
+    entry.usedCount = usedRows.length
+    entry.avgScore = avgScore
+    entry.utility = avgScore
+  }
+  return stats
+}
+
+/** 近 14 章 usage_ledger 激活/使用次数（与 rankTechniques 同一组饱和度常量）。 */
+export function loadSaturationCounts(db: Db | Tx, chapterOrder?: number): Map<string, number> {
+  const usageRows = db
+    .select({
+      id: TechniqueTable.id,
+      usage_count: TechniqueTable.usage_count,
+      usage_ledger: TechniqueTable.usage_ledger,
+    })
+    .from(TechniqueTable)
+    .all()
+  const saturationCount = new Map<string, number>()
+  for (const row of usageRows) {
+    const ledger = parseLedger(row.usage_ledger)
+    const recent =
+      chapterOrder === undefined
+        ? ledger.reduce((sum, item) => sum + item.count, 0) || row.usage_count
+        : ledger
+            .filter((item) => item.chapter >= Math.max(1, chapterOrder - 14) && item.chapter <= chapterOrder)
+            .reduce((sum, item) => sum + item.count, 0)
+    saturationCount.set(row.id, recent)
+  }
+  return saturationCount
+}
+
+async function loadFtsMatch(db: Db | Tx, input: TechniqueRetrievalInput): Promise<Map<string, number>> {
+  const ftsMatch = new Map<string, number>()
+  const text = [input.query ?? "", input.contextText ?? ""].filter((value) => value.trim().length > 0).join(" ")
+  const matchQuery = text.replace(/["*():^]/g, " ").trim().slice(0, 200)
+  if (matchQuery.length < 3) return ftsMatch
+  try {
+    const novelClause = input.novelId ? sql` AND novel_id = ${input.novelId}` : sql``
+    const rows = (await db.all(
+      sql`SELECT technique_id FROM technique_fts WHERE technique_fts MATCH ${matchQuery}${novelClause} LIMIT 200`,
+    )) as Array<{ technique_id?: unknown }>
+    for (const row of rows) {
+      if (typeof row.technique_id === "string") ftsMatch.set(row.technique_id, 0.8)
+    }
+  } catch {
+    // FTS 不可用或查询语法不兼容时使用内存词项相关度回退。
+  }
+  return ftsMatch
+}
+
 async function loadRetrievalSignals(
   db: Db | Tx,
   input: TechniqueRetrievalInput,
@@ -132,43 +254,8 @@ async function loadRetrievalSignals(
   const feedbackSuccess = new Map(
     [...feedbackTotals.entries()].map(([id, value]) => [id, value.count > 0 ? value.sum / value.count : 0]),
   )
-
-  const usageRows = db
-    .select({
-      id: TechniqueTable.id,
-      usage_count: TechniqueTable.usage_count,
-      usage_ledger: TechniqueTable.usage_ledger,
-    })
-    .from(TechniqueTable)
-    .all()
-  const saturationCount = new Map<string, number>()
-  for (const row of usageRows) {
-    const ledger = parseLedger(row.usage_ledger)
-    const recent =
-      chapterOrder === undefined
-        ? ledger.reduce((sum, item) => sum + item.count, 0) || row.usage_count
-        : ledger
-            .filter((item) => item.chapter >= Math.max(1, chapterOrder - 14) && item.chapter <= chapterOrder)
-            .reduce((sum, item) => sum + item.count, 0)
-    saturationCount.set(row.id, recent)
-  }
-
-  const ftsMatch = new Map<string, number>()
-  const text = [input.query ?? "", input.contextText ?? ""].filter((value) => value.trim().length > 0).join(" ")
-  const matchQuery = text.replace(/["*():^]/g, " ").trim().slice(0, 200)
-  if (matchQuery.length >= 3) {
-    try {
-      const novelClause = input.novelId ? sql` AND novel_id = ${input.novelId}` : sql``
-      const rows = await db.all(
-        sql`SELECT technique_id FROM technique_fts WHERE technique_fts MATCH ${matchQuery}${novelClause} LIMIT 200`,
-      ) as Array<{ technique_id?: unknown }>
-      for (const row of rows) {
-        if (typeof row.technique_id === "string") ftsMatch.set(row.technique_id, 0.8)
-      }
-    } catch {
-      // FTS 不可用或查询语法不兼容时使用内存词项相关度回退。
-    }
-  }
+  const saturationCount = loadSaturationCounts(db, chapterOrder)
+  const ftsMatch = await loadFtsMatch(db, input)
   return { feedbackSuccess, saturationCount, ftsMatch }
 }
 
@@ -216,6 +303,10 @@ export async function listTechniqueEntriesForNovel(
   return listTechniques(directory, novelId)
 }
 
+export function listTechniqueEntriesForNovelTx(db: Db | Tx, novelId?: string | null): TechniqueEntry[] {
+  return loadTechniqueRows(db, novelId).map(rowToEntry)
+}
+
 /** 规范化名称匹配:trim + 空白折叠 + 大小写归一 */
 function normalizeName(name: string): string {
   return name.trim().replace(/\s+/g, " ").toLowerCase()
@@ -253,7 +344,15 @@ export function mergeTechniqueEvidenceTx(
   db: Db | Tx,
   id: string,
   evidence: TechniqueEvidence[],
-  metadata?: { whenToUse?: string; problemTags?: string[] },
+  metadata?: {
+    whenToUse?: string
+    problemTags?: string[]
+    sceneTypes?: string[]
+    instruction?: string
+    principle?: string
+    status?: string
+    confidence?: number
+  },
 ): boolean {
   const [row] = db.select().from(TechniqueTable).where(eq(TechniqueTable.id, id)).all()
   if (!row) return false
@@ -268,12 +367,31 @@ export function mergeTechniqueEvidenceTx(
   const nextProblemTags = [
     ...new Set([...parseStringArray(row.problem_tags), ...(metadata?.problemTags ?? []).map((tag) => tag.trim())]),
   ].filter((tag) => tag.length > 0)
+  const nextSceneTypes = [...new Set([...parseStringArray(row.scene_types), ...(metadata?.sceneTypes ?? [])])].filter(
+    (scene) => scene.length > 0,
+  )
+  const incomingInstruction = metadata?.instruction?.trim() ?? ""
+  const nextInstruction = incomingInstruction.length > row.instruction.trim().length ? incomingInstruction : row.instruction
+  const incomingPrinciple = metadata?.principle?.trim() ?? ""
+  const nextPrinciple = incomingPrinciple.length > row.principle.trim().length ? incomingPrinciple : row.principle
+  const statusRank = (status: string): number => (status === "verified" ? 2 : status === "unverified" ? 1 : 0)
+  const incomingStatus = metadata?.status
+  const nextStatus =
+    (incomingStatus === "verified" || incomingStatus === "unverified") && statusRank(incomingStatus) > statusRank(row.status)
+      ? incomingStatus
+      : row.status
+  const nextConfidence = Math.max(row.confidence, metadata?.confidence ?? row.confidence)
   db
     .update(TechniqueTable)
     .set({
       evidence: mergedJson,
       when_to_use: nextWhenToUse,
       problem_tags: nextProblemTags.length > 0 ? JSON.stringify(nextProblemTags) : row.problem_tags,
+      scene_types: JSON.stringify(nextSceneTypes.length > 0 ? nextSceneTypes : parseStringArray(row.scene_types)),
+      instruction: nextInstruction,
+      principle: nextPrinciple,
+      status: nextStatus,
+      confidence: nextConfidence,
       updated_at: Date.now(),
     })
     .where(eq(TechniqueTable.id, id))
@@ -282,12 +400,12 @@ export function mergeTechniqueEvidenceTx(
     id: row.id,
     novelId: row.novel_id,
     name: row.name,
-    principle: row.principle,
-    instruction: row.instruction,
+    principle: nextPrinciple,
+    instruction: nextInstruction,
     commonMisuse: row.common_misuse,
     whenToUse: nextWhenToUse,
     problemTags: nextProblemTags,
-    sceneTypes: parseStringArray(row.scene_types),
+    sceneTypes: nextSceneTypes.length > 0 ? nextSceneTypes : parseStringArray(row.scene_types),
     evidence: merged,
   })
   return true
@@ -427,15 +545,29 @@ export async function retireTechniqueAsPromoted(
 
 export async function recordFeedback(feedback: TechniqueFeedback, directory?: string | null): Promise<void> {
   const db = getDb(directory)
-  await db.insert(TechniqueFeedbackTable).values({
-    id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    technique_id: feedback.techniqueId,
-    chapter_id: feedback.chapterId,
-    score: feedback.score,
-    was_used: feedback.wasUsed ? 1 : 0,
-    comment: feedback.comment,
-    created_at: feedback.createdAt,
-  })
+  const source = feedback.source ?? "active"
+  db.insert(TechniqueFeedbackTable)
+    .values({
+      id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      technique_id: feedback.techniqueId,
+      chapter_id: feedback.chapterId,
+      score: feedback.score,
+      was_used: feedback.wasUsed ? 1 : 0,
+      comment: feedback.comment,
+      source,
+      created_at: feedback.createdAt,
+    })
+    .onConflictDoUpdate({
+      target: [TechniqueFeedbackTable.technique_id, TechniqueFeedbackTable.chapter_id],
+      set: {
+        score: feedback.score,
+        was_used: feedback.wasUsed ? 1 : 0,
+        comment: feedback.comment,
+        source,
+        created_at: feedback.createdAt,
+      },
+    })
+    .run()
 }
 
 export async function recordShadowLog(log: ShadowLogEntry, directory?: string | null): Promise<void> {
@@ -482,6 +614,126 @@ export async function updateConfidenceFromFeedback(techniqueId: string, director
     .update(TechniqueTable)
     .set({ confidence: newConfidence, updated_at: Date.now() })
     .where(eq(TechniqueTable.id, techniqueId))
+}
+
+export interface TechniquePoolStateRecord {
+  poolIds: string[]
+  relevantIds: string[]
+  contextHash: string
+  createdAt: number
+}
+
+export function readTechniquePoolState(
+  db: Db | Tx,
+  novelId: string,
+  chapterId: string,
+  purpose: TechniqueActivationPurpose,
+): TechniquePoolStateRecord | null {
+  const row = db
+    .select()
+    .from(TechniquePoolStateTable)
+    .where(
+      and(
+        eq(TechniquePoolStateTable.novel_id, novelId),
+        eq(TechniquePoolStateTable.chapter_id, chapterId),
+        eq(TechniquePoolStateTable.purpose, purpose),
+      ),
+    )
+    .get()
+  if (!row) return null
+  return {
+    poolIds: parseStringArray(row.pool_ids),
+    relevantIds: parseStringArray(row.relevant_ids),
+    contextHash: row.context_hash,
+    createdAt: row.created_at,
+  }
+}
+
+export function writeTechniquePoolState(
+  db: Db | Tx,
+  input: {
+    novelId: string
+    chapterId: string
+    purpose: TechniqueActivationPurpose
+    poolIds: string[]
+    relevantIds: string[]
+    contextHash: string
+  },
+): void {
+  const now = Date.now()
+  db.insert(TechniquePoolStateTable)
+    .values({
+      novel_id: input.novelId,
+      chapter_id: input.chapterId,
+      purpose: input.purpose,
+      pool_ids: JSON.stringify(input.poolIds),
+      relevant_ids: JSON.stringify(input.relevantIds),
+      context_hash: input.contextHash,
+      created_at: now,
+    })
+    .onConflictDoUpdate({
+      target: [TechniquePoolStateTable.novel_id, TechniquePoolStateTable.chapter_id, TechniquePoolStateTable.purpose],
+      set: {
+        pool_ids: JSON.stringify(input.poolIds),
+        relevant_ids: JSON.stringify(input.relevantIds),
+        context_hash: input.contextHash,
+        created_at: now,
+      },
+    })
+    .run()
+}
+
+export interface BuildTechniquePoolInput {
+  novelId: string
+  chapterId: string
+  chapterNumber: number
+  purpose: TechniqueActivationPurpose
+  queryText: string
+  contextText: string
+  sceneTypes: string[]
+  allowAdult: boolean
+  directory?: string | null
+}
+
+export interface BuiltTechniquePool {
+  items: TechniquePoolItem[]
+  poolIds: string[]
+  relevantIds: string[]
+}
+
+/** 全库三槽技法池抽样（纯 DB orchestration：取条目 + 信号 → selectTechniquePool）。 */
+export async function buildTechniquePool(input: BuildTechniquePoolInput): Promise<BuiltTechniquePool> {
+  const db = getDb(input.directory)
+  const entries = loadTechniqueRows(db, input.novelId).map(rowToEntry)
+  const usageStats = loadTechniqueUsageStats(db, input.chapterNumber)
+  const saturationCount = loadSaturationCounts(db, input.chapterNumber)
+  const retrievalInput: TechniqueRetrievalInput = {
+    novelId: input.novelId,
+    query: input.queryText,
+    contextText: input.contextText,
+    sceneTypes: input.sceneTypes,
+    purpose: input.purpose,
+    allowAdult: input.allowAdult,
+  }
+  const ftsMatch = await loadFtsMatch(db, retrievalInput)
+  const selectionInput: TechniquePoolSelectionInput = {
+    novelId: input.novelId,
+    chapterNumber: input.chapterNumber,
+    purpose: input.purpose,
+    query: input.queryText,
+    contextText: input.contextText,
+    sceneTypes: input.sceneTypes,
+    allowAdult: input.allowAdult,
+    usageStats,
+    saturationCount,
+    ftsMatch,
+  }
+  const selection = selectTechniquePool(entries, selectionInput)
+  return {
+    items: selection.items,
+    poolIds: selection.items.map((item) => item.entry.id),
+    relevantIds: selection.relevantIds,
+  }
 }
 
 function rowToEntry(row: typeof TechniqueTable.$inferSelect): TechniqueEntry {

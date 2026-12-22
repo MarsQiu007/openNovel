@@ -5,11 +5,7 @@ import { tmpdir } from "os"
 import { sql } from "drizzle-orm"
 import { closeDb, getDb, ChapterTable, NovelTable } from "../../src/novel-writer/session-store.js"
 import { upsertTechnique, retrieveTechniques } from "../../src/novel-writer/technique-store.js"
-import {
-  inferChapterSceneTypes,
-  rankTechniques,
-  selectAutoRecommendedWithStats,
-} from "../../src/novel-writer/technique-retrieval.js"
+import { hasSubstantiveSignal, inferChapterSceneTypes, rankTechniques } from "../../src/novel-writer/technique-retrieval.js"
 import { assembleWriterSnapshot } from "../../src/novel-writer/recall.js"
 import type { TechniqueEntry } from "../../src/novel-writer/technique.js"
 
@@ -26,8 +22,8 @@ afterEach(() => {
   dir = ""
 })
 
-function selectAutoRecommended(ranked: Parameters<typeof rankTechniques>[0], limit = 3) {
-  return selectAutoRecommendedWithStats(ranked, limit).items
+function selectAutoRecommended(ranked: ReturnType<typeof rankTechniques>, limit = 3) {
+  return ranked.filter(hasSubstantiveSignal).slice(0, limit)
 }
 
 function makeEntry(name: string, overrides?: Partial<TechniqueEntry>): TechniqueEntry {
@@ -122,16 +118,6 @@ describe("统一技法检索：场景与排序", () => {
 
     const generalQuery = rankTechniques([generalHigh], { sceneType: "general", limit: 10 })
     expect(selectAutoRecommended(generalQuery)).toEqual([])
-  })
-
-  test("自动预选遇超长首条会跳过并继续选择后续较短条目", () => {
-    const huge = makeEntry("超长技法", { instruction: "超长描述".repeat(800) })
-    const short = makeEntry("短技法", { instruction: "写对话时插入一个具体动作暗示态度", sceneTypes: ["dialogue"] })
-    const ranked = rankTechniques([huge, short], { sceneType: "dialogue", limit: 10 })
-    const result = selectAutoRecommendedWithStats(ranked, 3)
-    expect(result.items.map((item) => item.entry.name)).toContain("短技法")
-    expect(result.items.map((item) => item.entry.name)).not.toContain("超长技法")
-    expect(result.trimmedByBudget).toBe(1)
   })
 
   test("按需问题检索的 requireRelevance 排除只有场景匹配的无关条目", () => {

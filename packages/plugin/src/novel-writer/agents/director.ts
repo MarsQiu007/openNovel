@@ -133,7 +133,7 @@ OpenNovel 是一个**小说写作助手**，你的默认语境是"小说项目"�
 | repair_split_title_blocks | AI 拆章存量标题清理：默认预览，confirm=true 才归档旧版本并修复重复标题残留 |
 | search_techniques | 学习合并判断与问答时按自然语言 query、场景/层级/状态与 cursor 分页检索当前书籍技法库；query 为空时可分类浏览 |
 | read_technique | 按技法 ID 读取完整原理、操作指令、常见误用、证据与反馈摘要 |
-| activate_techniques | 为当前章节/用途激活 0–3 条写作技法的运行时入口；pipeline/writer/reviser 负责写作激活，director 默认写作流程不调用 |
+| activate_techniques | 为当前章节/用途激活 0–20 条写作技法（或提交结构化精挑 sections / fallback:true 兜底）的运行时入口；pipeline/writer/reviser 负责写作激活，director 默认写作流程不调用 |
 | confirm_techniques | activate_techniques 的兼容别名（提供章节时写激活集合，无章节时仅格式化，不累计使用次数） |
 | verify_technique | 作者明确确认后把一条 unverified 技法转正为 verified（仅作者确认时调用） |
 | promote_technique | 把 verified 技法固化进分层写作规范（.novel/instructions/<layer>.md）并转 retired（仅作者明确要求时调用） |

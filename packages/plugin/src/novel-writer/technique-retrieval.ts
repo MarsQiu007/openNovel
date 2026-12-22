@@ -5,8 +5,8 @@ import {
   type TechniqueLevel,
   type TechniquePurpose,
   type TechniqueStatus,
+  type TechniqueUsageStats,
 } from "./technique.js"
-import { trimTechniquesToBudget } from "./technique-inject.js"
 
 export interface TechniqueRetrievalInput {
   novelId?: string | null
@@ -50,7 +50,7 @@ function normalizeText(value: string): string {
   return value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "")
 }
 
-function bigramSet(value: string): Set<string> {
+export function bigramSet(value: string): Set<string> {
   const normalized = normalizeText(value)
   if (normalized.length < 2) return new Set(normalized.length === 1 ? [normalized] : [])
   return new Set(Array.from({ length: normalized.length - 1 }, (_, index) => normalized.slice(index, index + 2)))
@@ -133,7 +133,7 @@ function matchReason(
   return parts.length > 0 ? parts.join("；") : "综合置信度"
 }
 
-function setSimilarity(left: Set<string>, right: Set<string>): number {
+export function setSimilarity(left: Set<string>, right: Set<string>): number {
   if (left.size === 0 || right.size === 0) return 0
   let overlap = 0
   for (const item of left) {
@@ -188,7 +188,7 @@ function dedupeRanked(items: RetrievedTechnique[]): RetrievedTechnique[] {
 }
 
 /** 自动预选与按需问题检索共用的“实质相关信号”判定。 */
-function hasSubstantiveSignal(item: RetrievedTechnique): boolean {
+export function hasSubstantiveSignal(item: RetrievedTechnique): boolean {
   return item.sceneExact === true || (item.lexicalMatch ?? 0) >= 0.15 || (item.problemMatch ?? 0) >= 0.5
 }
 
@@ -264,19 +264,6 @@ export function rankTechniques(
   return [...head, ...fresh]
 }
 
-/** 自动推荐只接受实质信号；general 通配或纯置信度不足以触发。 */
-export function selectAutoRecommendedWithStats(
-  ranked: readonly RetrievedTechnique[],
-  limit = 3,
-): { items: RetrievedTechnique[]; trimmedByBudget: number } {
-  const substantive = ranked.filter(hasSubstantiveSignal)
-  const budgeted = trimTechniquesToBudget(substantive)
-  return {
-    items: budgeted.kept.slice(0, Math.max(0, limit)),
-    trimmedByBudget: budgeted.trimmed.length,
-  }
-}
-
 
 /**
  * 从章节标题、大纲与场景清单推断多场景并集；整书 synopsis 不参与每章场景类型判定。
@@ -289,4 +276,192 @@ export function inferChapterSceneTypes(
   const text = [chapterOutline ?? "", sceneChecklist ?? "", chapterTitle ?? ""].join("\n")
   const scenes = SCENE_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([scene]) => scene)
   return scenes.length > 0 ? scenes : ["general"]
+}
+
+
+// ─── 全库技法池（technique-selection-redesign） ───
+
+export const POOL_SIZE = 50
+export const POOL_HIGH_USE_SLOTS = 36
+export const POOL_EXPLORE_SLOTS = 9
+export const POOL_RELEVANCE_SLOTS = 5
+export const POOL_EXPLORE_MAX_ALL_TIME_USED = 1
+
+export type TechniquePoolSlot = "high_use" | "explore" | "relevance" | "all"
+
+export interface TechniquePoolItem {
+  entry: TechniqueEntry
+  slot: TechniquePoolSlot
+  usage: TechniqueUsageStats
+  saturation: number
+  priority: number
+  matched?: RetrievedTechnique
+}
+
+export interface TechniquePoolSelectionInput {
+  novelId?: string | null
+  chapterNumber: number
+  purpose: TechniquePurpose
+  query?: string
+  contextText?: string
+  sceneTypes: string[]
+  allowAdult?: boolean
+  usageStats: ReadonlyMap<string, TechniqueUsageStats>
+  saturationCount: ReadonlyMap<string, number>
+  ftsMatch?: ReadonlyMap<string, number>
+}
+
+export interface TechniquePoolSelection {
+  items: TechniquePoolItem[]
+  relevantIds: string[]
+}
+
+function emptyUsageStats(): TechniqueUsageStats {
+  return { feedbackCount: 0, usedCount: 0, avgScore: null, utility: null, allTimeUsedCount: 0 }
+}
+
+function hashSeed(value: string): number {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let value = Math.imul(state ^ (state >>> 15), 1 | state)
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function shuffledCopy<T>(items: readonly T[], rng: () => number): T[] {
+  const copy = [...items]
+  for (let index = copy.length - 1; index > 0; index--) {
+    const swap = Math.floor(rng() * (index + 1))
+    const current = copy[index]!
+    copy[index] = copy[swap]!
+    copy[swap] = current
+  }
+  return copy
+}
+
+function poolPriorityOf(
+  entry: TechniqueEntry,
+  usage: TechniqueUsageStats,
+  saturation: number,
+): number {
+  return (usage.utility ?? entry.confidence) - Math.min(0.25, saturation * 0.04)
+}
+
+/**
+ * 全库三槽技法池抽样（纯函数）：
+ * 1) 高使用 36（priority 降序）；2) 探索 9（全期 was_used≤1，确定性随机，不足补位）；
+ * 3) 内容相关保底 ≤5（剩余条目经 rankTechniques，只取实质相关信号，不足不凑数）。
+ * 可用技法 ≤50 时全量返回（slot="all"）。relevantIds 为池内达到实质相关信号的条目。
+ */
+export function selectTechniquePool(
+  entries: readonly TechniqueEntry[],
+  input: TechniquePoolSelectionInput,
+): TechniquePoolSelection {
+  const statsOf = (id: string): TechniqueUsageStats => input.usageStats.get(id) ?? emptyUsageStats()
+  const saturationOf = (id: string): number => input.saturationCount.get(id) ?? 0
+  const priorityOf = (entry: TechniqueEntry): number =>
+    poolPriorityOf(entry, statsOf(entry.id), saturationOf(entry.id))
+
+  const eligible = entries.filter((entry) => {
+    if (entry.status === "archived" || entry.status === "retired") return false
+    if (input.novelId && entry.novelId && entry.novelId !== input.novelId) return false
+    if (input.allowAdult !== true && entry.scope === "adult") return false
+    return true
+  })
+
+  const compare = (left: TechniqueEntry, right: TechniqueEntry): number =>
+    priorityOf(right) - priorityOf(left) ||
+    statsOf(right.id).usedCount - statsOf(left.id).usedCount ||
+    right.confidence - left.confidence ||
+    left.createdAt - right.createdAt ||
+    left.id.localeCompare(right.id)
+
+  const signals: TechniqueRetrievalSignals = {
+    saturationCount: input.saturationCount,
+    ftsMatch: input.ftsMatch,
+  }
+  const retrievalBase: TechniqueRetrievalInput = {
+    novelId: input.novelId,
+    query: input.query,
+    contextText: input.contextText,
+    sceneTypes: input.sceneTypes,
+    allowAdult: input.allowAdult,
+  }
+
+  const substantiveMatches = (poolEntries: readonly TechniqueEntry[]): Map<string, RetrievedTechnique> => {
+    const matched = new Map<string, RetrievedTechnique>()
+    if (poolEntries.length === 0) return matched
+    const ranked = rankTechniques(poolEntries, { ...retrievalBase, limit: poolEntries.length }, signals)
+    for (const item of ranked) {
+      if (hasSubstantiveSignal(item)) matched.set(item.entry.id, item)
+    }
+    return matched
+  }
+
+  const toItem = (entry: TechniqueEntry, slot: TechniquePoolSlot, matched?: RetrievedTechnique): TechniquePoolItem => ({
+    entry,
+    slot,
+    usage: statsOf(entry.id),
+    saturation: saturationOf(entry.id),
+    priority: priorityOf(entry),
+    ...(matched ? { matched } : {}),
+  })
+
+  // 库 ≤ 50：全量返回，不区分槽位。
+  if (eligible.length <= POOL_SIZE) {
+    const sorted = [...eligible].sort(compare)
+    const matched = substantiveMatches(sorted)
+    const items = sorted.map((entry) => toItem(entry, "all", matched.get(entry.id)))
+    return { items, relevantIds: [...matched.keys()] }
+  }
+
+  const sorted = [...eligible].sort(compare)
+  const highUse = sorted.slice(0, POOL_HIGH_USE_SLOTS)
+  const afterHighUse = sorted.slice(POOL_HIGH_USE_SLOTS)
+
+  const rng = mulberry32(hashSeed(`${input.novelId ?? ""}|${input.chapterNumber}|${input.purpose}`))
+  const exploreEligible = afterHighUse.filter(
+    (entry) => (statsOf(entry.id).allTimeUsedCount ?? 0) <= POOL_EXPLORE_MAX_ALL_TIME_USED,
+  )
+  const explorePicked = shuffledCopy(exploreEligible, rng).slice(0, POOL_EXPLORE_SLOTS)
+  const exploreIds = new Set(explorePicked.map((entry) => entry.id))
+  if (explorePicked.length < POOL_EXPLORE_SLOTS) {
+    const rest = afterHighUse.filter((entry) => !exploreIds.has(entry.id))
+    const fill = shuffledCopy(rest, rng).slice(0, POOL_EXPLORE_SLOTS - explorePicked.length)
+    for (const entry of fill) {
+      explorePicked.push(entry)
+      exploreIds.add(entry.id)
+    }
+  }
+
+  const remaining = afterHighUse.filter((entry) => !exploreIds.has(entry.id))
+  const relevanceRanked =
+    remaining.length > 0
+      ? rankTechniques(remaining, { ...retrievalBase, limit: remaining.length }, signals)
+      : []
+  const relevancePicked = relevanceRanked.filter(hasSubstantiveSignal).slice(0, POOL_RELEVANCE_SLOTS)
+
+  const poolEntries = [
+    ...highUse,
+    ...explorePicked,
+    ...relevancePicked.map((item) => item.entry),
+  ]
+  const matched = substantiveMatches(poolEntries)
+  const items: TechniquePoolItem[] = [
+    ...highUse.map((entry) => toItem(entry, "high_use", matched.get(entry.id))),
+    ...explorePicked.map((entry) => toItem(entry, "explore", matched.get(entry.id))),
+    ...relevancePicked.map((item) => toItem(item.entry, "relevance", matched.get(item.entry.id) ?? item)),
+  ]
+  return { items, relevantIds: [...matched.keys()] }
 }

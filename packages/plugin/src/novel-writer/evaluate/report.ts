@@ -344,7 +344,10 @@ function sectionA(agg: Aggregates): string[] {
 
   lines.push("", "### 技法使用")
   const techniqueRetrieved = sum(agg, "c6-technique", "technique.retrieved")
-  const techniqueAutoSelected = sum(agg, "c6-technique", "technique.auto_selected")
+  const techniquePoolSampled = sum(agg, "c6-technique", "technique.pool_sampled")
+  const techniqueCurated = sum(agg, "c6-technique", "technique.curated")
+  const techniqueCurationInvalid = sum(agg, "c6-technique", "technique.curation.invalid")
+  const techniqueFallback = sum(agg, "c6-technique", "technique.fallback")
   const techniquePulled = sum(agg, "c6-technique", "technique.pulled")
   const techniqueSearchEmpty = sum(agg, "c6-technique", "technique.search.empty")
   const techniqueInjected = sum(agg, "c6-technique", "technique.injected")
@@ -354,7 +357,10 @@ function sectionA(agg: Aggregates): string[] {
   const techniquePromoted = sum(agg, "c6-technique", "technique.promoted")
   const techniqueTotal =
     techniqueRetrieved +
-    techniqueAutoSelected +
+    techniquePoolSampled +
+    techniqueCurated +
+    techniqueCurationInvalid +
+    techniqueFallback +
     techniquePulled +
     techniqueSearchEmpty +
     techniqueInjected +
@@ -366,7 +372,7 @@ function sectionA(agg: Aggregates): string[] {
     lines.push("- 暂无数据（窗口内无技法检索/注入/反馈/转正/固化记录）。")
   } else {
     lines.push(
-      `- 技法候选命中 ${techniqueRetrieved} · 自动预选 ${techniqueAutoSelected} · 按需搜索 ${techniquePulled} · 空结果 ${techniqueSearchEmpty}`,
+      `- 技法池抽样 ${techniquePoolSampled} · 精挑入选 ${techniqueCurated} · 校验失败 ${techniqueCurationInvalid} · 兜底选择 ${techniqueFallback} · 按需搜索 ${techniquePulled} · 空结果 ${techniqueSearchEmpty}`,
     )
     lines.push(
       `- 注入 ${techniqueInjected} · 反馈 ${feedbackRecorded} · 实际使用 ${feedbackUsed}${

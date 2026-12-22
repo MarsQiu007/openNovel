@@ -13,11 +13,10 @@ import { directorAgent } from "../../src/novel-writer/agents/director.js"
 import { formatTechniquesForShadow } from "../../src/novel-writer/technique-inject.js"
 
 describe("技法链路 prompt 对齐", () => {
-  test("pipeline 步骤 2.5 引用的推荐/候选段落名与快照输出标题一致", () => {
-    expect(pipelineAgent.prompt).toContain("═══ 本章推荐技法")
+  test("pipeline 步骤 2.5 引用的指导/池/候选段落名与快照输出标题一致", () => {
+    expect(pipelineAgent.prompt).toContain("═══ 写作技法指导（已激活，可交付 writer/reviser）")
+    expect(pipelineAgent.prompt).toContain("═══ 技法池摘要")
     expect(pipelineAgent.prompt).toContain("═══ 技法候选")
-    expect(pipelineAgent.prompt).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
-    expect(pipelineAgent.prompt).not.toContain("快照不再输出“写作技法指导”")
   })
 
   test("pipeline 步骤 2.5 引用的候选行格式与 formatTechniquesForShadow 输出一致", () => {
@@ -110,13 +109,15 @@ describe("技法学习与查询 prompt 对齐（director）", () => {
 })
 
 describe("技法召回评估 prompt 对齐（pipeline）", () => {
-  test("注入开启时：自动推荐保底 + 按需调整 + 最终集合交付", () => {
+  test("注入开启时：技法池摘要 → curator 精挑 → 校验失败重试/兜底 → 重取快照交付", () => {
     const prompt = pipelineAgent.prompt
-    expect(prompt).toContain("无需确认即可交付 writer")
-    expect(prompt).toContain("activate_techniques(purpose=\"draft\"")
-    expect(prompt).toContain("search_techniques(query=...")
-    expect(prompt).toContain("mode=\"replace\"")
-    expect(prompt).toContain("未激活候选 MUST NOT 作为写作技法指导传入 writer")
+    expect(prompt).toContain("technique-curator")
+    expect(prompt).toContain("read_technique_pool")
+    expect(prompt).toContain('activate_techniques(purpose="draft"')
+    expect(prompt).toContain("sections")
+    expect(prompt).toContain("fallback: true")
+    expect(prompt).toContain("MUST NOT** 把步骤 2 的池摘要快照传给 writer")
+    expect(prompt).toContain("active_technique_briefs")
   })
 
   test("注入开启时 auditor 使用最新激活集合", () => {

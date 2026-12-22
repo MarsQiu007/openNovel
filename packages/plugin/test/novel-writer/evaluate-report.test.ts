@@ -48,8 +48,10 @@ function seedWindowEntries() {
 describe("generateReport 技法使用小结", () => {
   test("汇总技法检索/注入/反馈使用率与转正固化计数", () => {
     recordMetricsBatch(projectDir, [
-      { domain: "c6-technique", key: "technique.retrieved", delta: 5 },
-      { domain: "c6-technique", key: "technique.auto_selected", delta: 3 },
+      { domain: "c6-technique", key: "technique.pool_sampled", delta: 5 },
+      { domain: "c6-technique", key: "technique.curated", delta: 3 },
+      { domain: "c6-technique", key: "technique.curation.invalid", delta: 1 },
+      { domain: "c6-technique", key: "technique.fallback", delta: 2 },
       { domain: "c6-technique", key: "technique.pulled", delta: 2 },
       { domain: "c6-technique", key: "technique.search.empty", delta: 1 },
       { domain: "c6-technique", key: "technique.injected", delta: 3 },
@@ -60,7 +62,7 @@ describe("generateReport 技法使用小结", () => {
     ])
     const result = generateReport(projectDir, { kind: "all" }, Date.now())
     expect(result.markdown).toContain("### 技法使用")
-    expect(result.markdown).toContain("技法候选命中 5 · 自动预选 3 · 按需搜索 2 · 空结果 1")
+    expect(result.markdown).toContain("技法池抽样 5 · 精挑入选 3 · 校验失败 1 · 兜底选择 2 · 按需搜索 2 · 空结果 1")
     expect(result.markdown).toContain("注入 3 · 反馈 4 · 实际使用 3（使用率 75%）")
     expect(result.markdown).toContain("转正 1 · 固化 1")
   })

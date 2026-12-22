@@ -349,7 +349,8 @@ async function importTechniquesFromJson(
   opts: { seed: boolean; novelId?: string | null },
 ): Promise<number> {
   const { normalizeTechnique } = await import("./technique-normalize.js")
-  const { upsertTechnique } = await import("./technique-store.js")
+  const { saveTechniqueTx } = await import("./technique-learn.js")
+  const { withTransaction } = await import("@opennovel-ai/novel-store")
 
   // 用户提供的文件属于信任边界：语法错误要报出文件路径，而不是抛出无上下文的裸 SyntaxError
   const raw = await readFile(inputPath, "utf-8")
@@ -404,20 +405,40 @@ async function importTechniquesFromJson(
         : typeof record.when_to_use === "string"
           ? record.when_to_use
           : undefined
-    await upsertTechnique(
-      normalizeTechnique(
+    const normalized = normalizeTechnique(
+      {
+        ...record,
+        sceneTypes: sceneTypes ?? [],
+        commonMisuse,
+        whenToUse,
+        problemTags,
+        novelId: resolvedNovelId,
+      },
+      { seed: opts.seed },
+    )
+    const saved = withTransaction(db, (tx) =>
+      saveTechniqueTx(
+        tx,
         {
-          ...record,
-          sceneTypes: sceneTypes ?? [],
-          commonMisuse,
-          whenToUse,
-          problemTags,
-          novelId: resolvedNovelId,
+          name: normalized.name,
+          principle: normalized.principle,
+          instruction: normalized.instruction,
+          sceneTypes: normalized.sceneTypes,
+          level: normalized.level,
+          evidence: normalized.evidence,
+          commonMisuse: normalized.commonMisuse,
+          whenToUse: normalized.whenToUse,
+          problemTags: normalized.problemTags,
+          scope: normalized.scope,
+          novelId: normalized.novelId,
         },
+        undefined,
         { seed: opts.seed },
       ),
-      directory,
     )
+    if (saved.action === "rejected") {
+      throw new Error(`技法导入被拒绝（${normalized.name}）：${saved.reason}`)
+    }
   }
   return items.length
 }

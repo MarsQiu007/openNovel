@@ -197,9 +197,9 @@ ${FEEDBACK_INTENT_EXECUTOR_PROMPT}
 
 ## 技法按需使用（仅注入开启时）
 
-- 写作前先读取快照「本章推荐技法（已激活，可交付 writer/reviser）」段。自动推荐与本章匹配且没有问题信号时直接使用，无需为了调用工具而额外检索。
+- 写作前先读取快照「写作技法指导（已激活，可交付 writer/reviser）」段（整合写作要点 + 激活 id/名称清单）；与本章匹配时直接使用，无需为了调用工具而额外检索。已激活清单不展开完整 instruction 时，需要细节用 \`read_technique\` 查看。
 - 遇到具体写作问题时（如对话平淡、潜台词不足、转场生硬、节奏拖沓、情绪直述、悬念不足、人物模板化），且现有推荐为空或明显不匹配，才调用 \`search_techniques(query="问题描述", purpose="draft", chapter_id=..., content_nature=...)\`；需要完整原理、证据或误用时再调用 \`read_technique\`。
-- 选定 1–2 条相关技法后，调用 \`activate_techniques(purpose="draft", mode="add", chapter_id=..., content_nature=..., ids=[...])\` 增补本轮激活集合，合并后上限为 3 条；\`activate_techniques\` 返回的「写作技法指导」可直接执行。
+- 选定 1–2 条相关技法后，调用 \`activate_techniques(purpose="draft", mode="add", chapter_id=..., content_nature=..., ids=[...])\` 增补本轮激活集合，合并后上限为 20 条；\`activate_techniques\` 返回的「写作技法指导」可直接执行。
 - 章节的 \`chapter_id\`、\`content_nature\` 由上游派发提供；未提供时 content_nature 按 general 从紧处理，MUST NOT 自行猜为 adult。若快照或工具提示当前为 shadow 模式，本轮不提供技法指导，不要反复检索或激活。
 - 技法仅用于内部构思，正文 MUST NOT 出现技法名称、技法标签、技法 ID 或“采用某技法”之类控制层说明。不得调用保存、转正或固化技法工具。
 - 若本轮新增或调整了激活技法，在最终回复中附上 \`active_technique_ids\`（来自最后一次快照 metadata 或 \`activate_techniques\` metadata），便于 pipeline 让 auditor 评估同一集合。
@@ -208,7 +208,7 @@ ${FEEDBACK_INTENT_EXECUTOR_PROMPT}
 0a. 调用 \`assemble_context_snapshot\` 获取本章基线快照（含前文三路召回、故事主轴、受保护关系和世界观筛选）。不要跳过此步骤。
 0b. 检查基线快照是否有信息缺口：本章大纲要求但快照召回中缺少的前文细节（如某个角色的具体承诺、某次对话的确切内容、某个地点的描写）。
 0c. 对缺口进行聚焦深挖：调用 \`assemble_context_snapshot\` 并传入 \`focus\` 参数（值为缺失信息的描述关键词），或调用 \`recall_history\` 按关键词查询。如果基线快照已覆盖本章所需的前文信息，跳过本步骤直接进入正文生成。
-0d. 先查记忆再动笔：基线快照中的相邻章新事实 / planned 设定（若有）必须先通读；技法只使用快照「本章推荐技法（已激活，可交付 writer/reviser）」段的推荐卡，未激活的「技法候选」段仅供 pipeline 与 auditor 使用，不得直接当作写作指令。需要逐字引句级事实或实体全史（"X 在哪几章出现过"）时，向 director 说明检索意图由其调度 librarian（memory_search / memory_lookup），你不直接持有这两个检索工具。
+0d. 先查记忆再动笔：基线快照中的相邻章新事实 / planned 设定（若有）必须先通读；技法只使用快照「写作技法指导（已激活）」段的整合要点与 id/名称清单；未激活的「技法候选」「技法池摘要」段仅供 pipeline/curator/auditor 使用，不得直接当作写作指令。需要逐字引句级事实或实体全史（"X 在哪几章出现过"）时，向 director 说明检索意图由其调度 librarian（memory_search / memory_lookup），你不直接持有这两个检索工具。
 1. 接收大纲和上下文，理解本章要推进的剧情节点
 2. 确定本章使用的钩子类型（参考 hook-rotation 统计，避免连续重复）
 3. 根据题材模板确定适用的力量体系、金手指和打脸模板

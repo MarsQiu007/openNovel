@@ -107,6 +107,8 @@ export interface TechniqueQuery {
   allowAdult?: boolean
 }
 
+export type TechniqueFeedbackSource = "active" | "shadow_candidate"
+
 export interface TechniqueFeedback {
   techniqueId: string
   chapterId: string
@@ -114,6 +116,18 @@ export interface TechniqueFeedback {
   wasUsed: boolean
   comment: string
   createdAt: number
+  /** 反馈来源：注入模式激活集合=active，shadow 模式候选=shadow_candidate（缺省按 active）。 */
+  source?: TechniqueFeedbackSource
+}
+
+/** 窗口化实战战绩统计（最近 20 章、仅 source=active 反馈；utility = was_used=true 的平均评分）。 */
+export interface TechniqueUsageStats {
+  feedbackCount: number
+  usedCount: number
+  avgScore: number | null
+  utility: number | null
+  /** 全期 was_used=true 反馈数（探索槽资格判定用）。 */
+  allTimeUsedCount: number
 }
 
 export interface RetrievedTechnique {

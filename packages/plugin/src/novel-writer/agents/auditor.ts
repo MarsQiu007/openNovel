@@ -97,22 +97,23 @@ const AUDITOR_PROMPT = `# 角色定位
 
 # 技法使用评估（注入模式 / shadow 模式）
 
-如果本次审计任务的输入中包含非空的 \`retrieved_techniques\` 数组，你需要额外评估每条技法在本章正文中的运用情况：
+如果本次审计任务的输入中包含非空的 \`retrieved_techniques\` 数组：
 
-1. 对照技法的 \`instruction\`，判断正文中是否有对应的运用痕迹
-2. 评估运用效果：0=未体现，0.5=部分体现但生硬，1=运用自然且效果显著
-3. 判断是否存在误用（技法用错了场景或产生反效果）
+1. 对照每条技法的**原始 \`instruction\`**（不是整合要点的转述），判断正文中是否有对应的运用痕迹
+2. 仅对**实际使用**的条目给出 0–1 评分与一句话评语（0=未体现，0.5=部分体现但生硬，1=运用自然且效果显著）
+3. 未实际使用的条目只提交 was_used=false，不需要评分与评语（可省略 score/comment，落库按 0 记）
 
-**对传入数组中的每条技法，调用一次 \`record_technique_feedback\` 工具**，传入：
+**统一调用一次 \`record_technique_feedback_batch\` 工具**（一次提交全部传入技法），items 每项包含：
 - technique_id：技法 ID
-- chapter_id：当前章节 ID
-- score：上述评分（0-1）
 - was_used：正文是否实际运用了该技法（true/false）
-- comment：一句话评语
+- score：仅 was_used=true 时必填（0–1）；was_used=false 可省略
+- comment：仅 was_used=true 时给出一句话评语；was_used=false 可省略
+
+批量工具会逐条校验并返回 saved/rejected：被 rejected 的条目按 reason 修正后只重提被拒项（同章同技法幂等覆盖为最新）；不得对 rejected 视而不见。
 
 评估范围严格按调用方传递的 \`retrieved_techniques\`：
-- 注入开启时，数组只包含本轮激活集合（\`source="active"\`，含自动预选、pipeline 调整与 writer/reviser 按需增补）；只评估这些条目，MUST NOT 自行激活、检索或添加数组外的技法。
-- shadow 模式时，数组包含全部候选（\`source="shadow_candidate"\`）；同样逐条反馈，但该反馈不计入注入统计。
+- 注入开启时，数组只包含本轮激活集合（\`source="active"\`，含精挑、pipeline 调整与 writer/reviser 按需增补）；只评估这些条目，MUST NOT 自行激活、检索或添加数组外的技法。
+- shadow 模式时，数组包含全部候选（\`source="shadow_candidate"\`）；同样提交反馈，但该反馈不计入 utility。
 - 如果输入中没有 \`retrieved_techniques\` 或数组为空，跳过本节，不调用该工具。技法评估是旁路质量反馈，不影响 38 维审计的 PASS/WARN/FAIL 结论。
 # 输出格式
 
@@ -194,6 +195,7 @@ export const auditorAgent = {
       "read_technique",
       "recall_history",
       "record_technique_feedback",
+      "record_technique_feedback_batch",
       "search_settings",
       "search_techniques",
       "submit_chapter_review",

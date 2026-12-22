@@ -25,13 +25,14 @@ import {
   withTransaction,
 } from "../session-store.js"
 import { requireToolNovelId } from "./session-novel.js"
-import { activateTechniqueSet } from "../technique-activation.js"
-import { formatTechniquesForPrompt } from "../technique-inject.js"
+import { activateTechniqueSet, readTechniqueActivationState } from "../technique-activation.js"
+import { formatActivatedTechniqueList, formatTechniquePoolCard, formatTechniquesForPrompt, GUIDANCE_MAX_CHARS } from "../technique-inject.js"
+import { applyTechniqueFallbackActivation, resolveTechniqueContext, validateTechniqueCuration, type TechniqueCurationSection } from "../technique-selection.js"
 import { resolveBookContentNature, resolveChapterContentNature } from "../technique-nature.js"
-import { listTechniqueEntriesForNovel } from "../technique-store.js"
+import { listTechniqueEntriesForNovel, loadTechniqueUsageStats, readTechniquePoolState } from "../technique-store.js"
 import { inferChapterSceneTypes } from "../technique-retrieval.js"
 import { compileSceneChecklist } from "../scene-constraints.js"
-import type { TechniqueActivationPurpose } from "../technique.js"
+import type { TechniqueActivationPurpose, TechniqueEntry } from "../technique.js"
 
 async function resolveChapterTarget(
   session: SessionDomain,
@@ -164,18 +165,46 @@ function activationFailureCategory(reason: string): "not_found" | "state_conflic
 
 const techniqueActivationArgs = Schema.Struct({
   novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID（可选）；不传时按会话绑定或单书项目解析" })),
-  ids: Schema.mutable(Schema.Array(Schema.String)).annotate({ description: "本轮激活的技法 ID 列表（0–3 条；空列表仅 replace 模式可清空）" }),
+  ids: Schema.mutable(Schema.Array(Schema.String)).annotate({ description: "本轮激活的技法 ID 列表（0–20 条；空列表仅 replace 模式可清空）" }),
   chapter_id: Schema.optional(Schema.String.annotate({ description: "章节 ID；与 chapter_number 二选一，同时提供时必须指向同一章" })),
   chapter_number: Schema.optional(IntegerInput.annotate({ description: "章节序号（从 1 开始）；与 chapter_id 二选一" })),
   purpose: Schema.optional(
     Schema.Literals(["draft", "revise"]).annotate({ description: "当前写作阶段；只允许 draft/revise，默认 draft" }),
   ),
   mode: Schema.optional(
-    Schema.Literals(["replace", "add"]).annotate({ description: "replace=替换（默认，空列表清空）；add=追加且合并后不超过 3 条" }),
+    Schema.Literals(["replace", "add"]).annotate({ description: "replace=替换（默认，空列表清空）；add=追加且合并后不超过 20 条" }),
   ),
   content_nature: Schema.optional(
     Schema.Literals(["general", "adult"]).annotate({
       description: "本章内容性质判断；缺省按 general 从紧处理，仅 adult 书且本章 adult 时放行受限技法",
+    }),
+  ),
+  guidance: Schema.optional(
+    Schema.String.annotate({
+      description: "整合写作要点（≤3000 字符）；replace 传入（未传则清空旧 guidance），add 不改 guidance",
+    }),
+  ),
+  sections: Schema.optional(
+    Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          title: Schema.String.annotate({ description: "场景小节标题" }),
+          points: Schema.mutable(
+            Schema.Array(
+              Schema.Struct({
+                text: Schema.String.annotate({ description: "整合后的写作要点正文" }),
+                ids: Schema.mutable(Schema.Array(Schema.String)).annotate({ description: "来源技法 id（须 ⊆ selected_ids）" }),
+                reason: Schema.String.annotate({ description: "适用理由（为何适合本章场景/剧情需求）" }),
+              }),
+            ),
+          ),
+        }),
+      ),
+    ).annotate({ description: "结构化精挑要点（pipeline 使用）：工具校验 ids ⊆ selected_ids 且并集覆盖、渲染 guidance（≤3000 字符）" }),
+  ),
+  fallback: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "工具内全库算法兜底：true 时忽略 ids/guidance/sections，由工具统一检索取实质相关信号并机械分组激活（ids 可传空数组）",
     }),
   ),
 })
@@ -188,6 +217,9 @@ interface TechniqueActivationToolArgs {
   purpose?: TechniqueActivationPurpose
   mode?: "replace" | "add"
   content_nature?: "general" | "adult"
+  guidance?: string
+  sections?: TechniqueCurationSection[]
+  fallback?: boolean
 }
 
 async function executeTechniqueActivation(
@@ -216,6 +248,129 @@ async function executeTechniqueActivation(
   const purpose = args.purpose ?? "draft"
   const mode = args.mode ?? "replace"
   const allowAdult = await allowAdultForBooking(ctx.directory, chapter.novel_id, args.content_nature)
+
+  const respond = (
+    result: { entries: TechniqueEntry[]; activeIds: string[]; trimmedIds: string[]; guidance?: string | null },
+    extra?: { fallback?: boolean },
+  ) => {
+    const guidance = result.guidance ?? null
+    const lines: string[] = []
+    if (result.entries.length === 0) {
+      lines.push(`已清空第${chapter.order}章 ${purpose} 激活技法集合；writer/reviser 本轮不接收写作技法指导。`)
+    } else if (guidance && guidance.trim().length > 0) {
+      lines.push("═══ 写作技法指导（已激活）═══")
+      lines.push(guidance.trimEnd())
+      lines.push("")
+      lines.push("已激活技法（id / 名称）：")
+      lines.push(...formatActivatedTechniqueList(result.entries))
+    } else {
+      lines.push(formatTechniquesForPrompt(result.entries.map((entry) => ({ entry, matchScore: entry.confidence }))))
+    }
+    return {
+      title,
+      output: lines.join("\n"),
+      metadata: {
+        novel_id: chapter.novel_id,
+        chapter_id: chapter.id,
+        chapter_number: chapter.order,
+        purpose,
+        mode,
+        active_count: result.activeIds.length,
+        active_ids: result.activeIds,
+        active_technique_count: result.activeIds.length,
+        active_technique_ids: result.activeIds,
+        injected: result.entries.length,
+        injected_ids: result.activeIds,
+        trimmed_ids: result.trimmedIds,
+        guidance,
+        active_technique_briefs: result.entries.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          instruction: entry.instruction,
+          source: "active" as const,
+        })),
+        shadow_mode: false,
+        ...(extra?.fallback ? { fallback: true } : {}),
+      },
+    }
+  }
+
+  // ① 工具内全库算法兜底（fallback:true）：忽略 ids/guidance/sections。
+  if (args.fallback === true) {
+    const techniqueContext = await resolveTechniqueContext({
+      novelId: chapter.novel_id,
+      chapterNumber: chapter.order,
+      purpose,
+      contentNature: args.content_nature,
+      directory: ctx.directory,
+    })
+    const fallbackResult = await applyTechniqueFallbackActivation({
+      novelId: chapter.novel_id,
+      chapterId: chapter.id,
+      chapterNumber: chapter.order,
+      purpose,
+      context: techniqueContext,
+      directory: ctx.directory,
+    })
+    if (!fallbackResult.ok) throw toolFailure(activationFailureCategory(fallbackResult.reason), fallbackResult.reason)
+    return respond({ ...fallbackResult, guidance: fallbackResult.guidance }, { fallback: true })
+  }
+
+  // ② 结构化精挑（sections）：由工具代码校验 + 确定性渲染 guidance。
+  if (args.sections !== undefined) {
+    if (mode !== "replace") throw toolFailure("param_error", 'sections 精挑仅支持 mode="replace"')
+    const poolState = readTechniquePoolState(db, chapter.novel_id, chapter.id, purpose)
+    if (!poolState) {
+      throw toolFailure(
+        "state_conflict",
+        `第${chapter.order}章 ${purpose} 尚无技法池记录，无法校验精挑；请改用 fallback: true。`,
+        { code: "pool_missing" },
+      )
+    }
+    const validation = validateTechniqueCuration({
+      ids: args.ids,
+      sections: args.sections,
+      poolIds: poolState.poolIds,
+      relevantIds: poolState.relevantIds,
+    })
+    if (!validation.ok) {
+      if (ctx.directory) {
+        recordMetrics(ctx.directory, {
+          domain: "c6-technique",
+          key: "technique.curation.invalid",
+          delta: 1,
+          chapter: chapter.order,
+        })
+      }
+      throw toolFailure("param_error", `精挑校验失败：${validation.reason}`, { code: "curation_invalid" })
+    }
+    const result = await activateTechniqueSet(
+      {
+        novelId: chapter.novel_id,
+        chapterId: chapter.id,
+        purpose,
+        ids: validation.ids,
+        mode: "replace",
+        channel: "curated",
+        allowAdult,
+        guidance: validation.guidance,
+      },
+      ctx.directory,
+    )
+    if (!result.ok) throw toolFailure(activationFailureCategory(result.reason), result.reason)
+    if (ctx.directory && result.activeIds.length > 0) {
+      recordMetrics(ctx.directory, {
+        domain: "c6-technique",
+        key: "technique.curated",
+        delta: result.activeIds.length,
+        chapter: chapter.order,
+      })
+    }
+    return respond({ ...result, guidance: validation.guidance })
+  }
+
+  // ③ 手动 / 按需激活（兼容旧路径）
+  const guidance = args.guidance !== undefined ? args.guidance.slice(0, GUIDANCE_MAX_CHARS) : undefined
   const result = await activateTechniqueSet(
     {
       novelId: chapter.novel_id,
@@ -225,6 +380,7 @@ async function executeTechniqueActivation(
       mode,
       channel: "on_demand",
       allowAdult,
+      ...(guidance !== undefined ? { guidance } : {}),
     },
     ctx.directory,
   )
@@ -240,34 +396,8 @@ async function executeTechniqueActivation(
         : []),
     ])
   }
-  const lines: string[] = []
-  if (result.entries.length === 0) {
-    lines.push(`已清空第${chapter.order}章 ${purpose} 激活技法集合；writer/reviser 本轮不接收写作技法指导。`)
-  } else {
-    lines.push(formatTechniquesForPrompt(result.entries.map((entry) => ({ entry, matchScore: entry.confidence }))))
-  }
-  if (result.trimmedIds.length > 0) {
-    lines.push(`（以下技法因 1000 token 预算被跳过：${result.trimmedIds.join("、")}）`)
-  }
-  return {
-    title,
-    output: lines.join("\n\n"),
-    metadata: {
-      novel_id: chapter.novel_id,
-      chapter_id: chapter.id,
-      chapter_number: chapter.order,
-      purpose,
-      mode,
-      active_count: result.activeIds.length,
-      active_ids: result.activeIds,
-      active_technique_count: result.activeIds.length,
-      active_technique_ids: result.activeIds,
-      injected: result.entries.length,
-      injected_ids: result.activeIds,
-      trimmed_ids: result.trimmedIds,
-      shadow_mode: false,
-    },
-  }
+  const stateGuidance = readTechniqueActivationState(chapter.novel_id, chapter.id, purpose, ctx.directory)?.guidance ?? null
+  return respond({ ...result, guidance: stateGuidance })
 }
 
 export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
@@ -296,7 +426,8 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       if (!entry) {
         throw toolFailure("not_found", `技法不存在或不属于当前书籍：${args.technique_id.slice(0, 8)}`)
       }
-      if (readTechniqueInjection(ctx.directory)) {
+      const injectionEnabled = readTechniqueInjection(ctx.directory)
+      if (injectionEnabled) {
         const active = db
           .select({ technique_id: TechniqueActivationTable.technique_id })
           .from(TechniqueActivationTable)
@@ -326,6 +457,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
           score,
           wasUsed: args.was_used,
           comment: args.comment,
+          source: injectionEnabled ? "active" : "shadow_candidate",
           createdAt: Date.now(),
         },
         ctx.directory,
@@ -387,7 +519,10 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
         description:
           "内容性质判断（必填）：general=通用写法；adult=专门用于成人/情色场景写法的技法。只影响当前书籍库召回闸门，不决定存储位置。通用技法或判断存疑时一律 general",
       }),
-      merge_target_id: Schema.optional(Schema.String.annotate({ description: "显式合并目标技法 ID；不传时按同名自动合并" })),
+      merge_target_id: Schema.optional(Schema.String.annotate({ description: "显式合并目标技法 ID；不传时按同名/相似度自动合并（与 force_new 互斥）" })),
+      force_new: Schema.optional(
+        Schema.Boolean.annotate({ description: "显式跳过相似度自动合并直接新建（不能与 merge_target_id 同时传入）" }),
+      ),
     }),
     async execute(args, ctx) {
       const { saveTechnique } = await import("../technique-learn.js")
@@ -414,26 +549,51 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
         },
         args.merge_target_id,
         ctx.directory,
+        { forceNew: args.force_new === true },
       )
       // 自评价埋点：learn 回流漏斗（created/merged 为回流，rejected 为过滤严格度信号）
       recordMetrics(ctx.directory, { domain: "c6-technique", key: `technique.learn.${result.action}`, delta: 1 })
       if (result.action === "rejected") {
+        if (result.reason.includes("不能同时传入")) {
+          throw toolFailure("param_error", `技法入库参数错误：${result.reason}`)
+        }
         throw toolFailure(
           "content_rejected",
           `技法入库被拒绝：「${args.name}」${result.reason}。请给出具体可操作的指令并附原文证据后重试。`,
         )
       }
       if (result.action === "merged") {
+        const via = result.matched_by === "similarity" && result.similarity !== undefined
+          ? `（相似度 ${result.similarity.toFixed(2)}）`
+          : result.matched_by === "explicit"
+            ? "（显式指定）"
+            : ""
         return {
           title: "save_technique",
-          output: `已合并到技法 ${result.technique_id.slice(0, 8)}`,
-          metadata: { action: "merged", technique_id: result.technique_id },
+          output: `已合并到技法 ${result.technique_id.slice(0, 8)}${via}`,
+          metadata: {
+            action: "merged",
+            technique_id: result.technique_id,
+            matched_by: result.matched_by,
+            ...(result.similarity !== undefined ? { similarity: result.similarity } : {}),
+          },
         }
       }
+      const hints = result.similar_candidates ?? []
       return {
         title: "save_technique",
-        output: `已入库技法「${args.name}」（unverified/0.5，id=${result.technique_id.slice(0, 8)}）`,
-        metadata: { action: "created", technique_id: result.technique_id },
+        output:
+          `已入库技法「${args.name}」（unverified/0.5，id=${result.technique_id.slice(0, 8)}）` +
+          (hints.length > 0
+            ? `\n疑似同类候选（未合并；如确认同类可传 merge_target_id 显式合并）：\n${hints
+                .map((hint) => `- [${hint.technique_id}] ${hint.name}（相似度 ${hint.similarity.toFixed(2)}）`)
+                .join("\n")}`
+            : ""),
+        metadata: {
+          action: "created",
+          technique_id: result.technique_id,
+          ...(hints.length > 0 ? { similar_candidates: hints } : {}),
+        },
       }
     },
   }),
@@ -471,6 +631,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
             }),
           ),
           scope: Schema.Literals(["general", "adult"]).annotate({ description: "内容性质：general=通用写法；adult=专门用于成人/情色场景写法的技法（通用写法或存疑一律 general）" }),
+          force_new: Schema.optional(Schema.Boolean.annotate({ description: "显式跳过相似度自动合并直接新建（默认 false）" })),
         }),
       ).annotate({ description: "待入库技法数组" }),
     }),
@@ -529,8 +690,17 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
 
       const sourceTitle = novel.title
       const sourceLocation = `第 ${chapter.order} 章 ${chapter.title}`
-      type Prepared = { index: number; name: string; input: Parameters<typeof saveTechniqueTx>[1] }
-      const results: Array<{ index: number; name: string; action: "created" | "merged" | "rejected"; technique_id?: string; reason?: string }> = []
+      type Prepared = { index: number; name: string; input: Parameters<typeof saveTechniqueTx>[1]; forceNew: boolean }
+      const results: Array<{
+        index: number
+        name: string
+        action: "created" | "merged" | "rejected"
+        technique_id?: string
+        reason?: string
+        matched_by?: "explicit" | "name" | "similarity"
+        similarity?: number
+        similar_candidates?: Array<{ technique_id: string; name: string; similarity: number }>
+      }> = []
       const writable: Prepared[] = []
 
       for (const [index, item] of args.techniques.entries()) {
@@ -563,17 +733,33 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
           results.push({ index, name: item.name, action: "rejected", reason: preflight.reason })
           continue
         }
-        writable.push({ index, name: item.name, input })
+        writable.push({ index, name: item.name, input, forceNew: item.force_new === true })
       }
 
       // 可写项单事务结算：任何意外存储异常整体回滚并以工具失败抛出，不伪装部分成功
       if (writable.length > 0) {
         const settled = withTransaction(db, (tx) =>
           writable.map((entry) => {
-            const saved = saveTechniqueTx(tx, entry.input)
+            const saved = saveTechniqueTx(tx, entry.input, undefined, { forceNew: entry.forceNew })
             if (saved.action === "rejected")
               throw toolFailure("internal", `技法「${entry.name}」预检后写入异常：${saved.reason}`)
-            return { index: entry.index, name: entry.name, action: saved.action, technique_id: saved.technique_id }
+            if (saved.action === "merged") {
+              return {
+                index: entry.index,
+                name: entry.name,
+                action: saved.action,
+                technique_id: saved.technique_id,
+                matched_by: saved.matched_by,
+                ...(saved.similarity !== undefined ? { similarity: saved.similarity } : {}),
+              }
+            }
+            return {
+              index: entry.index,
+              name: entry.name,
+              action: saved.action,
+              technique_id: saved.technique_id,
+              ...(saved.similar_candidates ? { similar_candidates: saved.similar_candidates } : {}),
+            }
           }),
         )
         results.push(...settled)
@@ -818,7 +1004,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
 
   activate_techniques: defineTool({
     description:
-      "为当前章节与用途（draft/revise）设置本轮激活写作技法集合。replace（默认）以 ids 替换集合，0–3 条，空列表清空；add 在现有集合上追加，合并后必须为 1–3 条，超过上限拒绝。校验当前书归属、停用/归档、内容性质双闸门与 1000 token 预算，返回『写作技法指导』卡；writer/reviser 遇到具体问题时应先 search_techniques，再以 mode=add 增补。",
+      "为当前章节与用途（draft/revise）设置本轮激活写作技法集合。replace（默认）以 ids 替换集合（0–20 条，空列表清空）；add 在现有集合上追加，合并后 1–20 条，超过上限拒绝。支持三种用法：① 手动 replace/add（ids + 可选 guidance）；② 结构化精挑 sections（{title, points:[{text, ids, reason}]}，由工具代码校验池内 id、要点 ids ⊆ selected_ids 且并集覆盖、reason 非空、渲染 guidance ≤3000 字符）；③ fallback:true（忽略 ids/guidance/sections，由工具在全库做统一检索并机械分组兜底）。校验当前书归属、停用/归档与内容性质双闸门，返回『写作技法指导』（整合要点 + 激活 id/名称清单）；writer/reviser 遇到具体问题时应先 search_techniques，再以 mode=add 增补。",
     args: techniqueActivationArgs,
     async execute(args, ctx) {
       return executeTechniqueActivation(deps, args, ctx, "activate_techniques")
@@ -867,6 +1053,179 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
           active_technique_count: 0,
           active_technique_ids: [],
           shadow_mode: false,
+        },
+      }
+    },
+  }),
+
+  record_technique_feedback_batch: defineTool({
+    description:
+      "批量记录写作技法的使用反馈（auditor 专用）。items 1–20 条：was_used=true 必填 score（0–1），was_used=false 可省略 score/comment（score 记 0）；按 (technique_id, chapter_id) 幂等 upsert；逐条校验并返回 saved/rejected（局部失败不阻断其余合法条目，章节不存在等结构性错误整批失败）；同批重复 technique_id 以最后一条为准。",
+    args: Schema.Struct({
+      chapter_id: Schema.String.annotate({ description: "章节 ID" }),
+      items: Schema.mutable(
+        Schema.Array(
+          Schema.Struct({
+            technique_id: Schema.String.annotate({ description: "技法 ID" }),
+            was_used: Schema.Boolean.annotate({ description: "技法是否在正文中被实际运用" }),
+            score: Schema.optional(Schema.Number.annotate({ description: "技法运用效果评分 0-1；was_used=true 必填" })),
+            comment: Schema.optional(Schema.String.annotate({ description: "评语；was_used=false 可省略" })),
+          }),
+        ),
+      ).annotate({ description: "待提交的反馈列表（1–20 条）" }),
+    }),
+    async execute(args, ctx) {
+      const db = getDb(ctx.directory)
+      const novelId = await requireToolNovelId(deps.session, db, ctx.sessionID, ctx.directory)
+      const chapter = db
+        .select({ id: ChapterTable.id, order: ChapterTable.order })
+        .from(ChapterTable)
+        .where(and(eq(ChapterTable.id, args.chapter_id), eq(ChapterTable.novel_id, novelId)))
+        .get()
+      if (!chapter) {
+        throw toolFailure("not_found", `章节不存在或不属于当前书籍：${args.chapter_id}`, { code: "chapter_not_found" })
+      }
+      if (args.items.length === 0 || args.items.length > 20) {
+        throw toolFailure("param_error", `items 必须为 1–20 条（收到 ${args.items.length} 条）`)
+      }
+      const injectionEnabled = readTechniqueInjection(ctx.directory)
+      const entries = await listTechniqueEntriesForNovel(novelId, ctx.directory)
+      const entryIds = new Set(entries.map((entry) => entry.id))
+      const activeIds = new Set<string>()
+      if (injectionEnabled) {
+        const rows = db
+          .select({ technique_id: TechniqueActivationTable.technique_id })
+          .from(TechniqueActivationTable)
+          .where(
+            and(
+              eq(TechniqueActivationTable.novel_id, novelId),
+              eq(TechniqueActivationTable.chapter_id, args.chapter_id),
+              eq(TechniqueActivationTable.active, 1),
+            ),
+          )
+          .all()
+        for (const row of rows) activeIds.add(row.technique_id)
+      }
+
+      const deduped = new Map<string, { item: (typeof args.items)[number]; index: number }>()
+      args.items.forEach((item, index) => deduped.set(item.technique_id, { item, index }))
+
+      const rejected: Array<{ index: number; technique_id: string; reason: string }> = []
+      const valid: Array<{ techniqueId: string; score: number; wasUsed: boolean; comment: string }> = []
+      for (const { item, index } of deduped.values()) {
+        const techniqueId = typeof item.technique_id === "string" ? item.technique_id.trim() : ""
+        if (!techniqueId || !entryIds.has(techniqueId)) {
+          rejected.push({ index, technique_id: techniqueId, reason: "技法不存在或不属于当前书籍" })
+          continue
+        }
+        if (injectionEnabled && !activeIds.has(techniqueId)) {
+          rejected.push({ index, technique_id: techniqueId, reason: "不在本章本轮激活集合中；注入模式只允许评估已激活技法" })
+          continue
+        }
+        if (item.was_used) {
+          if (item.score === undefined || !Number.isFinite(item.score)) {
+            rejected.push({ index, technique_id: techniqueId, reason: "was_used=true 缺少有效 score" })
+            continue
+          }
+        }
+        const score = item.was_used ? Math.max(0, Math.min(1, item.score as number)) : 0
+        valid.push({ techniqueId, score, wasUsed: item.was_used, comment: item.comment ?? "" })
+      }
+
+      const source = injectionEnabled ? ("active" as const) : ("shadow_candidate" as const)
+      const { recordFeedback, updateConfidenceFromFeedback } = await import("../technique-store.js")
+      for (const item of valid) {
+        await recordFeedback(
+          {
+            techniqueId: item.techniqueId,
+            chapterId: args.chapter_id,
+            score: item.score,
+            wasUsed: item.wasUsed,
+            comment: item.comment,
+            source,
+            createdAt: Date.now(),
+          },
+          ctx.directory,
+        )
+        await updateConfidenceFromFeedback(item.techniqueId, ctx.directory)
+        recordMetrics(ctx.directory, {
+          domain: "c6-technique",
+          key: "technique.feedback.recorded",
+          delta: 1,
+          chapter: chapter.order,
+        })
+        if (item.wasUsed) {
+          recordMetrics(ctx.directory, {
+            domain: "c6-technique",
+            key: "technique.feedback.used",
+            delta: 1,
+            chapter: chapter.order,
+          })
+        }
+      }
+      const lines = [`已保存 ${valid.length} 条技法反馈${rejected.length > 0 ? `，拒绝 ${rejected.length} 条` : ""}。`]
+      for (const item of rejected) lines.push(`- 拒绝 item[${item.index}] ${item.technique_id.slice(0, 8)}：${item.reason}`)
+      return {
+        title: "record_technique_feedback_batch",
+        output: lines.join("\n"),
+        metadata: {
+          chapter_id: args.chapter_id,
+          source,
+          saved: valid.length,
+          rejected,
+        },
+      }
+    },
+  }),
+
+  read_technique_pool: defineTool({
+    description:
+      "读取本章该用途的技法池卡片（只读，curator 专用）。返回池内条目：id、名称、场景、适用时机、问题标签、近20章战绩、置信度与指令摘要。",
+    args: Schema.Struct({
+      chapter_id: Schema.String.annotate({ description: "章节 ID" }),
+      purpose: Schema.optional(Schema.Literals(["draft", "revise"]).annotate({ description: "用途；默认 draft" })),
+    }),
+    async execute(args, ctx) {
+      const db = getDb(ctx.directory)
+      const chapter = db
+        .select({ id: ChapterTable.id, novel_id: ChapterTable.novel_id, order: ChapterTable.order })
+        .from(ChapterTable)
+        .where(eq(ChapterTable.id, args.chapter_id))
+        .get()
+      if (!chapter) throw toolFailure("not_found", `章节不存在：${args.chapter_id}`, { code: "chapter_not_found" })
+      const purpose = args.purpose ?? "draft"
+      const state = readTechniquePoolState(db, chapter.novel_id, args.chapter_id, purpose)
+      if (!state) {
+        return {
+          title: "read_technique_pool",
+          output: `第${chapter.order}章 ${purpose} 尚无技法池记录（尚未抽样或已进入激活状态）。`,
+          metadata: { chapter_id: args.chapter_id, purpose, pool_count: 0, pool_ids: [], relevant_count: 0, relevant_ids: [] },
+        }
+      }
+      const entries = await listTechniqueEntriesForNovel(chapter.novel_id, ctx.directory)
+      const byId = new Map(entries.map((entry) => [entry.id, entry]))
+      const usage = loadTechniqueUsageStats(db, chapter.order)
+      const emptyStats = { feedbackCount: 0, usedCount: 0, avgScore: null, utility: null, allTimeUsedCount: 0 }
+      const cards = state.poolIds.flatMap((id) => {
+        const entry = byId.get(id)
+        if (!entry) return []
+        return [formatTechniquePoolCard(entry, usage.get(id) ?? emptyStats)]
+      })
+      const lines = [
+        `第${chapter.order}章 ${purpose} 技法池：共 ${cards.length} 条（其中达到实质相关信号 ${state.relevantIds.length} 条）。`,
+        "以下为池内卡片（仅供精挑；未激活条目不作为 writer 正文指令）：",
+        ...cards,
+      ]
+      return {
+        title: "read_technique_pool",
+        output: lines.join("\n"),
+        metadata: {
+          chapter_id: args.chapter_id,
+          purpose,
+          pool_count: cards.length,
+          pool_ids: state.poolIds,
+          relevant_count: state.relevantIds.length,
+          relevant_ids: state.relevantIds,
         },
       }
     },

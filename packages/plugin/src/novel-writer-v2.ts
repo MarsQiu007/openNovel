@@ -21,6 +21,7 @@ import { registerEvaluateCommand } from "./novel-writer/evaluate/command.js"
 import { watchSessionEvents } from "./novel-writer/evaluate/events.js"
 import { createNovelWriterTools } from "./novel-writer/tools/index.js"
 import { insightOrganizerAgent } from "./novel-writer/agents/insight-organizer.js"
+import { techniqueCuratorAgent } from "./novel-writer/agents/technique-curator.js"
 import { watchToolInsightEvents } from "./tool-insight/collector.js"
 import { createToolInsightOwnership } from "./tool-insight/ownership.js"
 import { createToolInsightOrganizer } from "./tool-insight/organizer.js"
@@ -139,6 +140,7 @@ export function registerWritingAgents(draft: AgentDraft) {
     ideatorAgent,
     researchAgent,
     insightOrganizerAgent,
+    techniqueCuratorAgent,
   ]) {
     draft.update(agent.name, (item) => {
       item.description = agent.description

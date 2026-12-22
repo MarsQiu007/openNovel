@@ -111,7 +111,7 @@ function toolsAndCtx(agent = "pipeline") {
 }
 
 describe("技法工具：快照自动预选与按需激活", () => {
-  test("默认约注入 2–3 条推荐、候选最多 5 条、幂等且 outline 不激活", async () => {
+  test("pipeline 无激活状态返回技法池摘要（≤50）、池复用不重复抽样、outline 不激活", async () => {
     await seedBase()
     const { tools, ctx } = toolsAndCtx("pipeline")
     for (let i = 0; i < 10; i++) {
@@ -127,21 +127,30 @@ describe("技法工具：快照自动预选与按需激活", () => {
     expect(await hasActivationState("n1", "c1", "draft", dir)).toBe(false)
 
     const first = await tools.assemble_context_snapshot.execute({ novel_id: "n1", chapter_number: 1 }, ctx)
-    const activeIds = stringArray(first.metadata, "active_technique_ids")
-    expect(activeIds.length).toBeGreaterThanOrEqual(2)
-    expect(activeIds.length).toBeLessThanOrEqual(3)
-    expect(first.metadata?.active_technique_count).toBe(activeIds.length)
-    expect(Number(first.metadata?.candidate_count)).toBeLessThanOrEqual(5)
-    expect(first.output).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
-    expect(first.output).toContain("技法候选（未激活")
+    expect(first.metadata?.active_technique_count).toBe(0)
+    expect(Number(first.metadata?.technique_pool_count)).toBe(10)
+    expect(stringArray(first.metadata, "technique_pool_ids").length).toBe(10)
+    expect(first.output).toContain("技法池摘要")
+    expect(first.output).not.toContain("本章推荐技法")
     expect(first.metadata?.content_nature).toBe("general")
-    expect(readMetrics(dir).entries.some((e) => e.key === "technique.auto_selected" && e.delta > 0)).toBe(true)
-    expect(readMetrics(dir).entries.some((e) => e.key === "technique.retrieved" && e.delta > 0)).toBe(true)
-    expect(readMetrics(dir).entries.some((e) => e.key === "technique.retrieved" && e.delta > 0)).toBe(true)
+    expect(await hasActivationState("n1", "c1", "draft", dir)).toBe(false)
 
-    await upsertTechnique(makeTechnique("后加高优先技法", { confidence: 0.99, createdAt: Date.now() + 1000 }), dir)
+    const poolSampledSum = () =>
+      readMetrics(dir)
+        .entries.filter((e) => e.key === "technique.pool_sampled")
+        .reduce((sum, e) => sum + e.delta, 0)
+    expect(poolSampledSum()).toBe(10)
+    expect(readMetrics(dir).entries.some((e) => e.key === "technique.auto_selected")).toBe(false)
+
+    // 同章同用途同上下文再次快照：复用池记录，不重复记 pool_sampled、不产生激活
     const second = await tools.assemble_context_snapshot.execute({ novel_id: "n1", chapter_number: 1 }, ctx)
-    expect(stringArray(second.metadata, "active_technique_ids").sort()).toEqual([...activeIds].sort())
+    expect(Number(second.metadata?.technique_pool_count)).toBe(10)
+    expect(poolSampledSum()).toBe(10)
+
+    // 上下文未变时新入库技法不触发重抽（复用既有池记录）
+    await upsertTechnique(makeTechnique("后加高优先技法", { confidence: 0.99, createdAt: Date.now() + 1000 }), dir)
+    const third = await tools.assemble_context_snapshot.execute({ novel_id: "n1", chapter_number: 1 }, ctx)
+    expect(Number(third.metadata?.technique_pool_count)).toBe(10)
   })
 
   test("大量 unverified 通用技法下仍自动推荐场景相关项，writer 跳过确认后可按问题增补并审计", async () => {
@@ -200,7 +209,7 @@ describe("技法工具：快照自动预选与按需激活", () => {
       writerCtx,
     )
     expect(snapshot.metadata?.active_count).toBe(2)
-    expect(snapshot.output).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
+    expect(snapshot.output).toContain("写作技法指导（已激活，可交付 writer/reviser）")
     expect(snapshot.output).toContain(dialogueA.name)
     expect(snapshot.output).toContain(dialogueB.name)
 
@@ -230,13 +239,19 @@ describe("技法工具：快照自动预选与按需激活", () => {
     )
     expect(results).toHaveLength(3)
   })
-  test("pipeline 清空后 writer 再次组装保持为空，不重新自动预选", async () => {
+  test("pipeline 清空后 writer 再次组装保持为空，不重新建池也不兜底", async () => {
     await seedBase()
     const { tools, ctx } = toolsAndCtx("pipeline")
     for (let i = 0; i < 3; i++) await upsertTechnique(makeTechnique(`待清空${i}`), dir)
     const snapshot = await tools.assemble_context_snapshot.execute({ novel_id: "n1", chapter_number: 1 }, ctx)
-    const firstActive = stringArray(snapshot.metadata, "active_technique_ids")
-    expect(firstActive.length).toBeGreaterThan(0)
+    const poolIds = stringArray(snapshot.metadata, "technique_pool_ids")
+    expect(poolIds.length).toBe(3)
+
+    const activated = await tools.activate_techniques.execute(
+      { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: poolIds },
+      ctx,
+    )
+    expect(activated.metadata?.active_count).toBe(3)
 
     const cleared = await tools.activate_techniques.execute(
       { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: [] },
@@ -251,7 +266,8 @@ describe("技法工具：快照自动预选与按需激活", () => {
       writerCtx,
     )
     expect(writerSnapshot.metadata?.active_count).toBe(0)
-    expect(writerSnapshot.output).not.toContain("本章推荐技法")
+    expect(writerSnapshot.output).not.toContain("写作技法指导")
+    expect(writerSnapshot.output).not.toContain("技法池摘要")
   })
 
   test("writer 可按问题搜索、读取详情并激活，auditor 反馈同一集合", async () => {
@@ -338,24 +354,24 @@ describe("技法工具：快照自动预选与按需激活", () => {
     expect(readMetrics(dir).entries.some((e) => e.key === "technique.promoted" && e.delta === 1)).toBe(true)
   })
 
-  test("activate 追加超三拒绝，replace 空集合清空，confirm 兼容别名复用同一语义", async () => {
+  test("activate 追加超过 20 条拒绝，replace 空集合清空，confirm 兼容别名复用同一语义", async () => {
     await seedBase()
     const { tools, ctx } = toolsAndCtx("pipeline")
-    const entries = Array.from({ length: 4 }, (_, i) => makeTechnique(`激活候选${i}`))
+    const entries = Array.from({ length: 21 }, (_, i) => makeTechnique(`激活候选${i}`))
     for (const entry of entries) await upsertTechnique(entry, dir)
 
     await tools.activate_techniques.execute(
-      { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: entries.slice(0, 3).map((e) => e.id) },
+      { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: entries.slice(0, 20).map((e) => e.id) },
       ctx,
     )
     const overflow = await tools.activate_techniques
       .execute(
-        { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "add", ids: [entries[3].id] },
+        { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "add", ids: [entries[20].id] },
         ctx,
       )
       .then(() => null, (error: Error) => error)
     expect(overflow?.name).toBe("param_error")
-    expect(overflow?.message).toContain("超过 3 条")
+    expect(overflow?.message).toContain("超过 20 条")
 
     const viaAlias = await tools.confirm_techniques.execute(
       { novel_id: "n1", chapter_id: "c1", purpose: "draft", mode: "replace", ids: [entries[0].id] },

@@ -83,7 +83,7 @@ export async function loadNovelSnapshot(novelId: string, directory: string | nul
     .all()
   const chapterNumber = latestChapter?.order ?? 0
 
-  return assembleWriterSnapshot(novelId, chapterNumber, directory)
+  return assembleWriterSnapshot(novelId, chapterNumber, directory, undefined, undefined, undefined, { skipTechniques: true })
 }
 
 /** 将上下文快照序列化为【小说写作上下文快照】注入段。 */

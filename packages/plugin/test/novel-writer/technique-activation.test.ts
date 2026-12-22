@@ -16,6 +16,7 @@ import {
   finalizeActivatedTechniqueUsage,
   hasActivationState,
   listActiveTechniqueEntries,
+  readTechniqueActivationState,
 } from "../../src/novel-writer/technique-activation.js"
 import { upsertTechnique } from "../../src/novel-writer/technique-store.js"
 import type { TechniqueEntry } from "../../src/novel-writer/technique.js"
@@ -98,19 +99,37 @@ describe("技法激活集合", () => {
     if (!added.ok) return
     expect(added.activeIds).toHaveLength(3)
 
-    const overflow = await activateTechniqueSet(
+    const fourth = await activateTechniqueSet(
       { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [t4.id], mode: "add" },
       dir,
     )
-    expect(overflow.ok).toBe(false)
-    if (!overflow.ok) expect(overflow.reason).toContain("超过 3 条")
+    expect(fourth.ok).toBe(true)
+    if (fourth.ok) expect(fourth.activeIds).toHaveLength(4)
 
     const duplicate = await activateTechniqueSet(
       { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [t3.id], mode: "add" },
       dir,
     )
     expect(duplicate.ok).toBe(true)
-    if (duplicate.ok) expect(duplicate.activeIds).toHaveLength(3)
+    if (duplicate.ok) expect(duplicate.activeIds).toHaveLength(4)
+
+    const fillers = Array.from({ length: 16 }, (_, index) => makeTechnique(`补充${index}`))
+    for (const entry of fillers) await upsertTechnique(entry, dir)
+    const filled = await activateTechniqueSet(
+      { novelId: "n1", chapterId: "c1", purpose: "draft", ids: fillers.map((entry) => entry.id), mode: "add" },
+      dir,
+    )
+    expect(filled.ok).toBe(true)
+    if (filled.ok) expect(filled.activeIds).toHaveLength(20)
+
+    const extra = makeTechnique("超出上限")
+    await upsertTechnique(extra, dir)
+    const overflow = await activateTechniqueSet(
+      { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [extra.id], mode: "add" },
+      dir,
+    )
+    expect(overflow.ok).toBe(false)
+    if (!overflow.ok) expect(overflow.reason).toContain("超过 20 条")
 
     const cleared = await activateTechniqueSet(
       { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [], mode: "replace" },
@@ -132,7 +151,6 @@ describe("技法激活集合", () => {
       .from(TechniqueActivationTable)
       .where(and(eq(TechniqueActivationTable.chapter_id, "c1"), eq(TechniqueActivationTable.purpose, "draft")))
       .all()
-    expect(rows).toHaveLength(4)
     expect(rows.filter((row) => row.active === 1).map((row) => row.technique_id)).toEqual([t4.id])
   })
 
@@ -189,7 +207,7 @@ describe("技法激活集合", () => {
     expect(tooMany.ok).toBe(false)
   })
 
-  test("1000 token 预算跳过超长条目并继续保留较短条目", async () => {
+  test("激活集合不再按 1000-token 预算裁剪：超长条目与较短条目一并保留", async () => {
     seedProject()
     const huge = makeTechnique("超长", { instruction: "写".repeat(2200), confidence: 0.99 })
     const shortA = makeTechnique("短一", { confidence: 0.8 })
@@ -201,8 +219,8 @@ describe("技法激活集合", () => {
     )
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.entries.map((entry) => entry.id).sort()).toEqual([shortA.id, shortB.id].sort())
-    expect(result.trimmedIds).toEqual([huge.id])
+    expect(result.entries.map((entry) => entry.id).sort()).toEqual([huge.id, shortA.id, shortB.id].sort())
+    expect(result.trimmedIds).toEqual([])
   })
 
   test("成功落库结算按章节/技法去重，清空与重复调用不重复累计", async () => {
@@ -230,5 +248,30 @@ describe("技法激活集合", () => {
     expect(rows.find((row) => row.id === t2.id)?.usage_count).toBe(1)
     expect(rows.find((row) => row.id === t3.id)?.usage_count).toBe(0)
     expect(JSON.parse(rows.find((row) => row.id === t1.id)!.usage_ledger)).toEqual([{ chapter: 1, count: 1 }])
+  })
+
+  test("guidance 持久化：replace 写入并替换，未传清空；add 不改既有 guidance", async () => {
+    seedProject()
+    const t1 = makeTechnique("要点一")
+    const t2 = makeTechnique("要点二")
+    for (const entry of [t1, t2]) await upsertTechnique(entry, dir)
+
+    await activateTechniqueSet(
+      { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [t1.id], mode: "replace", guidance: "整合要点一" },
+      dir,
+    )
+    expect(readTechniqueActivationState("n1", "c1", "draft", dir)?.guidance).toBe("整合要点一")
+
+    await activateTechniqueSet(
+      { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [t2.id], mode: "add" },
+      dir,
+    )
+    expect(readTechniqueActivationState("n1", "c1", "draft", dir)?.guidance).toBe("整合要点一")
+
+    await activateTechniqueSet(
+      { novelId: "n1", chapterId: "c1", purpose: "draft", ids: [t2.id], mode: "replace" },
+      dir,
+    )
+    expect(readTechniqueActivationState("n1", "c1", "draft", dir)?.guidance).toBeNull()
   })
 })

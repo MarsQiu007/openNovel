@@ -369,3 +369,89 @@ describe("promoteTechniqueToSpec 固化通道", () => {
     expect(spec).toContain("## 技法：卷二固化技法")
   })
 })
+
+
+describe("saveTechnique 相似合并与显式确认通道", () => {
+  test("相似度达阈值自动合并（matched_by=similarity），force_new 可显式新建，提示区返回 similar_candidates", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "learn-similar-"))
+    const base = makeInput({ name: "对话停顿制造张力" })
+    const first = await saveTechnique(base, undefined, dir)
+    expect(first.action).toBe("created")
+
+    const second = await saveTechnique(
+      makeInput({
+        name: "对话停顿制造张力法",
+        evidence: [{ sourceTitle: "书C", sourceLocation: "第3章", excerpt: "杯子停在空中", annotation: "停顿" }],
+      }),
+      undefined,
+      dir,
+    )
+    expect(second.action).toBe("merged")
+    if (second.action === "merged") {
+      expect(second.matched_by).toBe("similarity")
+      expect(second.similarity).toBeGreaterThanOrEqual(0.92)
+    }
+    const afterMerge = await listTechniques(dir)
+    expect(afterMerge.length).toBe(1)
+    expect(afterMerge[0]!.evidence.length).toBe(2)
+
+    // 提示区：指令相似度 ~0.9（未达 0.92）且名称相似 → 新建并返回 similar_candidates
+    const hinted = await saveTechnique(
+      makeInput({
+        name: "对话停顿制造张力景",
+        instruction: "写紧张对话时每3句插入一个角色的细小动作",
+      }),
+      undefined,
+      dir,
+    )
+    expect(hinted.action).toBe("created")
+    if (hinted.action === "created") {
+      expect(hinted.similar_candidates?.length ?? 0).toBeGreaterThan(0)
+      expect(hinted.similar_candidates?.[0]?.technique_id).toBe(afterMerge[0]!.id)
+    }
+
+    // force_new：跳过相似度自动合并直接新建
+    const forced = await saveTechnique(
+      makeInput({ name: "对话停顿制造张力法" }),
+      undefined,
+      dir,
+      { forceNew: true },
+    )
+    expect(forced.action).toBe("created")
+
+    // merge_target_id 与 force_new 同时传入 → 拒绝（参数错误）
+    const conflict = await saveTechnique(base, afterMerge[0]!.id, dir, { forceNew: true })
+    expect(conflict.action).toBe("rejected")
+    if (conflict.action === "rejected") expect(conflict.reason).toContain("不能同时传入")
+  })
+
+  test("合并迭代语义：场景并集、更长指令替换、status/confidence 不降级可取高（seed 提升）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "learn-iterate-"))
+    const first = await saveTechnique(
+      makeInput({ name: "迭代技法甲", sceneTypes: ["dialogue"], instruction: "简短指令：对话时停顿。" }),
+      undefined,
+      dir,
+    )
+    expect(first.action).toBe("created")
+    const before = (await listTechniques(dir))[0]!
+
+    const seeded = await saveTechnique(
+      makeInput({
+        name: "迭代技法甲",
+        sceneTypes: ["suspense"],
+        instruction: "更完整的指令：在紧张对话的关键句之间插入微小动作与停顿，让潜台词自然浮现。",
+      }),
+      undefined,
+      dir,
+      { seed: true },
+    )
+    expect(seeded.action).toBe("merged")
+    const after = (await listTechniques(dir))[0]!
+    expect(after.id).toBe(before.id)
+    expect(after.sceneTypes).toContain("dialogue")
+    expect(after.sceneTypes).toContain("suspense")
+    expect(after.instruction.length).toBeGreaterThan(before.instruction.length)
+    expect(after.status).toBe("verified")
+    expect(after.confidence).toBeGreaterThanOrEqual(0.8)
+  })
+})

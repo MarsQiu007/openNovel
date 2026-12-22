@@ -12,7 +12,7 @@ import { getDb, ChapterTable, NovelTable, TechniqueActivationTable, TechniqueTab
 import { and } from "drizzle-orm"
 import { provideTmpdirServer } from "../fixture/fixture"
 import { buildTestNovel, dbSnapshot, eq, REWRITE_CONTENT, shadowLogRows, useIsolatedBookDb } from "./fixture.js"
-import { driveTurn, hitCount, it, providerCfg, toolCallsOf, toolResultAfter } from "./harness.js"
+import { driveTurn, hitCount, it, providerCfg, requestTexts, toolCallsOf, toolResultAfter } from "./harness.js"
 
 /** 重 e2e：默认套件跳过，避免拖慢 unit 矩阵；OPENNOVEL_TECHNIQUE_E2E=1 时由 test:technique-e2e 脚本运行。 */
 const e2e = process.env.OPENNOVEL_TECHNIQUE_E2E === "1" ? it.live : it.live.skip
@@ -66,7 +66,16 @@ e2e(
         getDb(dir).update(ChapterTable).set({ outline: "章纲：周慕云夜探盐仓，发现暗格与绣样线索。" }).where(eq(ChapterTable.id, novel.chapters[0].id)).run()
         const chapterId = novel.chapters[0].id
 
-        // 流水线脚本：director→pipeline→confirm→writer→auditor；observer/reflector 由兜底 "ok" 吸收
+        // 流水线脚本：director→pipeline→（技法池摘要→curator→sections 激活→重取快照）→writer→auditor
+        const curatorJson = JSON.stringify({
+          selected_ids: [T1.id],
+          sections: [
+            {
+              title: "场景1 · 夜探盐仓",
+              points: [{ text: "在关键对话里用具体动作与细节暗示态度，不直白解释", ids: [T1.id], reason: "契合本章夜探发现线索的悬念场景" }],
+            },
+          ],
+        })
         yield* llm.toolMatch((hit) => bodyText(hit).includes("写第 1 章"), "subagent", {
           description: "写作流水线第一章",
           prompt: `流水线任务：为第1章执行完整写作流水线。章节标题：茶馆夜谈。novel_id=${novel.novelId}`,
@@ -82,12 +91,51 @@ e2e(
           chapter_number: 1,
           content_nature: "adult",
         })
-        // 快照已自动激活场景匹配的 T1（T2 仅作为未验证候选曝光）；pipeline 不再依赖 confirm，直接派发 writer
-        yield* llm.toolMatch((hit) => bodyText(hit).includes("本章推荐技法（已激活") && bodyText(hit).includes(T1.name), "subagent", {
-          description: "写作第一章正文",
-          prompt: `写作任务：按快照「本章推荐技法」中的 ${T1.name} 重写第1章正文（章节标题：茶馆夜谈），content_nature=adult，写完调用 write_chapter。chapter_id=${chapterId}`,
-          agent: "writer",
+        // 步骤 2.5：快照返回技法池摘要（未激活）→ 派发 technique-curator 精挑
+        yield* llm.toolMatch((hit) => bodyText(hit).includes("技法池摘要"), "subagent", {
+          description: "技法挑选（第1章）",
+          prompt: `技法挑选任务：为第1章 draft 从技法池挑选 8–20 条相关技法并整合要点。chapter_id=${chapterId}，purpose="draft"。`,
+          agent: "technique-curator",
         })
+        // curator 先自取池卡
+        yield* llm.toolMatch((hit) => bodyText(hit).includes("技法挑选任务"), "read_technique_pool", {
+          chapter_id: chapterId,
+          purpose: "draft",
+        })
+        // curator 读取池卡后输出结构化 JSON
+        yield* llm.textMatch((hit) => bodyText(hit).includes("技法池："), curatorJson)
+        // pipeline 解析 curator JSON → 用结构化 sections 提交（工具代码校验并渲染 guidance）
+        yield* llm.toolMatch((hit) => bodyText(hit).includes("selected_ids"), "activate_techniques", {
+          novel_id: novel.novelId,
+          chapter_id: chapterId,
+          purpose: "draft",
+          mode: "replace",
+          content_nature: "adult",
+          ids: [T1.id],
+          sections: [
+            {
+              title: "场景1 · 夜探盐仓",
+              points: [{ text: "在关键对话里用具体动作与细节暗示态度，不直白解释", ids: [T1.id], reason: "契合本章夜探发现线索的悬念场景" }],
+            },
+          ],
+        })
+        // 激活成功后重新取已激活快照（guidance + 激活 id/名称清单）
+        yield* llm.toolMatch((hit) => bodyText(hit).includes("写作技法指导（已激活）"), "assemble_context_snapshot", {
+          novel_id: novel.novelId,
+          chapter_number: 1,
+          purpose: "draft",
+          content_nature: "adult",
+        })
+        // 已激活快照（含整合要点）→ 直接派发 writer，不再依赖 confirm
+        yield* llm.toolMatch(
+          (hit) => bodyText(hit).includes("写作技法指导（已激活，可交付 writer/reviser）") && bodyText(hit).includes(T1.name),
+          "subagent",
+          {
+            description: "写作第一章正文",
+            prompt: `写作任务：按快照写作技法指导中的整合要点重写第1章正文（章节标题：茶馆夜谈），content_nature=adult，写完调用 write_chapter。chapter_id=${chapterId}`,
+            agent: "writer",
+          },
+        )
         yield* llm.toolMatch((hit) => bodyText(hit).includes("写作任务"), "write_chapter", {
           chapter_id: chapterId,
           content: REWRITE_CONTENT,
@@ -108,14 +156,17 @@ e2e(
         const turn = yield* driveTurn("写第 1 章")
         expect(turn.result?.type).toBe("assistant")
 
-        // 4.1 不再调用 confirm_techniques；快照已自动激活 T1，writer 无需确认即可获得推荐
+        // 4.1 不再调用 confirm_techniques；两级选择：池摘要 → curator → sections 激活（工具校验）→ 重取快照
         expect(toolCallsOf(llm, "confirm_techniques", before)).toHaveLength(0)
-        expect(toolCallsOf(llm, "activate_techniques", before)).toHaveLength(0)
+        expect(toolCallsOf(llm, "activate_techniques", before)).toHaveLength(1)
         const snapshotResult = toolResultAfter(llm, "assemble_context_snapshot", before)
         expect(snapshotResult).toBeDefined()
-        expect(snapshotResult).toContain("本章推荐技法（已激活，可交付 writer/reviser）")
-        expect(snapshotResult).toContain(T1.name)
-        expect(snapshotResult).toContain("技法候选（未激活")
+        expect(snapshotResult).toContain("技法池摘要")
+        expect(snapshotResult).toContain(T1.id)
+        const requestText = requestTexts(llm).join("\n")
+        expect(requestText).toContain("写作技法指导（已激活，可交付 writer/reviser）")
+        expect(requestText).toContain(T1.name)
+        expect(requestText).toContain("在关键对话里用具体动作与细节暗示态度")
 
         const db = getDb(dir)
         const activeRows = db
