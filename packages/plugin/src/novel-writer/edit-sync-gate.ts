@@ -40,7 +40,7 @@ export function checkContentSyncGate(
   directory?: string | null,
 ): GateCheckResult {
   const db = getDb(directory)
-  const pending = db
+  const allPending = db
     .select()
     .from(ManualEditSyncQueueTable)
     .where(
@@ -51,6 +51,30 @@ export function checkContentSyncGate(
       ),
     )
     .all()
+
+  // 目标章节已知时只阻塞“本章及更早章节”的正文同步。后文章节的编辑尚未进入
+  // 本次写作要消费的摘要/引用窗口，不应无故卡住前文写作。
+  const pending =
+    targetChapterOrder === undefined
+      ? allPending
+      : (() => {
+          const chapterIds = allPending
+            .map((entry) => entry.entity_id)
+            .filter((id): id is string => id !== null)
+          if (chapterIds.length === 0) return []
+          const orders = new Map(
+            db
+              .select({ id: ChapterTable.id, order: ChapterTable.order })
+              .from(ChapterTable)
+              .where(inArray(ChapterTable.id, chapterIds))
+              .all()
+              .map((row) => [row.id, row.order]),
+          )
+          return allPending.filter((entry) => {
+            const order = entry.entity_id === null ? undefined : orders.get(entry.entity_id)
+            return order !== undefined && order <= targetChapterOrder
+          })
+        })()
 
   if (pending.length === 0) {
     return { allowed: true, reason: null, blockingSyncIds: [], skippable: false }

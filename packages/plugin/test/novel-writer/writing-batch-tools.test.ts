@@ -13,7 +13,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { join } from "path"
 import { mkdirSync, rmSync } from "fs"
 import { tmpdir } from "os"
-import { getDb, getWritingBatch, NovelTable } from "../../src/novel-writer/session-store.js"
+import { createChapter, getDb, getWritingBatch, NovelTable } from "../../src/novel-writer/session-store.js"
 import type { ToolResult } from "../../src/v2/effect/tool.js"
 import { createWritingTools, createToolContext } from "./runtime-assembly-helpers.js"
 
@@ -137,5 +137,18 @@ describe("advance_chapter 落库幂等", () => {
 
     expect(outputOf(result)).toBe("流水线完成，下一章为第5章")
     expect(await getWritingBatch(NOVEL, projectDir)).toBeUndefined()
+  })
+})
+
+describe("待审批章节也计入已完成的批量写作", () => {
+  test("update_chapter 置 pending_review 时推进完成指针，无需 review 分支调用 advance_chapter", async () => {
+    await tools().begin_writing_batch.execute({ novel_id: NOVEL, start_chapter: 1, total: 2 }, ctx())
+    const chapter = await createChapter(NOVEL, "第一章", 1, null, projectDir)
+
+    await tools().update_chapter.execute({ chapter_id: chapter.id, status: "pending_review" }, ctx())
+
+    const batch = await getWritingBatch(NOVEL, projectDir)
+    expect(batch!.last_completed_chapter).toBe(1)
+    expect(batch!.status).toBe("running")
   })
 })

@@ -15,6 +15,7 @@ import {
   checkSettingImpactGate,
   skipSyncEntries,
 } from "../src/novel-writer/edit-sync-gate"
+import { createToolContext, createWritingTools } from "./novel-writer/runtime-assembly-helpers.js"
 
 let projectDir: string
 let novelId: string
@@ -98,6 +99,43 @@ describe("checkContentSyncGate", () => {
 
     const result = checkContentSyncGate(novelId, undefined, projectDir)
     expect(result.allowed).toBe(true)
+  })
+
+  test("指定目标章节时只阻塞已进入其阅读位置的前文章节同步", async () => {
+    const first = await createChapter(novelId, "第一章", 1, null, projectDir)
+    const second = await createChapter(novelId, "第二章", 2, null, projectDir)
+    await enqueueManualEditSync(
+      { novelId, entity: "chapter", entityId: second.id, field: "content", sourceFingerprint: "fp-2" },
+      projectDir,
+    )
+
+    expect(checkContentSyncGate(novelId, first.order, projectDir).allowed).toBe(true)
+    const blocked = checkContentSyncGate(novelId, second.order, projectDir)
+    expect(blocked.allowed).toBe(false)
+    expect(blocked.blockingSyncIds).toHaveLength(1)
+  })
+
+  test("write_chapter 在正文同步未完成时返回可识别的门禁失败", async () => {
+    const chapter = await createChapter(novelId, "第一章", 1, null, projectDir)
+    await enqueueManualEditSync(
+      { novelId, entity: "chapter", entityId: chapter.id, field: "content", sourceFingerprint: "fp-write" },
+      projectDir,
+    )
+    const tools = createWritingTools()
+    const error = await tools.write_chapter
+      .execute(
+        { chapter_id: chapter.id, content: "这里的正文内容在同步门禁通过前不应被检查。" },
+        createToolContext(projectDir, { agent: "writer", sessionID: "ses-sync-gate" }),
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      )
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).name).toBe("gate_blocked")
+    expect((error as Error & { code?: string }).code).toBe("content_sync_pending")
+    expect((error as Error).message).toContain("正文同步未完成")
   })
 })
 

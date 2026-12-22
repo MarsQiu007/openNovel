@@ -44,7 +44,12 @@ export function ensureSegmentSummaries(db: Db | Tx, novelId: string, uptoChapter
   if (closedSegmentEnd < SEGMENT_WINDOW) return 0
 
   const existingRows = db
-    .select({ id: SegmentSummaryTable.id, start_chapter: SegmentSummaryTable.start_chapter, summary: SegmentSummaryTable.summary })
+    .select({
+      id: SegmentSummaryTable.id,
+      start_chapter: SegmentSummaryTable.start_chapter,
+      summary: SegmentSummaryTable.summary,
+      source_fingerprint: SegmentSummaryTable.source_fingerprint,
+    })
     .from(SegmentSummaryTable)
     .where(eq(SegmentSummaryTable.novel_id, novelId))
     .all()
@@ -69,15 +74,20 @@ export function ensureSegmentSummaries(db: Db | Tx, novelId: string, uptoChapter
       .all()
     const summaryMap = new Map(summaries.map((s) => [s.chapter_id, s]))
     const summary = buildSegmentSummary(start, end, chapters, summaryMap)
-    const segmentFingerprint = computeFingerprint(chapters.map((c) => `${c.id}:${c.content}`).join("\n"))
+    // 段摘要不仅取决于章节正文，还取决于章节摘要/key_events；任一输入变化都要
+    // 重建，否则修订或补写摘要后已关闭的段会永久保留旧文本。
+    const segmentFingerprint = computeFingerprint(
+      chapters
+        .map((c) => {
+          const persisted = summaryMap.get(c.id)
+          return `${c.id}:${c.content}:${persisted?.summary ?? ""}:${JSON.stringify(persisted?.key_events ?? [])}`
+        })
+        .join("\n"),
+    )
 
     const prev = existingByStart.get(start)
     if (prev) {
-      // 已有段：仅当之前含"暂无摘要"占位、而当前缺失数减少时刷新，避免摘要落库晚于段关闭导致永久占位
-      const prevMissing = (prev.summary.match(PLACEHOLDER_RE) || []).length
-      if (prevMissing === 0) continue
-      const nowMissing = (summary.match(PLACEHOLDER_RE) || []).length
-      if (nowMissing >= prevMissing) continue
+      if (prev.source_fingerprint === segmentFingerprint) continue
       db.update(SegmentSummaryTable).set({ summary, source_fingerprint: segmentFingerprint }).where(eq(SegmentSummaryTable.id, prev.id)).run()
       created++
       continue
@@ -138,6 +148,3 @@ function buildSegmentSummary(
   }
   return lines.join("\n")
 }
-
-/** 段摘要中"本章暂无摘要"占位的匹配正则，用于检测可刷新的占位段 */
-const PLACEHOLDER_RE = /（暂无摘要）/g

@@ -26,7 +26,7 @@ import type { Tx } from "@opennovel-ai/novel-store"
 export const scanReferences = scanEntityReferences
 
 import { z } from "zod"
-import { eq, and, desc, or, sql, inArray, ne } from "drizzle-orm"
+import { eq, and, asc, desc, or, sql, inArray, ne, lte } from "drizzle-orm"
 import {
   getDb,
   getDbPath,
@@ -53,6 +53,7 @@ import {
   DescriptionHistoryTable,
   MemoryFactTable,
   PendingSettingTable,
+  SettingImageTable,
   WorldEntryConflictTable,
   requireNormalizedStyleRules,
   retireFactsForEntityTx,
@@ -515,6 +516,35 @@ function getChapterOrder(db: ReturnType<typeof getDb> | Tx, chapterId: string): 
 }
 
 /**
+ * 取某角色在指定章节时点的最新状态。时间顺序只能由 chapters.order 决定；
+ * character_states.rowid 只做同章并列时的稳定兜底。重跑旧章会删除并重新插入
+ * 本章状态，若按 rowid 取“最新”，旧章状态会反超仍在后续章节之上的状态。
+ */
+function latestCharacterStateAt(
+  db: ReturnType<typeof getDb> | Tx,
+  characterId: string,
+  chapterOrder: number,
+): (typeof CharacterStateTable.$inferSelect) | null {
+  const [row] = db
+    .select({
+      id: CharacterStateTable.id,
+      character_id: CharacterStateTable.character_id,
+      chapter_id: CharacterStateTable.chapter_id,
+      active: CharacterStateTable.active,
+      location: CharacterStateTable.location,
+      mood: CharacterStateTable.mood,
+      summary: CharacterStateTable.summary,
+    })
+    .from(CharacterStateTable)
+    .innerJoin(ChapterTable, eq(CharacterStateTable.chapter_id, ChapterTable.id))
+    .where(and(eq(CharacterStateTable.character_id, characterId), lte(ChapterTable.order, chapterOrder)))
+    .orderBy(desc(ChapterTable.order), desc(sql`character_states.rowid`))
+    .limit(1)
+    .all()
+  return row ?? null
+}
+
+/**
  * 清理某章归属的快照数据与状态日志行，供重跑章节时幂等替换。
  *
  * 删除范围：character_states（本章所有角色状态）、chapter_summaries（本章摘要）、
@@ -714,13 +744,8 @@ function applyToMaterializedView(
           insertCharacterStateRow(db, entity_id, chapterId, data, null)
         } else {
           // 同名角色已存在（按姓名解析到真实 ID），仅记录状态，不重复创建
-          const [prev] = db
-            .select()
-            .from(CharacterStateTable)
-            .where(eq(CharacterStateTable.character_id, resolvedId))
-            .orderBy(desc(sql`rowid`))
-            .limit(1)
-            .all()
+          const currentOrder = getChapterOrder(db, chapterId)
+          const prev = currentOrder === null ? null : latestCharacterStateAt(db, resolvedId, currentOrder)
           insertCharacterStateRow(db, resolvedId, chapterId, data, prev)
         }
       } else if (action === "update") {
@@ -755,13 +780,8 @@ function applyToMaterializedView(
           data.summary !== undefined
         if (hasStateFields) {
           // 先读最近一条角色状态，未传字段回退到旧值，避免部分更新丢失数据
-          const [prev] = db
-            .select()
-            .from(CharacterStateTable)
-            .where(eq(CharacterStateTable.character_id, resolvedId))
-            .orderBy(desc(sql`rowid`))
-            .limit(1)
-            .all()
+          const currentOrder = getChapterOrder(db, chapterId)
+          const prev = currentOrder === null ? null : latestCharacterStateAt(db, resolvedId, currentOrder)
           insertCharacterStateRow(db, resolvedId, chapterId, data, prev)
         }
       } else if (action === "delete") {
@@ -2038,6 +2058,7 @@ export interface CharacterMergeResult {
     relationships: number
     arcs: number
     map_pins: number
+    setting_images: number
     entity_refs: number
     pending_updates: number
     memory_facts: number
@@ -2122,6 +2143,7 @@ export async function mergeCharactersIntoTarget(
       relationships: 0,
       arcs: 0,
       map_pins: 0,
+      setting_images: 0,
       entity_refs: 0,
       pending_updates: 0,
       memory_facts: 0,
@@ -2396,6 +2418,42 @@ export async function mergeCharactersIntoTarget(
         .set({ trigger_id: keepId })
         .where(and(eq(SagaSessionTable.trigger_type, "character"), inArray(SagaSessionTable.trigger_id, ids)))
         .run()
+    }
+
+    // setting_images 的 owner 是多态引用，没有外键级联；被合并角色的图片必须
+    // 交给保留角色，否则角色行删除后图片永久不可达。
+    const removedImages = tx
+      .select({ id: SettingImageTable.id })
+      .from(SettingImageTable)
+      .where(
+        and(
+          eq(SettingImageTable.novel_id, novelId),
+          eq(SettingImageTable.owner_type, "character"),
+          inArray(SettingImageTable.owner_id, ids),
+        ),
+      )
+      .orderBy(asc(SettingImageTable.sort_order))
+      .all()
+    if (removedImages.length > 0) {
+      const [maxRow] = tx
+        .select({ value: sql<number>`COALESCE(MAX(${SettingImageTable.sort_order}), -1)` })
+        .from(SettingImageTable)
+        .where(
+          and(
+            eq(SettingImageTable.novel_id, novelId),
+            eq(SettingImageTable.owner_type, "character"),
+            eq(SettingImageTable.owner_id, keepId),
+          ),
+        )
+        .all()
+      const nextSort = Number(maxRow?.value ?? -1) + 1
+      for (const [index, image] of removedImages.entries()) {
+        tx.update(SettingImageTable)
+          .set({ owner_id: keepId, sort_order: nextSort + index })
+          .where(eq(SettingImageTable.id, image.id))
+          .run()
+        migrated.setting_images++
+      }
     }
 
     tx.delete(CharacterTable).where(inArray(CharacterTable.id, ids)).run()

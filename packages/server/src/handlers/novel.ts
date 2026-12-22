@@ -200,6 +200,7 @@ import {
   resolveMasterOutline,
   resolveVolumeOutline,
   getWritingBatch,
+  advanceWritingBatch,
   cancelWritingBatch,
   writingBatchCompleted,
   WritingBatchTable,
@@ -1017,7 +1018,19 @@ export function writingBatchProgress(novelID: string, directory: string, activeS
     if (!novel) yield* Effect.fail(novelNotFound(novelID))
     const batch = yield* Effect.promise(() => getWritingBatch(novelID, directory))
     if (!batch) return null
-    return toWritingBatch(batch, batch.status === "running" && !activeSessions.has(batch.session_id))
+    // 批量完成指针会包含刚进入待审批的章；判断等待审批时看最后一个完成章，
+    // 而不是下一个尚未写的章。审批通过后若用户尚未说继续，仍可提示为可恢复。
+    const waitingOrder = batch.last_completed_chapter ?? batch.start_chapter
+    const waitingChapter = db
+      .select({ status: ChapterTable.status })
+      .from(ChapterTable)
+      .where(and(eq(ChapterTable.novel_id, novelID), eq(ChapterTable.order, waitingOrder)))
+      .get()
+    const waitingForUser = waitingChapter?.status === "pending_review"
+    return toWritingBatch(
+      batch,
+      batch.status === "running" && !activeSessions.has(batch.session_id) && !waitingForUser,
+    )
   })
 }
 
@@ -1198,6 +1211,10 @@ export function rollbackChapter(novelID: string, chapterID: string, directory: s
         .where(eq(ChapterTable.id, chapterID))
         .run()
     })
+    yield* Effect.promise(() =>
+      markDerivedStale(novelID, chapterID, computeFingerprint(previous.content), directory),
+    )
+    yield* Effect.sync(() => invalidateChapterFactsByQuote(db, novelID, chapterID, previous.content))
     const updated = db.select().from(ChapterTable).where(eq(ChapterTable.id, chapterID)).get()
     return toChapter(updated!)
   })
@@ -1272,6 +1289,7 @@ export function submitApproval(novelID: string, chapterID: string, input: Approv
     // 本章相关卡去重合并（自动可撤销，retired_into 留痕）+ 为下一章预计算注入快照
     // （下一章不存在时 no-op）；整理先于快照重建，保证注入包反映合并结果
     if (input.action === "approve") {
+      yield* Effect.promise(() => advanceWritingBatch(novelID, chapter!.order, directory))
       yield* Effect.sync(() => markChapterFactsReviewed(db, novelID, chapterID))
       yield* Effect.sync(() => consolidateChapterFacts(db, novelID, chapterID))
       yield* Effect.promise(() => rebuildNextChapterSnapshot(db, novelID, chapterID))

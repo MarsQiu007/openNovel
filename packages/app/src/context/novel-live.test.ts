@@ -17,13 +17,13 @@ describe("isNovelLiveKey", () => {
     expect(isNovelLiveKey(["novel", "bound-sessions", directory, "book-a"], directory, "book-a")).toBe(true)
   })
 
-  test("排除单章正文/版本/批注与目录、小说不匹配的 key", () => {
-    expect(isNovelLiveKey(["novel", "chapter", directory, "book-a", "ch-1"], directory, "book-a")).toBe(false)
+  test("单章正文/版本/批注也随事件失效；目录、小说不匹配的 key 不失效", () => {
+    expect(isNovelLiveKey(["novel", "chapter", directory, "book-a", "ch-1"], directory, "book-a")).toBe(true)
     expect(
       isNovelLiveKey(["novel", "chapter-versions", directory, "book-a", "ch-1"], directory, "book-a"),
-    ).toBe(false)
+    ).toBe(true)
     expect(isNovelLiveKey(["novel", "annotations", directory, "book-a", "chapter", "ch-1"], directory, "book-a")).toBe(
-      false,
+      true,
     )
     expect(isNovelLiveKey(["novel", "detail", "C:/Other", "book-a"], directory, "book-a")).toBe(false)
     expect(isNovelLiveKey(["novel", "detail", directory, "book-b"], directory, "book-a")).toBe(false)

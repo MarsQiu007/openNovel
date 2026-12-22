@@ -203,6 +203,25 @@ describe("formatSnapshotToolOutput 注入层输出", () => {
     expect(result.metadata.active_technique_ids).toEqual([])
     expect(result.metadata.technique_count).toBe(0)
   })
+
+  test("模型可见文本包含运行时开关与 active_technique_briefs 原文，而不只在 metadata", async () => {
+    await seedNovel("novel-1")
+    const snapshot = await assembleSnapshot("novel-1", 0, dir)
+    const result = formatSnapshotToolOutput(snapshot!, { hooks: [] }, {
+      injectionEnabled: true,
+      contentNature: "general",
+      activatedTechniques: [{ id: "tech_x", name: "示例技法" }],
+      activeTechniqueBriefs: [
+        { id: "tech_x", name: "示例技法", instruction: "完整指令：先停顿时再开口。", source: "active" },
+      ],
+    })
+
+    expect(result.output).toContain("injection_enabled: true")
+    expect(result.output).toContain("content_nature: general")
+    expect(result.output).toContain("active_technique_briefs")
+    expect(result.output).toContain("完整指令：先停顿时再开口。")
+    expect(result.metadata.active_technique_briefs?.[0]?.instruction).toBe("完整指令：先停顿时再开口。")
+  })
 })
 describe("formatSnapshotToolOutput 风格规则", () => {
   async function seedStyleGuide(novelId: string, rules: unknown) {

@@ -22,13 +22,16 @@ import {
   EntityRefTable,
   ForeshadowingTable,
   HookRotationTable,
+  ManualEditSyncQueueTable,
   MemoryInjectionSnapshotTable,
   NovelStateLogTable,
   SegmentSummaryTable,
   StoryArcTable,
   StorySpineEntryTable,
+  TechniqueFeedbackTable,
   TechniqueShadowLogTable,
   TensionLogTable,
+  UpgradeRunChapterTable,
   VolumeTable,
   WritingBatchTable,
   cancelWritingBatchTx,
@@ -233,6 +236,18 @@ export function deleteChapterTx(tx: Tx, chapterId: string): ChapterDeletion {
     .where(and(eq(TechniqueShadowLogTable.novel_id, chapter.novel_id), eq(TechniqueShadowLogTable.chapter_number, chapter.order)))
     .run()
   tx.delete(MemoryInjectionSnapshotTable).where(eq(MemoryInjectionSnapshotTable.chapter_id, chapterId)).run()
+  // 多态引用没有外键级联：不清理会在删章后留下永久失败的同步/升级/反馈行。
+  tx.delete(ManualEditSyncQueueTable)
+    .where(
+      and(
+        eq(ManualEditSyncQueueTable.novel_id, chapter.novel_id),
+        eq(ManualEditSyncQueueTable.entity, "chapter"),
+        eq(ManualEditSyncQueueTable.entity_id, chapterId),
+      ),
+    )
+    .run()
+  tx.delete(UpgradeRunChapterTable).where(eq(UpgradeRunChapterTable.chapter_id, chapterId)).run()
+  tx.delete(TechniqueFeedbackTable).where(eq(TechniqueFeedbackTable.chapter_id, chapterId)).run()
   tx.run(sql`DELETE FROM chapter_summary_fts WHERE chapter_id = ${chapterId}`)
   tx.delete(ChapterTable).where(eq(ChapterTable.id, chapterId)).run()
   const result = relocateChaptersTx(tx, chapter.novel_id, { kind: "remove", afterOrder: chapter.order })

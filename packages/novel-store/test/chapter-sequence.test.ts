@@ -47,6 +47,7 @@ import {
   EntityRefTable,
   ForeshadowingTable,
   HookRotationTable,
+  ManualEditSyncQueueTable,
   NovelStateLogTable,
   VolumeTable,
   TensionLogTable,
@@ -54,8 +55,11 @@ import {
   StoryArcTable,
   StorySpineEntryTable,
   TechniqueShadowLogTable,
+  TechniqueFeedbackTable,
   SegmentSummaryTable,
   MemoryInjectionSnapshotTable,
+  UpgradeRunChapterTable,
+  UpgradeRunTable,
 } from "../src/index.js"
 
 let projectDir: string
@@ -488,6 +492,16 @@ describe("deleteChapter 统一删除（tasks 2.2 · D4）", () => {
     db.insert(ArcBeatTable)
       .values({ id: "beat-2", novel_id: "novel-1", arc_id: "arc-1", chapter_id: ch5, chapter_order: 5, label: "被删节拍" })
       .run()
+    db.insert(ManualEditSyncQueueTable)
+      .values({ id: "mq-5", novel_id: "novel-1", entity: "chapter", entity_id: ch5, field: "content" })
+      .run()
+    db.insert(TechniqueFeedbackTable)
+      .values({ id: "fb-5", technique_id: "tech-1", chapter_id: ch5, score: 1 })
+      .run()
+    db.insert(UpgradeRunTable).values({ id: "up-5", novel_id: "novel-1" }).run()
+    db.insert(UpgradeRunChapterTable)
+      .values({ id: "urc-5", run_id: "up-5", chapter_id: ch5 })
+      .run()
 
     const deletion = await deleteChapter(ch5, projectDir)
     expect(deletion).toMatchObject({ novelId: "novel-1", oldOrder: 5, batchCancelled: true })
@@ -502,6 +516,9 @@ describe("deleteChapter 统一删除（tasks 2.2 · D4）", () => {
     expect(db.select().from(AnnotationTable).where(eq(AnnotationTable.target_id, ch5)).all()).toHaveLength(0)
     expect(db.select().from(AnnotationRoundTable).where(eq(AnnotationRoundTable.target_id, ch5)).all()).toHaveLength(0)
     expect(db.select().from(MemoryInjectionSnapshotTable).where(eq(MemoryInjectionSnapshotTable.chapter_id, ch5)).all()).toHaveLength(0)
+    expect(db.select().from(ManualEditSyncQueueTable).where(eq(ManualEditSyncQueueTable.id, "mq-5")).all()).toHaveLength(0)
+    expect(db.select().from(TechniqueFeedbackTable).where(eq(TechniqueFeedbackTable.id, "fb-5")).all()).toHaveLength(0)
+    expect(db.select().from(UpgradeRunChapterTable).where(eq(UpgradeRunChapterTable.id, "urc-5")).all()).toHaveLength(0)
     const foreshadowing = db.select().from(ForeshadowingTable).all()
     expect(foreshadowing.map((f) => [f.planted_chapter_id, f.resolved_chapter_id])).toEqual([
       [null, null],

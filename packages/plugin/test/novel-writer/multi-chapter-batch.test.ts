@@ -1,4 +1,4 @@
-﻿import { describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { directorAgent } from "../../src/novel-writer/agents/director.js"
 import { pipelineAgent } from "../../src/novel-writer/agents/pipeline.js"
 
@@ -13,7 +13,8 @@ describe("multi-chapter batch prompts", () => {
     // 断点续跑契约（agent-background-job-recovery D3）：首步登记、逐章核对、续跑按记录定断点
     expect(prompt).toContain("begin_writing_batch")
     expect(prompt).toContain("get_writing_batch")
-    expect(prompt).toContain("不要重复写作，推进到下一未写章")
+    expect(prompt).toContain("final/published` 才算已完成")
+    expect(prompt).toContain("已有正文但不是 `final/published` 的章节交给 @pipeline 续跑而不是跳过")
   })
 
   test("pipeline 保持单章边界并要求完整完成报告", () => {
@@ -26,5 +27,7 @@ describe("multi-chapter batch prompts", () => {
     // 断点续跑自检（agent-background-job-recovery D4）：残骸三态入步表
     expect(prompt).toContain("步骤 0：断点续跑自检")
     expect(prompt).toContain("不要对已有正文的章重复写作")
+    expect(prompt).toContain("content 非空且 status=draft / revised / audited / drafting")
+    expect(prompt).toContain("status=pending_review")
   })
 })

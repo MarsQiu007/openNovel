@@ -5,7 +5,7 @@
  * AI 重建逻辑由 plugin 层实现，本文件只维护数据层状态。
  */
 import { createHash } from "crypto"
-import { and, eq, inArray, isNull, ne } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne, lte, gte } from "drizzle-orm"
 import {
   ManualEditSyncQueueTable,
   NovelTable,
@@ -327,7 +327,13 @@ export async function markDerivedStale(
     await db
       .update(SegmentSummaryTable)
       .set({ source_fingerprint: null })
-      .where(and(eq(SegmentSummaryTable.novel_id, novelId), eq(SegmentSummaryTable.start_chapter, chapter.order)))
+      .where(
+        and(
+          eq(SegmentSummaryTable.novel_id, novelId),
+          lte(SegmentSummaryTable.start_chapter, chapter.order),
+          gte(SegmentSummaryTable.end_chapter, chapter.order),
+        ),
+      )
       .run()
   }
 

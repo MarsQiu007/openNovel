@@ -167,11 +167,12 @@ jobs:
       - name: Build node-runtime test bundles
         run: |
           bun build --target=node --outfile /tmp/ns-with-transaction.mjs packages/novel-store/test-node/with-transaction.node.ts
+          bun build --target=node --outfile /tmp/ns-technique-feedback-migration.mjs packages/novel-store/test-node/technique-feedback-migration.node.ts
           bun build --target=node --outfile /tmp/opennovel-sync-consume.mjs packages/opennovel/test-node/sync-consume.node.ts
 
       - name: Verify bundles resolved the node driver condition
         run: |
-          for f in /tmp/ns-with-transaction.mjs /tmp/opennovel-sync-consume.mjs; do
+          for f in /tmp/ns-with-transaction.mjs /tmp/ns-technique-feedback-migration.mjs /tmp/opennovel-sync-consume.mjs; do
             grep -q "setReturnArrays" "$f"
             ! grep -q "bun:sqlite" "$f"
           done
@@ -183,7 +184,7 @@ jobs:
 
       - name: Run node-runtime tests
         timeout-minutes: 10
-        run: node --test /tmp/ns-with-transaction.mjs /tmp/opennovel-sync-consume.mjs
+        run: node --test /tmp/ns-with-transaction.mjs /tmp/ns-technique-feedback-migration.mjs /tmp/opennovel-sync-consume.mjs
 
   e2e:
     name: e2e (${{ matrix.settings.name }})

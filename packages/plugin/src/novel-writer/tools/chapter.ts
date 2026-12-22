@@ -40,6 +40,7 @@ import {
   detectCoordinateLeak,
   detectOutlineLabels,
   getChapterLengthMax,
+  getFirstPendingReviewChapter,
   getFirstUnpassedChapter,
   getTargetWordCount,
 } from "./chapter-guards.js"
@@ -49,6 +50,7 @@ import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-cont
 import { stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { recordMetrics, recordMetricsBatch } from "../evaluate/metrics.js"
 import { finalizeActivatedTechniqueUsage } from "../technique-activation.js"
+import { checkContentSyncGate } from "../edit-sync-gate.js"
 
 export const createChapterTools = (deps: { session: SessionDomain }) => ({
   write_chapter: defineTool({
@@ -66,6 +68,15 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
           `章节不存在：${args.chapter_id}。请先用 list_chapters 定位真实章节 ID；若章节尚不存在，可先派发 @outliner 生成章纲创建章节。`,
           { code: "chapter_not_found" },
         )
+
+      const syncGate = checkContentSyncGate(chapter.novel_id, chapter.order, ctx.directory)
+      if (!syncGate.allowed) {
+        throw toolFailure(
+          "gate_blocked",
+          `${syncGate.reason}。请等待自动同步完成（或在同步面板重试）；若确认可基于现状继续，由用户显式跳过后再写作。`,
+          { code: "content_sync_pending" },
+        )
+      }
 
       // 新书兜底：完全无核心设定时禁止静默裸写第一章，但保留旧书和已有设定项目的写作路径。
       if (chapter.order === 1 && chapter.content.length === 0) {
@@ -88,10 +99,11 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
       }
 
       // 顺序门禁：review 模式逐章串行——前置章节未全部通过审批时，不得写后续章节正文
+      const writingMode = readNovelConfig(projectDirFromCtx(ctx.directory)).writing_mode
       const firstUnpassed =
-        readNovelConfig(projectDirFromCtx(ctx.directory)).writing_mode === "review"
+        writingMode === "review"
           ? await getFirstUnpassedChapter(db, chapter.novel_id, chapter.order)
-          : null
+          : await getFirstPendingReviewChapter(db, chapter.novel_id, chapter.order)
       checkChapterSequentialGate("write_chapter", firstUnpassed)
 
       const pendingCount = await db
@@ -233,6 +245,14 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
           `章节不存在：${args.chapter_id}。请先用 list_chapters 定位真实章节 ID；若章节尚不存在，可先派发 @outliner 生成章纲创建章节。`,
           { code: "chapter_not_found" },
         )
+      const syncGate = checkContentSyncGate(chapter.novel_id, chapter.order, ctx.directory)
+      if (!syncGate.allowed) {
+        throw toolFailure(
+          "gate_blocked",
+          `${syncGate.reason}。请等待自动同步完成（或在同步面板重试）；若确认可基于现状继续，由用户显式跳过后再修订。`,
+          { code: "content_sync_pending" },
+        )
+      }
       if (chapter.content.length === 0)
         throw toolFailure(
           "state_conflict",
@@ -245,10 +265,11 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
         )
 
       // 顺序门禁：review 模式逐章串行——前置章节未全部通过审批时，不得修订后续章节正文
+      const writingMode = readNovelConfig(projectDirFromCtx(ctx.directory)).writing_mode
       const firstUnpassed =
-        readNovelConfig(projectDirFromCtx(ctx.directory)).writing_mode === "review"
+        writingMode === "review"
           ? await getFirstUnpassedChapter(db, chapter.novel_id, chapter.order)
-          : null
+          : await getFirstPendingReviewChapter(db, chapter.novel_id, chapter.order)
       checkChapterSequentialGate("revise_chapter", firstUnpassed)
 
       const pendingCount = await db
@@ -519,7 +540,7 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
     description:
       "更新章节标题或状态，或显式解决 AI 拆章待补清洗章节（resolve_split_cleaning=true + content）。可通过 chapter_id（UUID）或 chapter_number（章节序号，从 1 开始）定位章节，二选一。\n" +
       "**章节标识来源**：章节标识必须来自 list_chapters、read_chapter_outline 或章纲生成等工具的真实返回，禁止自行构造。\n" +
-      "**审批门禁**：项目 writing_mode=review 时，禁止直接设 status=final（必须走阅读页审批流 — 调 submitApproval 工具）；auto 模式下允许。其他状态（draft/pending_review/rejected/audited/revised/published）按需可设。\n" +
+      "**审批门禁**：项目 writing_mode=review 时禁止直接设 status=final/published（须由用户在阅读页审批）；auto 模式下允许。单次结案覆盖用 override_mode（auto/review），只影响本章、不修改配置。其他状态（draft/pending_review/rejected/audited/revised/published）按需可设。\n" +
       "正文内容请用 write_chapter/revise_chapter，不要用本工具写正文。",
     args: Schema.Struct({
       novel_id: Schema.optional(
@@ -553,6 +574,12 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
       content: Schema.optional(
         Schema.String.annotate({
           description: "仅 resolve_split_cleaning=true 时使用的整章清洗正文；普通标题/状态更新请勿传",
+        }),
+      ),
+      override_mode: Schema.optional(
+        Schema.Literals(["auto", "review"]).annotate({
+          description:
+            "仅用于本次单章结案的模式覆盖，不修改项目配置：review→auto 允许本章直接 final；auto→review 拒绝本章直接 final（应先置 pending_review 等审批）",
         }),
       ),
     }),
@@ -677,20 +704,29 @@ export const createChapterTools = (deps: { session: SessionDomain }) => ({
         throw toolFailure("param_error", "未提供任何要更新的字段：请传入 title 或 status 之一。")
       }
 
-      // 审批门禁：review 模式下禁止直接设 final/published — 必须走审批流
+      // 审批门禁：review 模式下禁止直接设 final/published — 必须走审批流。
+      // override_mode 只覆盖本次该章结案，不修改 .novel/config.json，也不豁免
+      // 前置章节顺序门禁；auto→review 覆盖时禁止调用方直接 final。
       if (args.status !== undefined) {
         const mode = readNovelConfig(projectDirFromCtx(ctx.directory))
-        if (mode.writing_mode === "review" && (args.status === "final" || args.status === "published")) {
+        const effectiveMode = args.override_mode ?? mode.writing_mode
+        if ((args.status === "final" || args.status === "published") && effectiveMode === "review") {
           throw toolFailure(
             "gate_blocked",
-            `当前项目写作模式为 review，禁止直接设 status=${args.status}。` +
-              `必须先在阅读页提交审批（submitApproval 工具）或用户在阅读页批准/驳回。` +
+            `本次写作模式为 review，禁止直接设 status=${args.status}。` +
+              `必须由用户在阅读页批准/驳回。` +
               `如需立即结案，请先切换为 auto 模式（update_project_config 改 writing_mode=auto），或用 director 对话让用户改模式。`,
           )
         }
       }
 
       const updated = await updateChapter(chapter.id, fields, ctx.directory)
+      // review 模式不会走到 advance_chapter；进入待审或直接定稿同样代表本章
+      // 已完成写作流水线，应该推进批量完成指针（单调、幂等）。审批通过另行
+      // 推进一次，可修复升级前已停在等待审批的 running 批量。
+      if (args.status === "pending_review" || args.status === "final" || args.status === "published") {
+        await advanceWritingBatch(chapter.novel_id, chapter.order, ctx.directory)
+      }
       // 自评价埋点：进入待审批计一次审批请求（C2 拒绝率分母；定稿决策在 novel-store handleApproval 计数）
       if (args.status === "pending_review" && chapter.status !== "pending_review") {
         recordMetrics(projectDirFromCtx(ctx.directory), {

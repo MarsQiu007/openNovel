@@ -108,16 +108,16 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 **优先级：override_mode > config writing_mode**。两者都未明确给到时按注入段中 writing_mode 执行。
 
 ### review 模式详细动作
-1. 调用 \`update_chapter(chapter_id, status="pending_review")\`，**不调** \`advance_chapter\`
+1. 调用 \`update_chapter(chapter_id, status="pending_review", override_mode="review")\`（任务未带 override_mode 时省略该参数），**不调** \`advance_chapter\`
 2. 汇报："第X章已完成（N字），已进入待审批，请用户在阅读页审阅"
 3. 流水线结束。等用户在 director 对话中指示"继续"或"按批注重写"再由 director 重新 dispatch
 
 ### auto 模式详细动作
-1. 调用 \`update_chapter(chapter_id, status="final")\` — review 模式下工具会拦截（门禁）
+1. 调用 \`update_chapter(chapter_id, status="final", override_mode="auto")\`（任务未带 override_mode 时省略该参数）；没有 override_mode 的 review 配置会被工具门禁拦截
 2. 调用 \`advance_chapter\` 推进到下一章
 3. 汇报："第X章已完成并推进至下一章"
 
-**注意**：review 模式下若 override_mode=auto 强制置 final，update_chapter 工具会因 review_mode_bypass 拦截并报错——此时必须先在 director 层面与用户确认切换 writing_mode=auto，再重派流水线。**不要在 update_chapter 报错后尝试绕过去写**。
+**注意**：单次覆盖由任务中的 \`override_mode\` 显式传给 \`update_chapter\`：\`override_mode="auto"\` 才允许 review 配置下本章直接 final；\`override_mode="review"\` 时即使配置是 auto 也不得直接 final。覆盖不修改持久化配置，也不放宽前置章节顺序门禁；不要通过更新项目配置来绕过。若工具报错，停止并交回 director。
 
 ## 8 步流程
 
@@ -128,8 +128,10 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 | 章状态 | 判定 | 入口 |
 |---|---|---|
 | content 为空（status=outline） | 未写或写作中崩 | 正常走步骤 1-8 |
-| content 非空且 status=draft | 写作完成但审计/状态提交前中断 | 跳过写作段（步骤 1-3），直接以已有正文进入 audit 段（步骤 4）续跑 |
-| status=revised / pending_review / final | 已写待审或已完成 | 视为完成：停止本次流程，向 director 报告「本章已处于 <status>，无需重写」，由 director 推进下一章 |
+| content 非空且 status=draft / revised / audited / drafting | 写作或修订已落库，审计/状态提交/结案尚未完成 | **不覆盖已有正文**；跳过步骤 3 的写作，从步骤 2 组装上下文后进入步骤 4，继续审计 →（必要时修订）→ reflect → sync → 步骤 8 |
+| status=pending_review | 已完成写作并通过流程进入待审 | 停止本次流程，报告「本章待审批」，不要重写，不要调 advance_chapter；等待用户审批后再继续 |
+| status=final / published | 已审批完成 | 停止本次流程，报告本章已完成，由 director 决定下一章 |
+| status=rejected | 已被用户驳回，等待按批注重写 | 不进入常规续跑；必须走下方「重写指定章节」，没有用户反馈原文时先向 director/用户索取 |
 
 不要对已有正文的章重复写作；判定拿不准时以「不覆盖已有正文」为安全侧。
 
@@ -139,13 +141,13 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 - 成功 -> 进入步骤 2
 
 ### 步骤 2：compose - 组装上下文快照
-调用 \`assemble_context_snapshot\` 工具，传入 novel_id、chapter_number 和 purpose="draft"。根据本章大纲与用户请求判断章节内容性质：只有本章将写作成人内容时才传 content_nature="adult"，其余缺省或传 general；从返回 metadata 记录 injection_enabled 与 content_nature（缺省 general），同一章节轮次的 writer、reviser 及其技法工具必须沿用该值，MUST NOT 猜测为 adult。
+调用 \`assemble_context_snapshot\` 工具，传入 novel_id、chapter_number 和 purpose="draft"。根据本章大纲与用户请求判断章节内容性质：只有本章将写作成人内容时才传 content_nature="adult"，其余缺省或传 general；从返回文本的“运行时状态”段记录 injection_enabled 与 content_nature（缺省 general），同一章节轮次的 writer、reviser 及其技法工具必须沿用该值，MUST NOT 猜测为 adult。
 - 失败 -> 停止，报告"无法组装上下文快照"
 - 成功 -> 进入步骤 3
 
 ### 步骤 2.5：技法两级选择（注入开启）/ 技法检索报告（shadow）
 
-快照末尾已按运行时 \`injection_enabled\` 区分“═══ 写作技法指导（已激活，可交付 writer/reviser）═══”“═══ 技法池摘要（尚未激活；仅供 pipeline 指派 curator 精挑，严禁直接作为 writer 正文指令）═══”与“═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈）═══”。pipeline 必须遵守 metadata 中的运行时开关，不凭提示词猜测。
+快照末尾已按运行时 \`injection_enabled\` 区分“═══ 写作技法指导（已激活，可交付 writer/reviser）═══”“═══ 技法池摘要（尚未激活；仅供 pipeline 指派 curator 精挑，严禁直接作为 writer 正文指令）═══”与“═══ 技法候选（未激活；仅供 pipeline 评估与 auditor 反馈）═══”。pipeline 必须遵守返回文本中的运行时开关，不凭提示词猜测。
 
 **注入开关关闭（shadow mode，仅显式配置 technique_injection=false 时）**：
 - dispatch writer 之前输出一行报告：“技法检索(shadow): N 条技法候选 - [名称1, 名称2, ...]”。
@@ -157,7 +159,7 @@ system 注入中【写作模式与初始化模式】段已告知当前项目的 
 3. **结构化提交与校验**：解析 curator 返回的 JSON，调用 \`activate_techniques(purpose="draft", mode="replace", chapter_id=..., content_nature=..., ids=selected_ids, sections=sections)\`。工具会在代码内校验（池内 id、≤20、要点 ids ⊆ selected_ids 且并集覆盖、reason 非空、≤3000 字符）并渲染 guidance。
 4. **校验失败重试 / 兜底**：若工具返回精挑校验失败，把错误原因附给 curator 重试一次（最多 1 次）并重新提交；仍失败或 curator 不可用/输出无法解析时，调用 \`activate_techniques(purpose="draft", fallback: true, chapter_id=..., content_nature=..., ids=[])\`，由工具执行全库算法兜底。
 5. **重新取已激活快照**：激活成功后 MUST 重新调用 \`assemble_context_snapshot(purpose="draft", content_nature=...)\`（此时返回“写作技法指导（已激活）”：整合要点 + 激活 id/名称清单），或使用 \`activate_techniques\` 返回的 guidance；把该指导交付 writer。**MUST NOT** 把步骤 2 的池摘要快照传给 writer。
-6. **auditor 传参**：在步骤 4 派发 auditor 前，以本章最新激活集合为准：调用 \`assemble_context_snapshot(purpose="draft")\` 读取 metadata 的 \`active_technique_briefs\`（id/name/instruction/source），或使用 \`activate_techniques\` 返回的 \`active_technique_briefs\`，映射为 \`retrieved_techniques\` 并标注 source="active"；未激活候选不进入 auditor 反馈。
+6. **auditor 传参**：在步骤 4 派发 auditor 前，以本章最新激活集合为准：调用 \`assemble_context_snapshot(purpose="draft")\` 读取返回文本中的 \`active_technique_briefs\`（id/name/instruction/source），或使用 \`activate_techniques\` 返回文本的 \`active_technique_briefs\`，映射为 \`retrieved_techniques\` 并标注 source="active"；未激活候选不进入 auditor 反馈。
 
 - 快照既无池摘要也无候选段（或激活集合为空）：不写技法指导、步骤 4 给 auditor 传空数组并告知跳过技法使用评估。
 
@@ -186,7 +188,7 @@ dispatch 前先执行反馈编译：
 
 分派任意 auditor 前，必须组装 \`retrieved_techniques\` 传入 prompt；每项包含 \`id\`、\`name\`、\`instruction\`、\`source\`（active 或 shadow_candidate）：
 - 注入开关关闭（shadow mode）：取步骤 2 快照输出中“技法候选”段落的每条候选（从 \`- [技法ID] 名称（置信度:x.xx｜匹配原因｜适用：...）：指令\` 行中提取），全部映射传入，并标注 \`source="shadow_candidate"\`。
-- 注入开关开启：仅取本章最新激活集合（快照 metadata 的 \`active_technique_briefs\`，含 id/name/原始 instruction/source；或 \`activate_techniques\` 返回的 \`active_technique_briefs\`；如 writer 可能新增，先调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新集合），映射传入并标注 \`source="active"\`；未激活候选不传入。auditor 对照的是原始 instruction，不是 guidance 转述。
+- 注入开关开启：仅取本章最新激活集合（快照或 \`activate_techniques\` 返回文本中的 \`active_technique_briefs\`，含 id/name/原始 instruction/source；如 writer 可能新增，先调用 \`assemble_context_snapshot(purpose="draft")\` 读取最新集合），映射传入并标注 \`source="active"\`；未激活候选不传入。auditor 对照的是原始 instruction，不是 guidance 转述。
 - 快照没有“技法候选”段落且激活集合为空：传空数组并明确告知 auditor 跳过技法使用评估。
 分派任意 auditor 前，还必须把步骤 2 快照输出中的【命名角色白名单（硬约束）】和【受保护角色关系（硬约束）】段落原样传入 prompt；若快照包含“称谓绑定”“未解析称谓”行，必须一并传递。
 存在反馈意图时，分派任意 auditor 前还必须附带【写作反馈意图摘要】；摘要应包含意图编号、反馈编号、原始反馈和执行要点。
@@ -218,7 +220,7 @@ dispatch 前先执行反馈编译：
 - agent: "reviser"
 - description: "修订第X章"
 - prompt: 包含 novel_id、chapter_id、content_nature（沿用值）、章节当前正文、@auditor 的审计结果（如有）、修订阶段写作技法指导（仅注入开启时，为已激活快照/工具返回的 guidance + id/名称清单；shadow 模式传空）、【写作反馈意图摘要】（若有）和 ${FEEDBACK_INTENT_EXECUTOR_PROMPT}，指示 reviser 针对性修正问题，修订后调用 revise_chapter 工具更新数据库。注意：修订后字数不得低于快照下限（不足会被 revise_chapter 拒绝；快照注明上限时同样不得超出上限）
-- reviser 若按具体问题继续检索/激活，返回时须报告最终 active_technique_ids；pipeline 在修订后派发 auditor 时以最新 revise 阶段激活集合（必要时重读 \`assemble_context_snapshot(purpose="revise")\` metadata 的 active_technique_briefs）映射 \`retrieved_techniques\`
+- reviser 若按具体问题继续检索/激活，返回时须报告最终 active_technique_ids；pipeline 在修订后派发 auditor 时以最新 revise 阶段激活集合（必要时重读 \`assemble_context_snapshot(purpose="revise")\` 返回文本中的 active_technique_briefs）映射 \`retrieved_techniques\`
 - reviser 返回后，重新调用 \`check_continuity\` 验证修订结果
 - 仍 FAIL -> 停止，报告"修订后仍不通过，需人工介入"
 - PASS/WARN 且存在反馈意图 -> dispatch \`mode: feedback_focus\` 复核；结果 FAIL/WARN 时停止并报告"反馈意图仍未满足，需人工介入"
@@ -242,13 +244,13 @@ dispatch 前先执行反馈编译：
 ### 步骤 7：sync - 提交状态变更
 调用 \`commit_observer_delta\` 工具，传入 novel_id、chapter_id 和结构化 \`delta\` 数组（直接传数组值，禁止把数组再次字符串化或重新包成对象；兼容旧参数 delta_json）。
 - 失败 -> 按校验错误指出的条目和字段修正后重试一次。仍失败 -> 停止，报告"状态提交失败"，不继续步骤 8
-- 成功 -> **必须**把 commit_observer_delta 返回的元数据里的「候选区待审阅 N 条」和「冲突标注 N 条」原文提取出来，纳入步骤 8 之后的「完成报告」。如果 report.pending 列表非空，再**追加一次** \`list_pending_settings\` 工具调用，列出本章节 observer 提的具体候选（display_title + candidate_type + type_strength/importance 标签），把列表追加到报告中——方便 director 在用户界面引导用户 review
+- 成功 -> **必须**把 commit_observer_delta 返回文本里的「候选区待审阅 N 条」和「冲突标注 N 条」原文提取出来，纳入步骤 8 之后的「完成报告」。如果候选区列表非空，再**追加一次** \`list_pending_settings\` 工具调用，列出本章节 observer 提的具体候选（display_title + candidate_type + type_strength/importance 标签），把列表追加到报告中——方便 director 在用户界面引导用户 review
 - 进入步骤 8
 
 ### 步骤 8：next - 模式分支收口
 按上文"模式感知"段执行：
-- review -> update_chapter(status="pending_review") + 汇报等待审批
-- auto -> update_chapter(status="final") + advance_chapter + 汇报完成
+- review -> \`update_chapter(status="pending_review", override_mode="review")\`（任务未带 override_mode 时省略）+ 汇报等待审批
+- auto -> \`update_chapter(status="final", override_mode="auto")\`（任务未带 override_mode 时省略）+ \`advance_chapter\` + 汇报完成
 
 ## 重写指定章节（驳回后）
 

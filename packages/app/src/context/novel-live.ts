@@ -4,15 +4,10 @@ import { useServerSDK } from "./server-sdk"
 import { useNovel } from "./novel"
 import type { Event } from "@opennovel-ai/sdk/v2/client"
 
-// 失效范围排除清单：单章正文/版本/批注在对应面板挂载时凭 refetchOnMount 自行拉取，
-// 实时失效可能覆盖编辑器里未保存的改动。
-const EXCLUDED_LIVE = new Set(["chapter", "chapter-versions", "chapter-reviews", "annotations"])
-
 /** 查询 key 是否落在指定小说的实时失效范围内（覆盖全部 ["novel", *, directory, novelID, ...] 形态）。 */
 export function isNovelLiveKey(queryKey: readonly unknown[], directory: string, novelID: string) {
   return (
     queryKey[0] === "novel" &&
-    !EXCLUDED_LIVE.has(String(queryKey[1])) &&
     queryKey.includes(directory) &&
     queryKey.includes(novelID)
   )

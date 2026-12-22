@@ -29,6 +29,7 @@ import {
   RelationshipTable,
   SagaSessionTable,
   serializeCharacterProfile,
+  SettingImageTable,
   StagedChangeTable,
   StoryArcTable,
   WorldMapTable,
@@ -119,6 +120,15 @@ describe("mergeCharactersIntoTarget 单事务全量迁移", () => {
     db.insert(ManualEditSyncQueueTable).values({ id: "mq-1", novel_id: NOVEL_ID, entity: "character", entity_id: "33333333-3333-4333-8333-333333333333", field: "description", category: "creative_fact" }).run()
     db.insert(StagedChangeTable).values({ id: "sc-1", novel_id: NOVEL_ID, kind: "merge", entity_type: "character", entry_ids: JSON.stringify(["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]), reason: "整理草案" }).run()
     db.insert(SagaSessionTable).values({ id: "saga-1", novel_id: NOVEL_ID, trigger_type: "character", trigger_id: "22222222-2222-4222-8222-222222222222" }).run()
+    db.insert(SettingImageTable).values({
+      id: "img-1",
+      novel_id: NOVEL_ID,
+      owner_type: "character",
+      owner_id: "22222222-2222-4222-8222-222222222222",
+      filename: "portrait.png",
+      mime: "image/png",
+      bytes: 12,
+    }).run()
 
     const result = await mergeCharactersIntoTarget(
       projectDir,
@@ -133,6 +143,7 @@ describe("mergeCharactersIntoTarget 单事务全量迁移", () => {
       relationships: 3,
       arcs: 1,
       map_pins: 2,
+      setting_images: 1,
       entity_refs: 2,
       pending_updates: 1,
       memory_facts: 1,
@@ -178,6 +189,9 @@ describe("mergeCharactersIntoTarget 单事务全量迁移", () => {
     expect(db.select().from(DescriptionHistoryTable).where(eq(DescriptionHistoryTable.id, "dh-1")).get()!.entity_id).toBe("11111111-1111-4111-8111-111111111111")
     expect(db.select().from(PendingSettingTable).where(eq(PendingSettingTable.id, "ps-1")).get()!.suggested_entity_id).toBe("11111111-1111-4111-8111-111111111111")
     expect(db.select().from(ManualEditSyncQueueTable).where(eq(ManualEditSyncQueueTable.id, "mq-1")).get()!.entity_id).toBe("11111111-1111-4111-8111-111111111111")
+    expect(db.select().from(SettingImageTable).where(eq(SettingImageTable.id, "img-1")).get()!.owner_id).toBe(
+      "11111111-1111-4111-8111-111111111111",
+    )
     // 整理草案 entry_ids 迁移后去重为单条主卡 ID
     expect(JSON.parse(db.select().from(StagedChangeTable).where(eq(StagedChangeTable.id, "sc-1")).get()!.entry_ids)).toEqual([
       "11111111-1111-4111-8111-111111111111",

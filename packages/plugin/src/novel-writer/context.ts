@@ -774,10 +774,16 @@ export async function assembleSnapshot(
       }
       presentCharacters.push(char)
       const [latestState] = await db
-        .select()
+        .select({
+          active: CharacterStateTable.active,
+          location: CharacterStateTable.location,
+          mood: CharacterStateTable.mood,
+          summary: CharacterStateTable.summary,
+        })
         .from(CharacterStateTable)
-        .where(eq(CharacterStateTable.character_id, char.id))
-        .orderBy(desc(sql`rowid`))
+        .innerJoin(ChapterTable, eq(CharacterStateTable.chapter_id, ChapterTable.id))
+        .where(and(eq(CharacterStateTable.character_id, char.id), lte(ChapterTable.order, chapterNumber)))
+        .orderBy(desc(ChapterTable.order), desc(sql`character_states.rowid`))
         .limit(1)
         .all()
       if (!latestState) {
@@ -1347,6 +1353,17 @@ export function formatSnapshotToolOutput(
     ? []
     : [...legacyActive.map((item) => item.entry.id), ...activated.map((item) => item.id)]
   const activeCount = activeIdsOut.length
+  if (options && (options.injectionEnabled !== undefined || options.contentNature)) {
+    lines.push("", "═══ 运行时状态（必须遵守）═══")
+    if (options.injectionEnabled !== undefined) lines.push(`injection_enabled: ${options.injectionEnabled}`)
+    if (options.contentNature) lines.push(`content_nature: ${options.contentNature}`)
+    if (options.activeTechniqueBriefs && options.activeTechniqueBriefs.length > 0) {
+      lines.push("active_technique_briefs（原始指令，auditor 对照用）：")
+      for (const brief of options.activeTechniqueBriefs) {
+        lines.push(`- [${brief.id}] ${brief.name}（${brief.source}）：${brief.instruction}`)
+      }
+    }
+  }
   return {
     output: lines.join("\n"),
     metadata: {

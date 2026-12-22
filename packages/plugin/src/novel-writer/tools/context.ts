@@ -25,6 +25,7 @@ import { resolveChapterContentNature } from "../technique-nature.js"
 import { applyTechniqueFallbackActivation, resolveTechniqueContext } from "../technique-selection.js"
 import { buildTechniquePool, readTechniquePoolState, recordShadowLog, writeTechniquePoolState } from "../technique-store.js"
 import type { SnapshotTechniqueOptions } from "../context.js"
+import { checkContentSyncGate } from "../edit-sync-gate.js"
 
 export const contextTools = {
   assemble_context_snapshot: defineTool({
@@ -51,6 +52,14 @@ export const contextTools = {
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
       const novelId = await resolveNovelId(db, args.novel_id)
+      const syncGate = checkContentSyncGate(novelId, args.chapter_number, ctx.directory)
+      if (!syncGate.allowed) {
+        throw toolFailure(
+          "gate_blocked",
+          `${syncGate.reason}。请等待自动同步完成（或在同步面板重试）；若确认可基于现状继续，由用户显式跳过后再组装快照。`,
+          { code: "content_sync_pending" },
+        )
+      }
       const purpose = args.purpose ?? "draft"
       const injectionEnabled = readTechniqueInjection(ctx.directory)
       const isWritingPhase = purpose === "draft" || purpose === "revise"

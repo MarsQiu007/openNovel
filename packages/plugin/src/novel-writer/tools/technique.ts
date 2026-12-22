@@ -21,6 +21,7 @@ import {
   readTechniqueInjection,
   resolveChapterOutline,
   TechniqueActivationTable,
+  TechniqueActivationStateTable,
   TechniqueFeedbackTable,
   withTransaction,
 } from "../session-store.js"
@@ -33,6 +34,28 @@ import { listTechniqueEntriesForNovel, loadTechniqueUsageStats, readTechniquePoo
 import { inferChapterSceneTypes } from "../technique-retrieval.js"
 import { compileSceneChecklist } from "../scene-constraints.js"
 import type { TechniqueActivationPurpose, TechniqueEntry } from "../technique.js"
+
+function resolveFeedbackPurpose(
+  db: ReturnType<typeof getDb>,
+  novelId: string,
+  chapterId: string,
+  explicit?: TechniqueActivationPurpose,
+): TechniqueActivationPurpose | undefined {
+  if (explicit !== undefined) return explicit
+  const state = db
+    .select({ purpose: TechniqueActivationStateTable.purpose })
+    .from(TechniqueActivationStateTable)
+    .where(
+      and(
+        eq(TechniqueActivationStateTable.novel_id, novelId),
+        eq(TechniqueActivationStateTable.chapter_id, chapterId),
+      ),
+    )
+    .orderBy(desc(TechniqueActivationStateTable.updated_at))
+    .limit(1)
+    .get()
+  return state?.purpose === "draft" || state?.purpose === "revise" ? state.purpose : undefined
+}
 
 async function resolveChapterTarget(
   session: SessionDomain,
@@ -266,6 +289,12 @@ async function executeTechniqueActivation(
     } else {
       lines.push(formatTechniquesForPrompt(result.entries.map((entry) => ({ entry, matchScore: entry.confidence }))))
     }
+    if (ctx.agent === "pipeline" && result.entries.length > 0) {
+      lines.push("", "active_technique_briefs（原始指令，供 auditor 对照）：")
+      for (const entry of result.entries) {
+        lines.push(`- [${entry.id}] ${entry.name}（active）：${entry.instruction}`)
+      }
+    }
     return {
       title,
       output: lines.join("\n"),
@@ -410,6 +439,11 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       score: Schema.Number.annotate({ description: "技法运用效果评分 0-1，1 为效果显著" }),
       was_used: Schema.Boolean.annotate({ description: "技法是否在正文中被实际运用" }),
       comment: Schema.String.annotate({ description: "评语（可为空字符串）" }),
+      purpose: Schema.optional(
+        Schema.Literals(["draft", "revise"]).annotate({
+          description: "对应激活阶段；省略时按本章最近更新的激活状态判定",
+        }),
+      ),
     }),
     async execute(args, ctx) {
       const db = getDb(ctx.directory)
@@ -428,6 +462,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       }
       const injectionEnabled = readTechniqueInjection(ctx.directory)
       if (injectionEnabled) {
+        const feedbackPurpose = resolveFeedbackPurpose(db, novelId, args.chapter_id, args.purpose)
         const active = db
           .select({ technique_id: TechniqueActivationTable.technique_id })
           .from(TechniqueActivationTable)
@@ -437,6 +472,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
               eq(TechniqueActivationTable.chapter_id, args.chapter_id),
               eq(TechniqueActivationTable.technique_id, args.technique_id),
               eq(TechniqueActivationTable.active, 1),
+              ...(feedbackPurpose ? [eq(TechniqueActivationTable.purpose, feedbackPurpose)] : []),
             ),
           )
           .get()
@@ -1063,6 +1099,11 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       "批量记录写作技法的使用反馈（auditor 专用）。items 1–20 条：was_used=true 必填 score（0–1），was_used=false 可省略 score/comment（score 记 0）；按 (technique_id, chapter_id) 幂等 upsert；逐条校验并返回 saved/rejected（局部失败不阻断其余合法条目，章节不存在等结构性错误整批失败）；同批重复 technique_id 以最后一条为准。",
     args: Schema.Struct({
       chapter_id: Schema.String.annotate({ description: "章节 ID" }),
+      purpose: Schema.optional(
+        Schema.Literals(["draft", "revise"]).annotate({
+          description: "对应激活阶段；省略时按本章最近更新的激活状态判定",
+        }),
+      ),
       items: Schema.mutable(
         Schema.Array(
           Schema.Struct({
@@ -1093,6 +1134,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
       const entryIds = new Set(entries.map((entry) => entry.id))
       const activeIds = new Set<string>()
       if (injectionEnabled) {
+        const feedbackPurpose = resolveFeedbackPurpose(db, novelId, args.chapter_id, args.purpose)
         const rows = db
           .select({ technique_id: TechniqueActivationTable.technique_id })
           .from(TechniqueActivationTable)
@@ -1101,6 +1143,7 @@ export const createTechniqueTools = (deps: { session: SessionDomain }) => ({
               eq(TechniqueActivationTable.novel_id, novelId),
               eq(TechniqueActivationTable.chapter_id, args.chapter_id),
               eq(TechniqueActivationTable.active, 1),
+              ...(feedbackPurpose ? [eq(TechniqueActivationTable.purpose, feedbackPurpose)] : []),
             ),
           )
           .all()

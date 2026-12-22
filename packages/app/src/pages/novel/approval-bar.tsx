@@ -1,4 +1,4 @@
-import { createSignal, Match, Show, Switch } from "solid-js"
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { useQueryClient } from "@tanstack/solid-query"
 import { useNavigate } from "@solidjs/router"
 import { useChapterApprovalState } from "@/context/novel-approval"
@@ -51,7 +51,7 @@ type ApprovalBarProps = {
 
 export default function ApprovalBar(props: ApprovalBarProps) {
   const language = useLanguage()
-  const approvalState = useChapterApprovalState({ status: props.status })
+  const approvalState = createMemo(() => useChapterApprovalState({ status: props.status }))
   const approval = useSubmitApproval()
   const queryClient = useQueryClient()
   const sdk = useSDK()
@@ -134,7 +134,7 @@ export default function ApprovalBar(props: ApprovalBarProps) {
 
   return (
     <Switch>
-      <Match when={approvalState === "pending"}>
+      <Match when={approvalState() === "pending"}>
         <div class="shrink-0">
           <div class="flex items-center justify-between px-6 py-3 border-t border-v2-border-border-base">
             <div class="flex items-center gap-3">
@@ -201,7 +201,7 @@ export default function ApprovalBar(props: ApprovalBarProps) {
           </Show>
         </div>
       </Match>
-      <Match when={approvalState === "settled"}>
+      <Match when={approvalState() === "settled"}>
         <div class="flex items-center justify-between px-6 py-3 border-t border-v2-border-border-base shrink-0">
           <div class="flex items-center gap-3">
             <span class="text-sm text-v2-text-text-faint">{language.t("novel.approval.title")}</span>
@@ -212,7 +212,7 @@ export default function ApprovalBar(props: ApprovalBarProps) {
           <Tag variant={STATUS_BADGE[props.status] ?? "neutral"}>{statusLabel(language, props.status)}</Tag>
         </div>
       </Match>
-      <Match when={approvalState === "none"}>
+      <Match when={approvalState() === "none"}>
         <div class="flex items-center justify-between px-6 py-3 border-t border-v2-border-border-base shrink-0">
           <span class="text-sm text-v2-text-text-faint">{statusLabel(language, props.status)}</span>
         </div>

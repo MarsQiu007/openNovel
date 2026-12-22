@@ -641,8 +641,8 @@ export const importSplitTools = {
       if (startIdx === -1) {
         return {
           title: "import_split_window",
-          output: "拆章游标已到全书末尾，组章完成，无剩余窗口。",
-          metadata: { novel_id: context.novelId, exhausted: true },
+          output: `拆章游标已到全书末尾，组章完成，无剩余窗口。\nexhausted: true\narchive_word_count: ${context.archive.word_count}`,
+          metadata: { novel_id: context.novelId, exhausted: true, archive_word_count: context.archive.word_count },
         }
       }
       if (context.units[startIdx].start !== context.cursor)
@@ -710,6 +710,9 @@ export const importSplitTools = {
       const quoteDiagnosis = diagnoseQuotes(context.text)
       if (quoteDiagnosis !== null) lines.push("", "⚠ " + quoteDiagnosis)
       lines.push("", "窗口句柄 window_id=" + windowId + "（边界模式 " + decision.mode + "；import_split_extract 传此 window_id，无需抄写游标）。")
+      lines.push(
+        "archive_word_count: " + context.archive.word_count + "；remaining_word_count: " + remaining + "；exhausted: false",
+      )
       return {
         title: "import_split_window",
         output: lines.join("\n"),

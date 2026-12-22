@@ -3,7 +3,7 @@
  *
  * 从 novel-writer.ts 原样搬入，V1/V2 双入口窗口期共用同一份实现。
  */
-import { and, eq, lt, notInArray } from "drizzle-orm"
+import { and, eq, inArray, lt, notInArray } from "drizzle-orm"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { parseStyleRules } from "../context.js"
 import { ChapterTable, getDb, StyleGuideTable } from "../session-store.js"
@@ -139,6 +139,32 @@ export async function getFirstUnpassedChapter(
         eq(ChapterTable.novel_id, novelId),
         lt(ChapterTable.order, order),
         notInArray(ChapterTable.status, [...PASSED_CHAPTER_STATUSES]),
+      ),
+    )
+    .orderBy(ChapterTable.order)
+    .limit(1)
+    .all()
+  return row ?? null
+}
+
+/**
+ * 即使项目配置为 auto，也不得跨过用户本次要求“先审阅”的章节。
+ * 单次 review 覆盖会留下 pending_review（驳回后 rejected）状态；下章正文写入
+ * 前把它当作待用户处理的门禁，避免覆盖模式在下一章意外绕过。
+ */
+export async function getFirstPendingReviewChapter(
+  db: ReturnType<typeof getDb>,
+  novelId: string,
+  order: number,
+): Promise<{ order: number; title: string; status: string } | null> {
+  const [row] = await db
+    .select({ order: ChapterTable.order, title: ChapterTable.title, status: ChapterTable.status })
+    .from(ChapterTable)
+    .where(
+      and(
+        eq(ChapterTable.novel_id, novelId),
+        lt(ChapterTable.order, order),
+        inArray(ChapterTable.status, ["pending_review", "rejected"]),
       ),
     )
     .orderBy(ChapterTable.order)

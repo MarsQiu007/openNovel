@@ -136,4 +136,41 @@ describe("applyBudget P5/P6", () => {
     total += result.chapterOutline ? Math.ceil(result.chapterOutline.length / 1.5) : 0
     expect(total).toBeLessThanOrEqual(12500)
   })
+
+  test("P2 最近章节摘要预算不足时保留最新章，而不是从旧章开始截断", () => {
+    const result = applyBudget(
+      makePacket({
+        recentChapterSummaries: [1, 2, 3].map((chapterOrder) => ({
+          chapterOrder,
+          chapterTitle: `第${chapterOrder}章`,
+          summary: "长摘要".repeat(400),
+          keyEvents: [],
+        })),
+      }),
+    )
+    const orders = result.recentChapterSummaries.map((chapter) => chapter.chapterOrder)
+    expect(orders).toContain(3)
+    expect(orders).not.toContain(1)
+    expect(orders).toEqual([...orders].sort((a, b) => a - b))
+  })
+
+  test("超长卷摘要被裁到 P2 预算内，不会挤空最近章节摘要", () => {
+    const result = applyBudget(
+      makePacket({
+        volumeSummary: "卷摘要内容".repeat(1500),
+        recentChapterSummaries: [
+          { chapterOrder: 10, chapterTitle: "第十章", summary: "最近一章摘要", keyEvents: ["关键事件"] },
+        ],
+      }),
+    )
+    expect(result.recentChapterSummaries.map((chapter) => chapter.chapterOrder)).toEqual([10])
+    expect(result.volumeSummary).not.toBeNull()
+    const volumeTokens = result.volumeSummary ? Math.ceil(result.volumeSummary.length / 1.5) : 0
+    const recentTokens = result.recentChapterSummaries.reduce(
+      (sum, chapter) =>
+        sum + Math.ceil((chapter.chapterTitle + chapter.summary + chapter.keyEvents.join("")).length / 1.5),
+      0,
+    )
+    expect(volumeTokens + recentTokens).toBeLessThanOrEqual(2000)
+  })
 })

@@ -185,6 +185,45 @@ describe("快照活跃角色空状态回退", () => {
     expect(out).not.toContain("- 歇业掌柜（")
   })
 
+  test("最新角色状态按章节序号取，重跑旧章重新插入的 rowid 不会反超后续章", async () => {
+    const db = await seedNovel()
+    await db.insert(CharacterTable).values({
+      id: "char-order",
+      novel_id: "novel-import",
+      name: "按序角色",
+      role: "主角",
+      description: "测试角色",
+    }).run()
+    await db.insert(ChapterTable).values({ id: "ch-3", novel_id: "novel-import", title: "第三章", order: 3 }).run()
+    // 先插入较新章节的状态，再模拟重跑第一章时重新插入（rowid 更大）。
+    await db.insert(CharacterStateTable).values({
+      id: "st-new",
+      character_id: "char-order",
+      chapter_id: "ch-3",
+      active: 1,
+      location: "第三章地点",
+      mood: "第三章情绪",
+      summary: "第三章状态",
+    }).run()
+    await db.insert(CharacterStateTable).values({
+      id: "st-old-reinserted",
+      character_id: "char-order",
+      chapter_id: "ch-1",
+      active: 1,
+      location: "第一章旧地点",
+      mood: "第一章旧情绪",
+      summary: "第一章旧状态",
+    }).run()
+
+    const snapshot = await assembleSnapshot("novel-import", 3, dir)
+    expect(snapshot!.activeCharacters[0]).toMatchObject({
+      name: "按序角色",
+      location: "第三章地点",
+      mood: "第三章情绪",
+      summary: "第三章状态",
+    })
+  })
+
 
   test("已有活跃状态时，无状态新角色仍进入活跃角色段（并集模型）", async () => {
     const db = await seedNovel("novel-union")

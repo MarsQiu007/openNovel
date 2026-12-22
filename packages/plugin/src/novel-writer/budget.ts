@@ -142,6 +142,16 @@ function truncateArray<T>(items: T[], tokenFn: (item: T) => number, budget: numb
   return result
 }
 
+/** 将任意长文本裁到给定 token 预算内，优先在换行处断开并保留截断标记。 */
+function truncateText(text: string, budget: number): string {
+  if (estimateTokens(text) <= budget) return text
+  const marker = "\n…（内容过长已截断）"
+  const maxChars = Math.max(0, Math.floor(budget * 1.5) - marker.length)
+  const head = text.slice(0, maxChars)
+  const lineBreak = head.lastIndexOf("\n")
+  return (lineBreak > maxChars * 0.6 ? head.slice(0, lineBreak) : head) + marker
+}
+
 // ─── 各层预算裁剪 ───
 
 /**
@@ -194,25 +204,34 @@ function applyP1Budget(packet: ContextPacket): void {
 }
 
 /**
- * P2 预算裁剪：卷摘要 > 最近章节摘要 > 段摘要，确保不超过 2K tokens
+ * P2 预算裁剪：最近章节摘要 > 卷摘要 > 段摘要，确保不超过 2K tokens
  *
  * P2 字段：volumeSummary, recentChapterSummaries, segmentSummaries
- * 策略：volumeSummary 更紧凑，优先保留；最近章节摘要对连续性最关键，其次保留；
- * 段摘要（中景记忆）用剩余预算保留最新的段，丢弃最旧的段
+ * 策略：最近章节摘要对连续性最关键，先保留最新的一章，再保留更早的；
+ * 卷摘要只使用剩余额度并允许截断（此前可无上限吞掉整个 P2 预算）；
+ * 段摘要（中景记忆）用剩余预算保留最新的段，丢弃最旧的段。
  */
 function applyP2Budget(packet: ContextPacket): void {
   const P2_BUDGET = 2000 // 2K tokens
+  // 调用方按章节升序传入；先保留最新的章，再恢复为渲染需要的升序。
+  const newestFirst = [...packet.recentChapterSummaries].sort((a, b) => b.chapterOrder - a.chapterOrder)
+  const keptRecent = truncateArray(newestFirst, chapterTokens, P2_BUDGET)
+  packet.recentChapterSummaries = keptRecent.sort((a, b) => a.chapterOrder - b.chapterOrder)
+  const recentUsed = keptRecent.reduce((sum, ch) => sum + chapterTokens(ch), 0)
+  const afterRecent = P2_BUDGET - recentUsed
   const volumeTokens = packet.volumeSummary ? estimateTokens(packet.volumeSummary) : 0
-  const remaining = P2_BUDGET - volumeTokens
+  if (packet.volumeSummary) {
+    packet.volumeSummary =
+      volumeTokens <= afterRecent ? packet.volumeSummary : afterRecent > 0 ? truncateText(packet.volumeSummary, afterRecent) : null
+  }
+  const volumeUsed = packet.volumeSummary ? estimateTokens(packet.volumeSummary) : 0
+  const remaining = afterRecent - volumeUsed
   if (remaining <= 0) {
-    packet.recentChapterSummaries = []
     packet.segmentSummaries = []
     return
   }
-  packet.recentChapterSummaries = truncateArray(packet.recentChapterSummaries, chapterTokens, remaining)
-  const recentUsed = packet.recentChapterSummaries.reduce((sum, ch) => sum + chapterTokens(ch), 0)
   // 段摘要按时间升序存储；反转为最新优先裁剪，截断后恢复升序
-  packet.segmentSummaries = truncateArray([...packet.segmentSummaries].reverse(), segmentTokens, remaining - recentUsed).reverse()
+  packet.segmentSummaries = truncateArray([...packet.segmentSummaries].reverse(), segmentTokens, remaining).reverse()
 }
 
 /**

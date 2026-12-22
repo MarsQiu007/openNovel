@@ -11,7 +11,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test"
 import { join } from "path"
-import { mkdirSync, rmSync, writeFileSync } from "fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 // @ts-ignore - bun:sqlite 类型仅在 bun 运行时可用
 import { Database as BunSqlite } from "bun:sqlite"
@@ -242,5 +242,58 @@ describe("chapter-sequential-gate auto 模式不拦", () => {
     const result = await writeChapter(getChapterId(novelId, 2), makeContent())
     const output = (result as { output?: string }).output ?? ""
     expect(output).toContain("已写入")
+  })
+})
+
+describe("override_mode 单章覆盖", () => {
+  test("review 配置下 override_mode=auto 允许本章 final，且不修改持久化配置", async () => {
+    const novelId = await setupBook("单次跳过审核书", "review")
+    const chapterId = getChapterId(novelId, 1)
+    const result = await novelWriterTools.update_chapter.execute(
+      { novel_id: novelId, chapter_id: chapterId, status: "final", override_mode: "auto" },
+      toolCtx(),
+    )
+    expect((result as { output?: string }).output).toContain("状态=final")
+    const config = JSON.parse(readFileSync(join(projectDir, ".novel", "config.json"), "utf8")) as {
+      writing_mode: string
+    }
+    expect(config.writing_mode).toBe("review")
+  })
+
+  test("review 配置下不传 override_mode 仍拒绝直接 final", async () => {
+    const novelId = await setupBook("审核模式门禁书", "review")
+    const err = await novelWriterTools.update_chapter
+      .execute({ novel_id: novelId, chapter_id: getChapterId(novelId, 1), status: "final" }, toolCtx())
+      .then(
+        () => null,
+        (cause: Error) => cause,
+      )
+    expect(err?.name).toBe("gate_blocked")
+    expect(err?.message).toContain("review")
+  })
+
+  test("auto 配置下 override_mode=review 禁止直接 final；置 pending_review 后会拦住下一章正文写入", async () => {
+    const novelId = await setupBook("单次进入审核书", "auto")
+    const chapter1 = getChapterId(novelId, 1)
+    const blocked = await novelWriterTools.update_chapter
+      .execute({ novel_id: novelId, chapter_id: chapter1, status: "final", override_mode: "review" }, toolCtx())
+      .then(
+        () => null,
+        (cause: Error) => cause,
+      )
+    expect(blocked?.name).toBe("gate_blocked")
+
+    await novelWriterTools.update_chapter.execute(
+      { novel_id: novelId, chapter_id: chapter1, status: "pending_review", override_mode: "review" },
+      toolCtx(),
+    )
+    insertChapter(novelId, 2, "第二章", "outline")
+    const err = await writeChapter(getChapterId(novelId, 2), makeContent()).then(
+      () => null,
+      (cause: Error) => cause,
+    )
+    expect(err?.name).toBe("gate_blocked")
+    expect(err?.message).toContain("第 1 章")
+    expect(err?.message).toContain("pending_review")
   })
 })
