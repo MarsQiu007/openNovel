@@ -39,36 +39,41 @@
 - 随机必须确定性（同章两次快照一致，便于测试与可复现）。
 - 池卡输出：`[id] 名称｜场景｜适用｜问题标签｜近20章：用N次·评M次·均分X｜置信度｜指令摘要`（战绩为窗口统计，无已使用反馈时均分显示「—」）。
 - 池抽样沿用 shadow log 记录（小说/章节/场景摘要/池 id 与名称）。
-- 既有 `rankTechniques` 的 `unverified` 曝光位（2 条）仍只服务搜索与兜底候选；写作路径的探索由池的随机探索槽承担，不再另加曝光位。
+- 池记录：抽样时将 `pool_ids` 与 `relevant_ids`（按同章上下文与 `hasSubstantiveSignal` 口径判定的池内条目）写入 `technique_pool_state`（`novel_id` + `chapter_id` + `purpose` 主键），供结构化精挑校验与「少于 8 条合法性」判定；章节删除时级联清理。
+- 既有 `rankTechniques` 的 `unverified` 曝光位（2 条）仍只服务搜索/按需检索候选；池与兜底候选按「实质相关信号」筛选，不额外加曝光位。写作路径的探索由池的随机探索槽承担。
 
-### D3：第二级：专职「技法挑选」子代理 + 全库算法兜底
+### D3：第二级：专职「技法挑选」子代理 + 工具内校验 + 全库算法兜底
 
 - 新 agent `technique-curator`（subagent，`hidden: true` 不出现在用户可选列表）：输入由 pipeline 的 prompt 给出（章纲全文/场景清单/用户反馈/池卡原文），只允许 `read_technique` 可选查看详情，无写工具。
 - 输出 JSON：`{"selected_ids": [...], "sections": [{"title": "场景1 · …", "points": [{"text": "…", "ids": ["…"], "reason": "为何适合本章场景/剧情需求"}]}]}`；要求 8–20 条、只选池内 id、每关键场景至少 1 条（若有合适）、按场景分组、每条要点括注来源技法 id 并给出 reason。
-- pipeline 校验（全部通过才激活；任一不通过 → 兜底）：
-  - `selected_ids` 去重后 ⊆ 池内 id，数量 ≤20；少于 8 仅在池内达到实质相关信号的候选不足 8 时合法；
-  - sections 非空、标题非空；每条 point 的 text、reason 非空；每条 point 的 ids 非空且 ⊆ `selected_ids`；
-  - 所有 point 的 ids 并集 MUST 覆盖 `selected_ids`（每个入选技法至少被一条要点引用）；
-  - 渲染后的 guidance ≤3000 字符。
-- 渲染格式：按 section 标题分组，每条要点渲染为 `- {text}（来源：{ids}｜理由：{reason}）`（由 pipeline 确定性渲染，不信任子代理的自由文本格式）。
-- 校验通过 → `activate_techniques(purpose="draft", mode="replace", ids=selected_ids, guidance=渲染文本)`；失败 → 机械兜底并 `activate_techniques(..., fallback: true)`。
-- 算法兜底（非法/失败/保底）：用统一检索 `rankTechniques` 以章纲上下文在**全库**（不限于池内）排序，只取达到实质相关信号的前 20 条（不足 8 如实少给，不凑数），机械按场景分组渲染 guidance 并激活（channel=auto_fallback）。
-- 快照已激活时输出 guidance + 激活 id/名称清单（不展开完整卡，见 D4）；未激活时输出技法池（供 pipeline 交给 curator）。`outline/audit` 与 shadow 模式保持只读候选（≤5）。
-- **保底**：`ctx.agent` 为 writer/reviser 且该章节用途尚无激活状态时（pipeline 未走 2.5 或子代理失败），快照 MUST 走同一全库算法兜底取 8–20 条并写入激活集合（channel=auto_fallback）与机械分组要点；pipeline 等编排方调用则只返回池（不激活）。`outline`/`audit` 与 shadow 模式仍只读候选（≤5）。
-- revise 阶段（pipeline 步骤 5）同样走「`assemble_context_snapshot(purpose="revise", focus=审计问题/用户反馈)` → curator → `activate_techniques(purpose="revise", replace, ids, guidance)` → reviser」。
+- **校验由工具代码执行（不能只靠 prompt）**：pipeline 是 LLM 编排，校验放在 `activate_techniques` 的结构化参数分支（`sections`）中，由工具在写库前确定性校验；任一项失败即返回结构化错误且不写激活状态，pipeline 随即以 `fallback: true` 重新调用：
+  - `ids`（selected_ids）去重后 ⊆ `technique_pool_state.pool_ids`，数量 ≤20；少于 8 仅当 `relevant_ids.length < 8` 时合法；
+  - `sections` 非空、标题非空（`ids` 为空且 `relevant_ids` 为空时允许 `sections` 为空）；每条 point 的 `text`、`reason` 非空；每条 point 的 `ids` 非空且 ⊆ selected_ids；
+  - 所有 point 的 ids 并集 MUST 等于 selected_ids（覆盖全部入选）；
+  - 工具确定性渲染 guidance（`- {text}（来源：{ids}｜理由：{reason}）`），渲染后 >3000 字符判非法；
+  - `sections` 分支只允许 `mode="replace"`。
+- 校验通过 → 工具渲染并 `activateTechniqueSet(replace, ids, guidance)`，记 `technique.curated`（按最终激活数）。
+- **算法兜底（工具内执行）**：`activate_techniques(..., fallback: true)` 时（该分支忽略 ids/guidance/sections，`ids` 可传空数组），由工具以统一检索 `rankTechniques` 在当前书全库（不限于池内；章纲/场景清单/场景类型，revise 加 focus 与正文尾部）排序，只取达到实质相关信号的前 20 条（不足 8 如实少给，不凑数），机械按场景分组渲染 guidance（≤3000 字符：按相关度截断并保留来源 id 说明），以 `channel=auto_fallback` 激活并记 `technique.fallback`；校验/兜底失败均不写激活状态。
+- **快照刷新**：激活成功（curated 或 fallback）后，pipeline MUST 重新调用 `assemble_context_snapshot(purpose=...)` 取得「已激活」快照（整合要点 + id/名称清单），或直接使用工具返回的 guidance；MUST NOT 把步骤 2 的池快照作为写作指导传给 writer/reviser。
+- **保底**：`ctx.agent` 为 writer/reviser 且该章节用途尚无激活状态行时（pipeline 未走 2.5 或子代理失败），`assemble_context_snapshot` 在代码内执行同一全库兜底并写入激活集合（channel=auto_fallback，记 `technique.fallback`）与机械分组要点；pipeline 等编排方调用则只返回池（不激活）。
+- **清空语义**：「尚无激活状态」指该章该用途无状态行；pipeline 以 `replace` 空列表清空后状态行仍存在（视为本轮显式不用技法），快照不再建池或兜底，writer 可按需 `search_techniques` + `activate_techniques(add)`。
+- **入口限定**：池构建与兜底只在 `assemble_context_snapshot` 工具入口执行；`context-render.ts` 的 `loadNovelSnapshot`（系统上下文注入）走 `skipTechniques: true`，不建池、不写激活状态、不记技法指标。
+- 快照已激活时输出 guidance + 激活 id/名称清单（不展开完整卡，见 D4）；尚无激活状态时输出技法池（供 pipeline 交给 curator）。`outline`/`audit` 与 shadow 模式保持只读候选（≤5）。
+- revise 阶段（pipeline 步骤 5）同样走「`assemble_context_snapshot(purpose="revise", focus=审计问题/用户反馈)` → curator → `activate_techniques(sections=..., purpose="revise")`（失败 `fallback: true`）→ reviser」。
 
 ### D4：激活上限、guidance 持久化与快照精简
 
 - `activate_techniques` / `activateTechniqueSet` 上限 3→20（`ACTIVATION_LIMIT = 20`）；`add` 合并后 ≤20。
 - `technique_activation_state` 新增可空 `guidance text` 列；replace 空列表时清空。迁移放在 `migrateTechniqueRetrieval`（幂等 ALTER）。
 - `assemble_context_snapshot` 读状态时一并读 guidance 并放入输出/metadata。
-- 移除 `activateTechniqueSet` 里对激活卡片的 1000-token `trimTechniquesToBudget` 裁剪（条数上限 8–20 已由挑选约束；否则 20 条会被砍回 ~10 条）；预算常量改为 `GUIDANCE_BUDGET_TOKENS = 2000`，只约束整合要点文本；`guidance` 字符上限 3000 字符（≈2000 token，超限截断）。
-- `add` 模式不改动既有 guidance（仅替换 ids）；需要新要点时由调用方以 `replace` 重传。
+- 移除 `activateTechniqueSet` 里对激活卡片的 1000-token `trimTechniquesToBudget` 裁剪（条数上限 8–20 已由挑选约束；否则 20 条会被砍回 ~10 条）；预算常量改为 `GUIDANCE_BUDGET_TOKENS = 2000`，只约束整合要点文本；`guidance` 字符上限 3000 字符（≈2000 token）。
+- `replace` 时 guidance 同步替换：传了 guidance 用传入值，未传则清空旧 guidance（避免旧要点残留对应错集合）；`add` 模式不改动既有 guidance（仅替换 ids）；需要新要点时由调用方以 `replace` 重传。
+- 快照 metadata 增 `active_technique_briefs`（`[{ id, name, instruction, source }]`，从激活集合原始条目读取）——仅 pipeline 等编排方调用时返回，供组装 auditor 的 `retrieved_techniques`；writer/reviser 调用不返回 briefs，其可见输出只有整合要点与 id/名称清单（细节用 `read_technique`）。
 - 已激活时 writer/reviser 快照只输出「整合要点 + 激活 id/名称清单」，MUST NOT 默认展开 8–20 张完整技法卡（不输出逐条 instruction/whenToUse 全文），需要细节用 `read_technique` 按需读取；auditor 评估输入的待评估技法仍带原始 instruction（不是 guidance 的转述）。
 
 ### D5：批量反馈与审计质量
 
-- 指标：新增 `technique.pool_sampled`（池构建时记池大小）、`technique.curated`（`activate_techniques` 成功时按最终激活数记）、`technique.fallback`（writer/reviser 兜底快照或 pipeline 以 `fallback: true` 激活时 +1）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除；`technique.retrieved` 仅由 shadow/outline 候选检索与兜底候选产生。自评报告「技法使用」小节的四段行改为「技法池抽样 · 精挑入选 · 按需搜索 · 空结果」。
+- 指标：新增 `technique.pool_sampled`（池构建时记池大小）、`technique.curated`（仅 `sections` 结构化精挑校验通过时按最终激活数记；writer/reviser 的按需 activate 不记）、`technique.fallback`（`fallback: true` 工具兜底或 writer/reviser 兜底快照时 +1）；`technique.auto_selected` 随 `selectAutoRecommendedWithStats` 删除；`technique.retrieved` 仅由 shadow/outline 候选检索与兜底候选产生。自评报告「技法使用」小节的四段行改为「技法池抽样 · 精挑入选 · 按需搜索 · 空结果」。
 - 新增工具 `record_technique_feedback_batch`：`{chapter_id, items: [{technique_id, was_used, score?, comment?}]}`，items 1–20 条；逐条走与单条相同的校验（章节属于当前书、注入模式要求激活、score 归一到 0–1）、写 feedback、更新 confidence、记指标；`was_used=true` 时 score 必填（缺失该条判非法），`was_used=false` 时 score/comment 可省略（落库 score 记 0）。单条 `record_technique_feedback` 保留。
 - 审计 prompt：auditor 先判定每条技法是否实际使用；只对实际使用的条目给出 0–1 评分与评语；未使用条目只需 `was_used=false` 一次批量提交，避免 8–20 条一次性细评导致质量打折。
 
@@ -81,8 +86,9 @@
 - 显式确认通道（防误合/漏合）：
   - `merge_target_id` 保留：显式指定时直接合并到该条目（优先于自动相似匹配，不受相似阈值限制）；
   - `save_technique` / `save_chapter_techniques` 新增可选 `force_new`：跳过自动相似合并直接新建（显式拒绝误合）；
-  - 自动相似合并的返回结果 SHALL 区分命中方式（`matched_by: "name" | "similarity"`）并带 `similarity` 分数，写入工具输出便于审计；
-  - 未达合并阈值但进入提示区的相近候选（指令 bigram Jaccard ≥ 0.70 且名称 bigram ≥ 0.40 为提示阈值）在返回中最多提示 3 条 `similar_candidates`（id/名称/相似度），调用方确认后可带 `merge_target_id` 显式合并（漏合通道）。
+  - 自动相似合并的返回结果 SHALL 区分命中方式（`matched_by: "explicit" | "name" | "similarity"`）并带 `similarity` 分数，写入工具输出便于审计；
+  - 未达合并阈值但进入提示区的相近候选（指令 bigram Jaccard ≥ 0.70 且名称 bigram ≥ 0.40 为提示阈值）在返回中最多提示 3 条 `similar_candidates`（id/名称/相似度），调用方确认后可带 `merge_target_id` 显式合并（漏合通道）；
+  - 互斥规则：`merge_target_id` 与 `force_new` 同时传入 MUST 以参数错误拒绝；`merge_target_id` 成功时 `matched_by: "explicit"`。
 - embedding 语义相似度不引入，留待后续（非目标）。
 
 ## Risks / Trade-offs
@@ -91,4 +97,5 @@
 - curator 额外 LLM 调用：每章 +1 次；失败或校验不通过走全库算法兜底。
 - 阈值过松会把不同技法合错：除保守阈值外，提供 `merge_target_id` / `force_new` 显式通道、返回 `matched_by`/`similarity` 与 `similar_candidates` 提示；embedding 留后续。
 - utility 是单臂自评派生，不等于因果：20 章窗口与随机探索对照只能降低偏差，`verified` 仍需作者确认。
-- guidance 引入新的持久化列：旧库需要幂等迁移；空 guidance 对旧行为兼容。
+- guidance 引入新的持久化列与 `technique_pool_state` 表：旧库需要幂等迁移/建表；空 guidance 对旧行为兼容。
+- 校验、兜底、快照刷新都必须是工具/代码路径（不是 prompt 口头约定），并有对应测试；否则 LLM 可能跳过校验把非法集合直接写入激活状态。

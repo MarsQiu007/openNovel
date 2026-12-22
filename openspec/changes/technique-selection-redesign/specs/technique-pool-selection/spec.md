@@ -72,7 +72,7 @@
 #### Scenario: 相关不足不凑数
 
 - **WHEN** 池内与本章规划相关的技法不足 8 条
-- **THEN** 激活集合如实少于 8 条，不凑入无关技法
+- **THEN** 激活集合如实少于 8 条（可为 0），不凑入无关技法；selected_ids 为空且无相关候选时 sections 可为空
 
 #### Scenario: 子代理失败走算法兜底
 
@@ -83,6 +83,20 @@
 
 - **WHEN** pipeline 写入精挑结果与整合要点
 - **THEN** writer、reviser 与 auditor 使用同一激活集合，快照可读出整合要点
+
+### Requirement: 精挑校验与池记录
+
+系统 SHALL 在该章该用途构建技法池时，把 `pool_ids` 与达到实质相关信号的 `relevant_ids` 持久化到 `technique_pool_state`。精挑校验 MUST 由确定性工具代码在写入激活集合前执行（`activate_techniques` 的 `sections` 分支），工具据此判定 id ⊆ 池与「少于 8 条合法性」；校验失败 MUST 返回结构化错误且不写入激活状态，pipeline 随即以 `fallback: true` 走全库算法兜底。
+
+#### Scenario: 工具确定性校验拒绝非法精挑
+
+- **WHEN** 提交的 sections 引用池外 id、要点 ids 越界或未覆盖 selected_ids、缺少 reason，或渲染后超过 3000 字符
+- **THEN** 工具在写入激活状态前拒绝并返回结构化错误，pipeline 随即以 `fallback: true` 由工具执行全库算法兜底
+
+#### Scenario: 池记录供精挑校验
+
+- **WHEN** 系统为某章某用途构建技法池
+- **THEN** 池的 id 集合与池内达到实质相关信号的 id 集合写入该章该用途的 `technique_pool_state` 记录
 
 ### Requirement: 章节级批量评分
 

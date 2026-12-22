@@ -43,6 +43,34 @@
 - **WHEN** 注入开启、purpose=draft，pipeline 未写入激活集合而 writer 自行调用快照
 - **THEN** 快照以统一检索从全库按章纲相关度选出 8–20 条（不足 8 如实少给）并写入激活集合与机械分组要点，writer 不会拿到裸池或空指导
 
+### Requirement: 激活后快照刷新与 auditor 原始指令
+
+精挑或兜底激活成功（`activate_techniques` 的 `sections` 或 `fallback: true` 调用）后，pipeline SHALL 重新调用 `assemble_context_snapshot(purpose=...)` 获取「已有激活状态」快照（整合要点 + id/名称清单），或使用工具返回的 guidance，作为 writer/reviser 的技法上下文；步骤 2 得到的池快照 MUST NOT 作为写作指导传给 writer/reviser。已有激活状态且由 pipeline 等编排方调用时，快照 metadata SHALL 提供 `active_technique_briefs`（id、名称、原始 instruction、来源）供 pipeline 组装 auditor 的 `retrieved_techniques`；writer/reviser 调用时 MUST NOT 返回 briefs，其可见快照输出 MUST NOT 展开逐条原始 instruction。
+
+#### Scenario: 激活后重取快照
+
+- **WHEN** pipeline 在步骤 2.5 通过工具成功写入精挑或兜底激活集合
+- **THEN** pipeline 重新调用 `assemble_context_snapshot(purpose=...)`，将返回的整合要点与 id/名称清单（或工具返回的 guidance）作为 writer/reviser 的写作技法指导，不传入步骤 2 的池快照
+
+#### Scenario: auditor 取到原始 instruction
+
+- **WHEN** 派发 auditor 评估本轮激活集合
+- **THEN** pipeline 使用快照 metadata 的 `active_technique_briefs` 组装每条的 id、名称与原始 instruction（而非 guidance 转述）并标注 source="active"
+
+#### Scenario: 系统上下文注入不建池不激活
+
+- **WHEN** 系统上下文注入路径（`loadNovelSnapshot`）组装写作快照而非调用 `assemble_context_snapshot` 工具
+- **THEN** 不建技法池、不写激活状态、不记技法指标，技法相关段落不进入该注入
+
+### Requirement: 无激活状态与清空语义
+
+本规范的「尚无激活状态」SHALL 指该章该用途尚不存在激活状态行。pipeline 以 `replace` 空列表清空激活集合后，状态行仍存在，视为本轮显式不用技法：快照 MUST NOT 再建池或触发兜底，writer 可按需调用 `search_techniques` 与 `activate_techniques(add)`；需要重新获得整合指导时由 pipeline 再次提交精挑或 fallback。
+
+#### Scenario: 清空后不自动建池或兜底
+
+- **WHEN** pipeline 以 `replace` 传入空 ids 清空某章 draft 激活集合，随后 writer 调用 `assemble_context_snapshot`
+- **THEN** 快照不输出技法池、不触发算法兜底、不写激活集合，writer 不收到旧的整合要点
+
 ### Requirement: 技法激活集合与整合要点
 
 `activate_techniques`（兼容保留 `confirm_techniques`）SHALL 校验技法属于当前书且通过内容性质与停用过滤，将选中的 0–20 条技法按章节与用途绑定为本轮激活集合，并可携带整合写作要点（≤3000 字符）一并持久化；仅接受 `draft`/`revise` 用途；默认 `replace` SHALL 以给定 ids 替换该章节与用途的激活集合（空列表清空并清空整合要点），显式 `add` 模式 MUST 仅在合并后总数为 1–20 条时生效，超过上限 MUST 拒绝。激活 SHALL 按章节、技法与用途幂等；注入计数 SHALL 按章节与技法去重并在成功落库时更新；同一激活集合与整合要点 SHALL 对 pipeline、writer、reviser、auditor 共享。
