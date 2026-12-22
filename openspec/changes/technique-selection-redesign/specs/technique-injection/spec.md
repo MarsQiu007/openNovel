@@ -4,7 +4,7 @@
 
 ### Requirement: 开启后按预算注入 writer prompt
 
-注入开关开启且处于写作或修订阶段时，系统 SHALL 交付两级选择后的写作指导：先向 pipeline 提供最多 50 条全库技法池的摘要（36 高使用 + 9 随机探索 + ≤5 内容相关保底；池卡由 curator 经 `read_technique_pool` 读取），再由规划后精挑出的 8–20 条激活集合及其整合写作要点注入 writer/reviser 上下文；整合要点 SHALL 按场景分组、每条括注来源技法 id 与适用理由（reason），预算上限 SHALL 为 2000 token（≈3000 字符）：curator 结构化输出渲染后超限判非法并重试一次，仍超限才走兜底，兜底 guidance 按相关度裁剪要点并保留来源 id 说明；已激活时注入给 writer/reviser 的 SHALL 是整合要点与激活 id/名称清单，MUST NOT 默认展开 8–20 张完整技法卡（完整指令经 `read_technique` 按需读取）；未激活的池条目 MUST NOT 作为正文指令；每条最终激活技法 MUST 在章节正文成功落库或修订落库时记录使用次数与最近使用时间。检索与激活 MUST NOT 按置信度或状态硬过滤 `unverified` 技法，仅对停用或归档条目硬排除。
+注入开关开启且处于写作或修订阶段时，系统 SHALL 交付两级选择后的写作指导：先向 pipeline 提供最多 50 条全库技法池的摘要，再由规划后精挑出的 8–20 条激活集合及其整合写作要点注入 writer/reviser 上下文；整合要点 SHALL 按场景分组、每条括注来源技法 id 与适用理由（reason），预算上限 SHALL 为 2000 token（≈3000 字符）：curator 输出超限判非法并重试一次，仍超限走兜底并保留来源 id 说明；已激活时 SHALL 注入整合要点与激活 id/名称清单，MUST NOT 默认展开完整技法卡（细节经 `read_technique` 按需读取）；未激活的池条目 MUST NOT 作为正文指令；每条最终激活技法 MUST 在正文或修订成功落库时记录使用次数与最近使用时间。检索与激活 MUST NOT 按置信度或状态硬过滤 `unverified` 技法，仅对停用或归档条目硬排除。
 
 #### Scenario: 开启注入后写作
 
