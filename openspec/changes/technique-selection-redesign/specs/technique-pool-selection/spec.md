@@ -45,9 +45,14 @@
 - **WHEN** 同一章节在无数据变动的情况下连续两次组装快照
 - **THEN** 两次得到的技法池（含随机探索与相关保底槽位）一致
 
+#### Scenario: 同章同用途池复用
+
+- **WHEN** 同一章同一用途在上下文未变化（context_hash 一致）时再次进入池分支
+- **THEN** 复用既有池记录（不重跑抽样、不重复记 technique.pool_sampled）；context_hash 变化时重建并覆盖
+
 ### Requirement: 规划后精挑 8–20 条并整合
 
-拿到本章章纲与场景清单后，pipeline SHALL 经由专职「技法挑选」子代理在技法池内挑选 8–20 条相关技法，并产出按场景分组的整合写作要点：每条要点 SHALL 包含正文 text、来源技法 ids（非空且全部属于 selected_ids）与适用理由 reason；所有要点引用的 ids 并集 MUST 覆盖全部 selected_ids。挑选 MUST 只使用池内 id，总数 MUST 在 8–20（池内达到实质相关信号的候选不足 8 条时如实少给，不得凑数），关键场景若有合适技法 SHALL 至少入选 1 条；挑选结果与整合要点 SHALL 写入本章该用途的激活集合。子代理输出不满足校验（池外 id、超 20、要点引用非 selected_ids、遗漏入选技法、缺 reason 等）或子代理失败时，MUST 回退到算法兜底（以统一检索从全库按章纲相关度取 8–20 条并分组），写作流程 MUST NOT 中断。
+拿到本章章纲与场景清单后，pipeline SHALL 经由专职「技法挑选」子代理在技法池内挑选 8–20 条相关技法，并产出按场景分组的整合写作要点：每条要点 SHALL 包含正文 text、来源技法 ids（非空且全部属于 selected_ids）与适用理由 reason；所有要点引用的 ids 并集 MUST 覆盖全部 selected_ids。挑选 MUST 只使用池内 id，总数 MUST 在 8–20（池内达到实质相关信号的候选不足 8 条时如实少给，不得凑数），关键场景若有合适技法 SHALL 至少入选 1 条；挑选结果与整合要点 SHALL 写入本章该用途的激活集合。子代理输出不满足校验（池外 id、超 20、要点引用非 selected_ids、遗漏入选技法、缺 reason 等）时 SHALL 重试一次，仍失败或子代理失败时 MUST 回退到算法兜底（以统一检索从全库按章纲相关度取 8–20 条并分组），写作流程 MUST NOT 中断。
 
 #### Scenario: 章纲驱动精挑
 
@@ -84,23 +89,32 @@
 - **WHEN** pipeline 写入精挑结果与整合要点
 - **THEN** writer、reviser 与 auditor 使用同一激活集合，快照可读出整合要点
 
-### Requirement: 精挑校验与池记录
+### Requirement: 池记录与池复用
 
-系统 SHALL 在该章该用途构建技法池时，把 `pool_ids` 与达到实质相关信号的 `relevant_ids` 持久化到 `technique_pool_state`。精挑校验 MUST 由确定性工具代码在写入激活集合前执行（`activate_techniques` 的 `sections` 分支），工具据此判定 id ⊆ 池与「少于 8 条合法性」；校验失败 MUST 返回结构化错误且不写入激活状态，pipeline 随即以 `fallback: true` 走全库算法兜底。
-
-#### Scenario: 工具确定性校验拒绝非法精挑
-
-- **WHEN** 提交的 sections 引用池外 id、要点 ids 越界或未覆盖 selected_ids、缺少 reason，或渲染后超过 3000 字符
-- **THEN** 工具在写入激活状态前拒绝并返回结构化错误，pipeline 随即以 `fallback: true` 由工具执行全库算法兜底
+系统 SHALL 在该章该用途构建技法池时，把 `pool_ids`、达到实质相关信号的 `relevant_ids` 与上下文指纹 `context_hash` 持久化到 `technique_pool_state`，并提供只读工具 `read_technique_pool(chapter_id, purpose)` 还原池卡（`assemble_context_snapshot` 的池分支只输出池摘要，不展开全部卡片）。`context_hash` 未变时系统 SHALL 直接复用池记录，不重抽、不重复记 `technique.pool_sampled`。
 
 #### Scenario: 池记录供精挑校验
 
 - **WHEN** 系统为某章某用途构建技法池
-- **THEN** 池的 id 集合与池内达到实质相关信号的 id 集合写入该章该用途的 `technique_pool_state` 记录
+- **THEN** 池的 id 集合、池内达到实质相关信号的 id 集合与 context_hash 写入该章该用途的 `technique_pool_state` 记录；上下文未变时复用该记录
+
+#### Scenario: 池卡由只读工具还原
+
+- **WHEN** curator 需要查看技法池详情
+- **THEN** 其调用只读工具 `read_technique_pool(chapter_id, purpose)` 获得池卡；快照池分支只含池摘要（计数与 id 列表），不展开 50 张卡
+
+### Requirement: 精挑校验与失败重试
+
+精挑校验 MUST 由确定性工具代码在写入激活集合前执行（`activate_techniques` 的 `sections` 分支），工具据此判定 id ⊆ 池与「少于 8 条合法性」；校验失败 MUST 返回结构化错误、不写入激活状态并记 `technique.curation.invalid`，pipeline SHALL 携带错误原因重派 curator 重试一次（最多 1 次），仍失败或子代理不可用时才以 `fallback: true` 走全库算法兜底。
+
+#### Scenario: 工具确定性校验拒绝非法精挑
+
+- **WHEN** 提交的 sections 引用池外 id、要点 ids 越界或未覆盖 selected_ids、缺少 reason，或渲染后超过 3000 字符
+- **THEN** 工具在写入激活状态前拒绝并返回结构化错误与原因、记 technique.curation.invalid；pipeline 重派 curator 重试一次，仍失败才以 `fallback: true` 由工具执行全库算法兜底
 
 ### Requirement: 章节级批量评分
 
-auditor SHALL 先判定每条被传入技法在本章正文中是否实际使用：对实际使用的条目逐条给出 0–1 评分与评语，对未使用的条目 MUST 以 was_used=false 提交且 MUST NOT 被要求评分或评语（分数缺省按 0 落库）；所有条目 SHALL 在单次工具调用内批量提交（items 数组）。批量条目 MUST 逐条执行与单条反馈相同的归属与状态校验；was_used=true 的条目缺少评分 MUST 被判非法；每条反馈 SHALL 更新该技法的置信度，被实际使用的条目 SHALL 参与实战可用度计算；评分 MUST NOT 自动改变技法状态（`verified` 仍需作者确认）。
+auditor SHALL 先判定每条被传入技法在本章正文中是否实际使用：对实际使用的条目逐条给出 0–1 评分与评语，对未使用的条目 MUST 以 was_used=false 提交且 MUST NOT 被要求评分或评语（分数缺省按 0 落库）；所有条目 SHALL 在单次工具调用内批量提交（items 数组）。批量条目 MUST 逐条执行与单条反馈相同的归属与状态校验；was_used=true 的条目缺少评分 MUST 被判非法。反馈 SHALL 带来源标记（注入模式 `active`、shadow 模式 `shadow_candidate`）并以 `(technique_id, chapter_id)` 幂等：同章同技法重复提交覆盖为最新一条；批量调用 SHALL 逐条返回结果——校验失败条目进 `rejected`（含原因），其余合法条目照常落库（章节不存在等结构性错误整批失败）；utility 只统计 `active` 来源反馈。每条反馈 SHALL 更新该技法的置信度；评分 MUST NOT 自动改变技法状态（`verified` 仍需作者确认）。
 
 #### Scenario: 批量提交全部激活技法
 

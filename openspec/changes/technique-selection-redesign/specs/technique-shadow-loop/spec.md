@@ -43,7 +43,7 @@
 
 ### Requirement: auditor 逐条反馈技法运用情况
 
-当本章存在候选或激活技法时，系统 SHALL 将待评估技法（id、名称、原始 instruction 与激活来源；原始 instruction 取自已激活快照 metadata 的 `active_technique_briefs`）传递给 auditor：shadow 模式传递全部候选，注入模式传递本轮激活集合（精挑集合与按需增补）。auditor SHALL 对照技法原始 instruction（而非整合要点的转述）判断是否实际使用：仅对实际使用的条目给出 0–1 评分与评语，未使用条目只提交 `was_used=false`；可通过批量反馈入口一次提交；未被传入的候选不提交反馈。
+当本章存在候选或激活技法时，系统 SHALL 将待评估技法（id、名称、原始 instruction 与激活来源；原始 instruction 取自已激活快照 metadata 的 `active_technique_briefs`）传递给 auditor：shadow 模式传递全部候选，注入模式传递本轮激活集合（精挑集合与按需增补）。auditor SHALL 对照技法原始 instruction（而非整合要点的转述）判断是否实际使用：仅对实际使用的条目给出 0–1 评分与评语，未使用条目只提交 `was_used=false`；可通过批量反馈入口一次提交；未被传入的候选不提交反馈。反馈 SHALL 带来源标记（注入模式 `active`、shadow 模式 `shadow_candidate`），并以 `(technique_id, chapter_id)` 幂等（同章同技法再次提交覆盖为最新一条）；shadow 候选反馈保留观察，不计入 utility 高使用排序。
 
 #### Scenario: auditor 提交反馈
 

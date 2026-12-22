@@ -16,12 +16,12 @@
 
 ### Requirement: 快照输出技法池或已激活指导
 
-当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 按调用方与激活状态分别输出：pipeline 等编排方在尚无激活状态时得到「技法池」（最多 50 条，见 technique-pool-selection）且 MUST NOT 被自动激活；writer/reviser 在尚无激活状态时 MUST 触发算法兜底（以统一检索从全库按章纲相关度取 8–20 条写入激活集合并生成机械分组要点），不得把裸技法池当作写作指导；该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法 id/名称清单，MUST NOT 默认展开 8–20 张完整技法卡（完整 instruction 经 `read_technique` 按需读取）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
+当注入开启且当前任务阶段为 `draft` 或 `revise` 时，`assemble_context_snapshot` SHALL 按调用方与激活状态分别输出：pipeline 等编排方在尚无激活状态时得到「技法池」摘要（最多 50 条，见 technique-pool-selection；只输出计数与 id 列表，完整池卡由 curator 通过 `read_technique_pool` 读取）且 MUST NOT 被自动激活；writer/reviser 在尚无激活状态时 MUST 触发算法兜底（以统一检索从全库按章纲相关度取 8–20 条写入激活集合并生成机械分组要点），不得把裸技法池当作写作指导；该章节与用途已有激活状态时 SHALL 输出持久化的整合写作要点与已激活技法 id/名称清单，MUST NOT 默认展开 8–20 张完整技法卡（完整 instruction 经 `read_technique` 按需读取）。`outline`/`audit` 阶段以及注入关闭的 shadow 模式 SHALL 保持只读候选（最多 5 条）而不写激活集合。
 
 #### Scenario: 无激活状态返回池
 
 - **WHEN** 注入开启、purpose=draft、由 pipeline 等编排方调用且该章节尚无激活状态
-- **THEN** 快照输出技法池段与池数量，metadata 含池计数与 id 列表，且不产生激活记录
+- **THEN** 快照输出技法池摘要（池计数与 id 列表，不展开 50 张池卡），metadata 含池计数与 id 列表，且不产生激活记录
 
 #### Scenario: 已激活返回整合指导
 
