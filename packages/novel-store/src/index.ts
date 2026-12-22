@@ -9,7 +9,7 @@
  */
 import { countWords } from "@opennovel-ai/schema/schema"
 import { eq, and, or, asc, desc, gt, sql } from "drizzle-orm"
-import { sqliteTable, text, integer, real, index, primaryKey } from "drizzle-orm/sqlite-core"
+import { sqliteTable, text, integer, real, index, primaryKey, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { createDb, type Db } from "#driver"
 import { withTransaction, type Tx } from "./tx.js"
 import { deleteChapterWithSequence, moveChapterTx, type ChapterDeletion } from "./chapter-sequence.js"
@@ -936,9 +936,26 @@ export const TechniqueActivationStateTable = sqliteTable(
     novel_id: text().notNull(),
     chapter_id: text().notNull(),
     purpose: text().notNull(),
+    /** 整合写作要点（可空；replace 清空时置 null）。 */
+    guidance: text(),
     updated_at: integer()
       .notNull()
       .$default(() => Date.now()),
+  },
+  (table) => [primaryKey({ columns: [table.novel_id, table.chapter_id, table.purpose] })],
+)
+
+/** 章节-用途的技法池抽样记录：供结构化精挑校验、池卡还原（read_technique_pool）与同上下文复用。 */
+export const TechniquePoolStateTable = sqliteTable(
+  "technique_pool_state",
+  {
+    novel_id: text().notNull(),
+    chapter_id: text().notNull(),
+    purpose: text().notNull(),
+    pool_ids: text().notNull().default("[]"),
+    relevant_ids: text().notNull().default("[]"),
+    context_hash: text().notNull().default(""),
+    created_at: integer().notNull().$default(() => Date.now()),
   },
   (table) => [primaryKey({ columns: [table.novel_id, table.chapter_id, table.purpose] })],
 )
@@ -950,10 +967,13 @@ export const TechniqueFeedbackTable = sqliteTable("technique_feedback", {
   score: real().notNull(),
   was_used: integer().notNull().default(0),
   comment: text().notNull().default(""),
+  /** 反馈来源：active=注入模式激活集合反馈，shadow_candidate=shadow 模式候选反馈。 */
+  source: text().notNull().default("active"),
   created_at: integer().notNull().$default(() => Date.now()),
 }, (table) => [
   index("technique_feedback_technique_id_idx").on(table.technique_id),
   index("technique_feedback_chapter_id_idx").on(table.chapter_id),
+  uniqueIndex("technique_feedback_technique_chapter_unique").on(table.technique_id, table.chapter_id),
 ])
 
 export const TechniqueShadowLogTable = sqliteTable("technique_shadow_log", {
@@ -1062,10 +1082,12 @@ CREATE INDEX IF NOT EXISTS technique_level_idx ON techniques(level);
 CREATE VIRTUAL TABLE IF NOT EXISTS technique_fts USING fts5(novel_id UNINDEXED, technique_id UNINDEXED, text, tokenize = 'trigram');
 CREATE TABLE IF NOT EXISTS technique_activation (novel_id text NOT NULL, chapter_id text NOT NULL, technique_id text NOT NULL, purpose text NOT NULL, channel text DEFAULT 'auto' NOT NULL, active integer DEFAULT 1 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, technique_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE, FOREIGN KEY (technique_id) REFERENCES techniques(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS technique_activation_chapter_idx ON technique_activation(novel_id, chapter_id, purpose, active);
-CREATE TABLE IF NOT EXISTS technique_activation_state (novel_id text NOT NULL, chapter_id text NOT NULL, purpose text NOT NULL, updated_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS technique_feedback (id text PRIMARY KEY, technique_id text NOT NULL, chapter_id text NOT NULL, score real NOT NULL, was_used integer DEFAULT 0 NOT NULL, comment text DEFAULT '' NOT NULL, created_at integer NOT NULL);
+CREATE TABLE IF NOT EXISTS technique_activation_state (novel_id text NOT NULL, chapter_id text NOT NULL, purpose text NOT NULL, guidance text, updated_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS technique_pool_state (novel_id text NOT NULL, chapter_id text NOT NULL, purpose text NOT NULL, pool_ids text DEFAULT '[]' NOT NULL, relevant_ids text DEFAULT '[]' NOT NULL, context_hash text DEFAULT '' NOT NULL, created_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS technique_feedback (id text PRIMARY KEY, technique_id text NOT NULL, chapter_id text NOT NULL, score real NOT NULL, was_used integer DEFAULT 0 NOT NULL, comment text DEFAULT '' NOT NULL, source text DEFAULT 'active' NOT NULL, created_at integer NOT NULL);
 CREATE INDEX IF NOT EXISTS technique_feedback_technique_id_idx ON technique_feedback(technique_id);
 CREATE INDEX IF NOT EXISTS technique_feedback_chapter_id_idx ON technique_feedback(chapter_id);
+CREATE UNIQUE INDEX IF NOT EXISTS technique_feedback_technique_chapter_unique ON technique_feedback(technique_id, chapter_id);
 CREATE TABLE IF NOT EXISTS technique_shadow_log (id text PRIMARY KEY, novel_id text NOT NULL, chapter_number integer NOT NULL, scene_type text NOT NULL, query_text text DEFAULT '' NOT NULL, retrieved_technique_ids text DEFAULT '[]' NOT NULL, retrieved_technique_names text DEFAULT '[]' NOT NULL, created_at integer NOT NULL);
 CREATE INDEX IF NOT EXISTS technique_shadow_log_novel_id_idx ON technique_shadow_log(novel_id);
 CREATE TABLE IF NOT EXISTS chapter_cleanup_proposals (id text PRIMARY KEY, novel_id text NOT NULL, chapter_id text NOT NULL, kind text NOT NULL, paragraph_index integer NOT NULL, start_offset integer NOT NULL, end_offset integer NOT NULL, quote text NOT NULL, replacement text DEFAULT '' NOT NULL, reason text DEFAULT '' NOT NULL, confidence real DEFAULT 1 NOT NULL, status text DEFAULT 'pending' NOT NULL, fail_reason text, applied_from_version_id text, applied_to_version_id text, source_run_id text, created_at integer NOT NULL, updated_at integer NOT NULL, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);

@@ -227,6 +227,7 @@ function cleanupOrphanRows(exec: ExecFn): void {
     "DELETE FROM outline_canvas_layout WHERE novel_id NOT IN (SELECT id FROM novels)",
     "DELETE FROM technique_activation WHERE chapter_id NOT IN (SELECT id FROM chapters) OR novel_id NOT IN (SELECT id FROM novels) OR technique_id NOT IN (SELECT id FROM techniques)",
     "DELETE FROM technique_activation_state WHERE chapter_id NOT IN (SELECT id FROM chapters) OR novel_id NOT IN (SELECT id FROM novels)",
+    "DELETE FROM technique_pool_state WHERE chapter_id NOT IN (SELECT id FROM chapters) OR novel_id NOT IN (SELECT id FROM novels)",
   ]
   try {
     // 逐条执行：带悬空外键的旧表（如指向不存在 session 表的 session_novel）
@@ -961,6 +962,34 @@ export function migrateTechniqueRetrieval(exec: ExecFn, query: QueryFn): void {
       }
     } catch {
       // novels 表缺失或旧库不完整时跳过归属回填，不阻断打开
+    }
+    // technique-selection-redesign 追加（幂等）：激活状态 guidance 列、技法池记录表、反馈 source 列 + 唯一索引。
+    try {
+      const stateRows = query("SELECT name FROM sqlite_master WHERE type='table' AND name='technique_activation_state'")
+      if (Array.isArray(stateRows) && stateRows.length > 0) {
+        const stateCols = query("PRAGMA table_info(technique_activation_state)")
+        const hasGuidance =
+          Array.isArray(stateCols) && (stateCols as Array<Record<string, unknown>>).some((c) => c.name === "guidance")
+        if (!hasGuidance) exec("ALTER TABLE technique_activation_state ADD COLUMN guidance text")
+      }
+      exec(
+        "CREATE TABLE IF NOT EXISTS technique_pool_state (novel_id text NOT NULL, chapter_id text NOT NULL, purpose text NOT NULL, pool_ids text DEFAULT '[]' NOT NULL, relevant_ids text DEFAULT '[]' NOT NULL, context_hash text DEFAULT '' NOT NULL, created_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id, purpose), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE)",
+      )
+      const fbRows = query("SELECT name FROM sqlite_master WHERE type='table' AND name='technique_feedback'")
+      if (Array.isArray(fbRows) && fbRows.length > 0) {
+        const fbCols = query("PRAGMA table_info(technique_feedback)")
+        const hasSource =
+          Array.isArray(fbCols) && (fbCols as Array<Record<string, unknown>>).some((c) => c.name === "source")
+        if (!hasSource) exec("ALTER TABLE technique_feedback ADD COLUMN source text NOT NULL DEFAULT 'active'")
+        exec(
+          "DELETE FROM technique_feedback WHERE id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY technique_id, chapter_id ORDER BY created_at DESC, id DESC) AS rn FROM technique_feedback) WHERE rn = 1)",
+        )
+        exec(
+          "CREATE UNIQUE INDEX IF NOT EXISTS technique_feedback_technique_chapter_unique ON technique_feedback(technique_id, chapter_id)",
+        )
+      }
+    } catch {
+      // 相关表缺失或旧库不完整时跳过，不阻断数据库打开
     }
     try {
       const existing = query("SELECT name FROM sqlite_master WHERE type='table' AND name='technique_fts'")
