@@ -12,6 +12,7 @@ import { TextField } from "@opennovel-ai/ui/text-field"
 import { Button } from "@opennovel-ai/ui/button"
 import { Tag } from "@opennovel-ai/ui/v2/badge-v2"
 import { ButtonV2 } from "@opennovel-ai/ui/v2/button-v2"
+import { TextInputV2 } from "@opennovel-ai/ui/v2/text-input-v2"
 import { useDialog } from "@opennovel-ai/ui/context/dialog"
 import { useModels } from "@/context/models"
 import { useServer } from "@/context/server"
@@ -169,7 +170,7 @@ export const SettingsToolInsight: Component<{ v2?: boolean }> = (props) => {
 
   const PickButton = () =>
     props.v2 ? (
-      <ButtonV2 variant="neutral" onClick={chooseDirectory}>
+      <ButtonV2 variant="neutral" class="shrink-0 whitespace-nowrap" onClick={chooseDirectory}>
         选择…
       </ButtonV2>
     ) : (
@@ -235,22 +236,50 @@ export const SettingsToolInsight: Component<{ v2?: boolean }> = (props) => {
           </div>
         </Row>
         <Row title="日志目录" description="留空使用默认位置（项目自评价目录下的 tool-insight 子目录）。">
-          <div class="flex items-center gap-2" data-action="settings-tool-insight-directory">
-            <TextField
-              value={shownDirectory()}
-              placeholder="留空使用默认位置"
-              spellcheck={false}
-              onChange={(value) => setDirectoryDraft(value)}
-              onBlur={commitDirectory}
-              onKeyDown={(event: KeyboardEvent) => {
-                if (event.key === "Enter") commitDirectory()
-              }}
-              validationState={directoryInvalid() ? "invalid" : undefined}
-              error={directoryInvalid() ? "请输入绝对路径，或留空使用默认位置" : undefined}
-              class="w-64"
-            />
-            <PickButton />
-          </div>
+          <Show
+            when={props.v2}
+            fallback={
+              <div class="flex items-center gap-2" data-action="settings-tool-insight-directory">
+                <TextField
+                  value={shownDirectory()}
+                  placeholder="留空使用默认位置"
+                  spellcheck={false}
+                  onChange={(value) => setDirectoryDraft(value)}
+                  onBlur={commitDirectory}
+                  onKeyDown={(event: KeyboardEvent) => {
+                    if (event.key === "Enter") commitDirectory()
+                  }}
+                  validationState={directoryInvalid() ? "invalid" : undefined}
+                  error={directoryInvalid() ? "请输入绝对路径，或留空使用默认位置" : undefined}
+                  class="w-64"
+                />
+                <PickButton />
+              </div>
+            }
+          >
+            <div
+              class="flex w-full items-start justify-end gap-2 sm:w-auto"
+              data-action="settings-tool-insight-directory"
+            >
+              <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:w-64 sm:flex-none">
+                <TextInputV2
+                  value={shownDirectory()}
+                  placeholder="留空使用默认位置"
+                  spellcheck={false}
+                  invalid={directoryInvalid()}
+                  onInput={(event) => setDirectoryDraft(event.currentTarget.value)}
+                  onBlur={commitDirectory}
+                  onKeyDown={(event: KeyboardEvent) => {
+                    if (event.key === "Enter") commitDirectory()
+                  }}
+                />
+                <Show when={directoryInvalid()}>
+                  <span class="text-11-regular text-v2-state-fg-danger">请输入绝对路径，或留空使用默认位置</span>
+                </Show>
+              </div>
+              <PickButton />
+            </div>
+          </Show>
         </Row>
         <Show when={setting()?.enabled}>
           <Show
