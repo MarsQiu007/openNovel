@@ -1,4 +1,4 @@
-import { Effect, Stream } from "effect"
+import { Cause, Effect, Stream } from "effect"
 import { Credential } from "../../credential"
 import { EventV2 } from "../../event"
 import { Integration } from "../../integration"
@@ -68,7 +68,15 @@ export const OpenAIContextCapsPlugin = define({
 
     yield* ctx.catalog.transform(
       Effect.fn(function* (evt) {
-        const authenticated = yield* signedIn()
+        const authenticated = yield* signedIn().pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("OpenAI context cap credential read failed; treating as signed out", { cause }).pipe(
+                  Effect.as(false),
+                ),
+          ),
+        )
         for (const item of evt.provider.list()) {
           const openai = item.provider.id === providerID
           for (const model of item.models.values()) {
@@ -92,7 +100,17 @@ export const OpenAIContextCapsPlugin = define({
 
     yield* events.subscribe(Integration.Event.ConnectionUpdated).pipe(
       Stream.filter((event) => event.data.integrationID === integrationID),
-      Stream.runForEach(() => ctx.catalog.reload()),
+      Stream.runForEach(() =>
+        ctx.catalog
+          .reload()
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("OpenAI context cap catalog reload failed", { cause }),
+            ),
+          ),
+      ),
       Effect.forkScoped({ startImmediately: true }),
     )
   }),

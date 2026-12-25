@@ -371,7 +371,7 @@
 
 ### Requirement: 上下文窗口按上游官方压缩点校准收紧
 
-系统 SHALL 按上游 #69198 / #70839 校准的规则收紧模型目录中过大的上下文窗口，并让 ContextWatermark、自动压缩与后台候选读取收紧后的窗口。有效输入窗口 MUST 定义为 `limit.input` 与 `limit.context` 中已知值的较小者；Claude 家族按 `family` 跨 provider 判定：有效输入窗口大于 432,000 时 `limit.context` MUST 收紧为 432,000 并保留原 `limit.input`。未命中规则、原窗口已较小或用户显式模型配置覆盖时 MUST 保持既有值；模型 ID、价格与输出上限 MUST NOT 改变。
+系统 SHALL 按上游 #69198 / #70839 校准的规则收紧模型目录中过大的上下文窗口，并让 ContextWatermark、自动压缩与后台候选读取收紧后的窗口。有效输入窗口 MUST 定义为 `limit.input` 与 `limit.context` 中已知值的较小者；Claude 家族按 `family` 跨 provider 判定：`limit.context` MUST 收紧为 `Math.min(原 limit.context, 432,000)`（当 `limit.input` 已声明时再与 `limit.input + limit.output` 取较小值），并保留原 `limit.input`。未命中规则、原窗口已较小或用户显式模型配置覆盖时 MUST 保持既有值；模型 ID、价格与输出上限 MUST NOT 改变。
 
 #### Scenario: Claude 1M 模型被收紧并用于水位
 
@@ -385,10 +385,11 @@
 - **WHEN** Claude 家族模型的窗口为 200,000
 - **THEN** 其上下文窗口保持 200,000
 
-#### Scenario: 已声明较小输入窗口的 Claude 保持原值
+#### Scenario: 已声明较小输入窗口的 Claude 同步收紧上下文窗口
 
-- **WHEN** Claude 家族模型上下文窗口为 1,000,000，但 `limit.input` 已声明为 400,000
-- **THEN** 其窗口与输入上限均保持原值
+- **WHEN** Claude 家族模型 `limit.context` 为 1,000,000、`limit.input` 为 400,000、`limit.output` 为 64,000
+- **THEN** 其 `limit.context` 收紧为 432,000，`limit.input` 保持 400,000，`limit.output` 保持 64,000
+- **AND** ContextWatermark 与自动压缩按 432,000 窗口计算（触发线低于 400,000 输入上限）
 
 #### Scenario: 输入上限大于上下文窗口时不放大窗口
 
@@ -431,6 +432,17 @@
 
 - **WHEN** 官方 OpenAI provider 上的模型 API ID 匹配 gpt-版本-Sol/Terra（或 gpt-版本.次版本-Sol/Terra），且没有任何 OAuth 登录
 - **THEN** 系统仍按上游 cap 规则收紧该模型的输入与上下文窗口
+
+#### Scenario: 凭据读取异常时按未登录处理且不阻断目录
+
+- **WHEN** 计算官方 OpenAI 目录变换时凭据读取发生异常（非取消中断）
+- **THEN** 该次目录变换按未登录处理并正常完成，不阻断模型目录提交
+- **AND** Sol/Terra 等不依赖登录的规则仍正常生效
+
+#### Scenario: 单次目录刷新失败后仍响应后续登录变更
+
+- **WHEN** `ConnectionUpdated` 触发的某次目录 reload 发生异常（非取消中断）
+- **THEN** 后续 `ConnectionUpdated` 事件仍会继续触发目录 reload
 
 #### Scenario: 其他 provider 不走官方登录规则
 

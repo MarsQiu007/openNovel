@@ -33,12 +33,16 @@ function required<T>(value: T | undefined): T {
   return value
 }
 
-const seed = (provider: string, id: string, options: {
-  readonly family?: string
-  readonly apiID?: string
-  readonly limit?: ModelV2.Info["limit"]
-  readonly cost?: ModelV2.MutableInfo["cost"]
-}) =>
+const seed = (
+  provider: string,
+  id: string,
+  options: {
+    readonly family?: string
+    readonly apiID?: string
+    readonly limit?: ModelV2.Info["limit"]
+    readonly cost?: ModelV2.MutableInfo["cost"]
+  },
+) =>
   Effect.gen(function* () {
     const catalog = yield* Catalog.Service
     yield* catalog.transform((draft) => {
@@ -97,6 +101,10 @@ describe("Context window caps", () => {
         family: "claude",
         limit: { context: 400_000, input: 500_000, output: 64_000 },
       })
+      yield* seed("anthropic", "claude-low-input", {
+        family: "claude",
+        limit: { context: 500_000, input: 100_000, output: 128_000 },
+      })
       yield* seed("google", "gemini", {
         family: "gemini",
         limit: { context: 1_000_000, output: 64_000 },
@@ -108,9 +116,14 @@ describe("Context window caps", () => {
       expect(yield* limit("openrouter", "claude-sonnet")).toEqual({ context: 432_000, output: 64_000 })
       expect(yield* limit("anthropic", "claude-haiku")).toEqual({ context: 200_000, output: 64_000 })
       expect(yield* limit("anthropic", "claude-small-input")).toEqual({
-        context: 1_000_000,
+        context: 432_000,
         input: 400_000,
         output: 64_000,
+      })
+      expect(yield* limit("anthropic", "claude-low-input")).toEqual({
+        context: 228_000,
+        input: 100_000,
+        output: 128_000,
       })
       expect(yield* limit("anthropic", "claude-input-above-context")).toEqual({
         context: 400_000,
@@ -121,16 +134,48 @@ describe("Context window caps", () => {
     }),
   )
 
+  it.effect("keeps the trigger line at or below limit.input when Claude declares a smaller input window", () =>
+    Effect.gen(function* () {
+      yield* seed("anthropic", "claude-small-input", {
+        family: "claude",
+        limit: { context: 1_000_000, input: 400_000, output: 64_000 },
+      })
+      yield* addClaude()
+
+      const capped = yield* limit("anthropic", "claude-small-input")
+      const watermark = SessionWatermark.compute({
+        entries: [],
+        agent: "director",
+        model: ModelV2.Ref.parse("anthropic/claude-small-input"),
+        window: capped.context,
+        output: capped.output,
+        buffer: 20_000,
+      })
+      expect(watermark.window).toBe(432_000)
+      expect(watermark.trigger?.tokens).toBe(368_000)
+      expect(required(watermark.trigger).tokens).toBeLessThanOrEqual(required(capped.input))
+    }),
+  )
+
   it.effect("is idempotent when the Claude transform runs twice", () =>
     Effect.gen(function* () {
       yield* seed("anthropic", "claude-opus", {
         family: "claude",
         limit: { context: 1_000_000, input: 1_000_000, output: 64_000 },
       })
+      yield* seed("anthropic", "claude-small-input", {
+        family: "claude",
+        limit: { context: 1_000_000, input: 400_000, output: 64_000 },
+      })
       yield* addClaude()
       yield* addClaude()
 
       expect((yield* limit("anthropic", "claude-opus")).context).toBe(432_000)
+      expect(yield* limit("anthropic", "claude-small-input")).toEqual({
+        context: 432_000,
+        input: 400_000,
+        output: 64_000,
+      })
     }),
   )
 
@@ -230,13 +275,21 @@ describe("Context window caps", () => {
       yield* seed("openrouter", "openai/gpt-6.2-sol", {
         apiID: "gpt-6.2-sol",
         limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-        cost: [cost(2, 10)[0], { input: 6, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 500_000 } }, { input: 4, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 272_000 } }, { input: 1, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 128_000 } }],
+        cost: [
+          cost(2, 10)[0],
+          { input: 6, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 500_000 } },
+          { input: 4, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 272_000 } },
+          { input: 1, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 128_000 } },
+        ],
       })
       yield* seed("openrouter", "gpt-6.2-sol-fast", {
         apiID: "gpt-6.2-sol",
         family: gptFamily,
         limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-        cost: [cost(2, 10)[0], { input: 6, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 500_000 } }],
+        cost: [
+          cost(2, 10)[0],
+          { input: 6, output: 10, cache: { read: 0, write: 0 }, tier: { type: "context", size: 500_000 } },
+        ],
       })
       yield* seed("openai", "gpt-4.1-no-tier", {
         family: gptFamily,
@@ -376,6 +429,100 @@ describe("Context window caps", () => {
         }),
       }
       expect(compaction.thresholdExceeded(input)).toBe(true)
+    }),
+  )
+
+  it.effect("treats credential read failures as signed out without blocking catalog materialization", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      yield* credentials.create({
+        integrationID: openai,
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-browser"),
+          refresh: "r",
+          access: "a",
+          expires: 0,
+        }),
+      })
+      yield* seed("openai", "gpt-5.5", {
+        family: gptFamily,
+        limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+      })
+      yield* seed("openai", "gpt-6.1-sol", {
+        family: gptFamily,
+        limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+      })
+
+      const brokenCredentials = Credential.Service.of({
+        all: () => credentials.all(),
+        list: (id) => credentials.list(id),
+        get: () => Effect.die(new Error("credential read failed")),
+        create: (input) => credentials.create(input),
+        update: (id, updates) => credentials.update(id, updates),
+        remove: (id) => credentials.remove(id),
+      })
+      const host = yield* PluginHost.make(yield* PluginV2.Service)
+      yield* OpenAIContextCapsPlugin.effect(host).pipe(Effect.provideService(Credential.Service, brokenCredentials))
+
+      expect(yield* limit("openai", "gpt-5.5")).toEqual({
+        context: 1_050_000,
+        input: 922_000,
+        output: 128_000,
+      })
+      expect(yield* limit("openai", "gpt-6.1-sol")).toEqual({
+        context: 628_000,
+        input: 500_000,
+        output: 128_000,
+      })
+    }),
+  )
+
+  it.effect("keeps the connection update subscription alive after a failed catalog reload", () =>
+    Effect.gen(function* () {
+      yield* seed("openai", "gpt-6.2-mini", {
+        family: gptFamily,
+        limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+      })
+      const host = yield* PluginHost.make(yield* PluginV2.Service)
+      const state = { reloads: 0 }
+      const flakyHost = {
+        ...host,
+        catalog: {
+          ...host.catalog,
+          reload: () => {
+            state.reloads += 1
+            if (state.reloads === 1) return Effect.die("catalog reload failed").pipe(Effect.asVoid)
+            return host.catalog.reload()
+          },
+        },
+      }
+      yield* OpenAIContextCapsPlugin.effect(flakyHost)
+      expect((yield* limit("openai", "gpt-6.2-mini")).input).toBe(922_000)
+
+      const credentials = yield* Credential.Service
+      yield* credentials.create({
+        integrationID: openai,
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-browser"),
+          refresh: "r",
+          access: "a",
+          expires: 0,
+        }),
+      })
+      const events = yield* EventV2.Service
+      yield* events.publish(Integration.Event.ConnectionUpdated, { integrationID: openai })
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("50 millis")
+      expect(state.reloads).toBe(1)
+      expect((yield* limit("openai", "gpt-6.2-mini")).input).toBe(922_000)
+
+      yield* events.publish(Integration.Event.ConnectionUpdated, { integrationID: openai })
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("50 millis")
+      expect(state.reloads).toBe(2)
+      expect((yield* limit("openai", "gpt-6.2-mini")).input).toBe(500_000)
     }),
   )
 })
