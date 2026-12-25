@@ -1,7 +1,7 @@
 # import-quality-visibility Specification
 
 ## Purpose
-TBD - created by archiving change import-quality-visibility. Update Purpose after archive.
+将设定审阅收件箱与章节清理修订两处待审数量按书聚合并暴露在书架角标中，点击直达对应审阅面板，使导入后的待处理质量问题一目了然且可直接进入处理。
 
 ## Requirements
 

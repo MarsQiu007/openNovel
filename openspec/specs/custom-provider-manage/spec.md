@@ -47,6 +47,13 @@
 
 创建或编辑自定义提供商时，系统 SHALL 允许为每个模型配置以下细节参数并随提供商记录持久化：上下文长度（`limit.context`）、可选输入上限（`limit.input`）、输出上限（`limit.output`）、推理能力开关（`reasoning`）、逐段推理（`interleaved`）、采样开关（`temperature`）、工具调用开关（`tool_call`）、附件开关（`attachment`）、输入/输出成本（`cost.input`/`cost.output`）、模型状态（`status`）、模型家族（`family`）。留空的可选参数 SHALL NOT 写入配置（回落运行时缺省）。
 
+#### Scenario: 留空细节参数回落缺省
+
+- **WHEN** 用户新建自定义提供商，模型行未展开或未填写任何细节参数
+- **THEN** 保存的配置不含这些键，运行时按既有缺省行为处理（与今天的创建路径一致）
+
+### Requirement: 自定义模型推理开关生成档位并按协议生效
+
 推理能力开关（`reasoning`）开启时，该模型 SHALL 在模型选择弹层呈现 low/medium/high 三档推理档位（与显示链路同源），且所选档位 SHALL 在会话请求中按 OpenAI 兼容协议以 `reasoning_effort` 参数实际生效；开关未开启时该模型 SHALL NOT 呈现推理档位。模型显式声明的 `variants` 配置优先于开关生成的档位。
 
 #### Scenario: 设置上下文长度与推理能力后生效
@@ -63,11 +70,6 @@
 
 - **WHEN** 用户为自定义模型同时配置显式 `variants`（如仅 high 一档）并开启推理能力
 - **THEN** 弹层呈现 default 与显式声明的档位集合（显式声明优先），档位展开不追加与显式声明冲突的档位
-
-#### Scenario: 留空细节参数回落缺省
-
-- **WHEN** 用户新建自定义提供商，模型行未展开或未填写任何细节参数
-- **THEN** 保存的配置不含这些键，运行时按既有缺省行为处理（与今天的创建路径一致）
 
 #### Scenario: 编辑时细节参数回显
 

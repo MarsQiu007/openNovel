@@ -1,7 +1,7 @@
 # chapter-cleanup-review Specification
 
 ## Purpose
-TBD - created by archiving change chapter-cleanup-review. Update Purpose after archive.
+为章节纠错阶段产出的修订建议提供结构化落库、人工逐条审阅与确定性应用能力，支持低风险批量接受、锚点漂移与拒绝留痕、已应用撤销，并以一致的计数与统计驱动审阅面板与徽标。
 
 ## Requirements
 

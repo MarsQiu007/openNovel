@@ -1,7 +1,7 @@
 # model-reasoning-variants Specification
 
 ## Purpose
-TBD - created by archiving change reasoning-variant-port. Update Purpose after archive.
+让模型推理档位由 models.dev 元数据与用户显式推理声明统一驱动生成，并按 provider 协议方言翻译为实际请求参数，取代按模型名硬编码的推理档位规则。
 
 ## Requirements
 
