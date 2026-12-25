@@ -28,7 +28,7 @@
 - 实现提交的 message body 记录 `Ported-from: ba07d23b2cced30fb557a273a1b1ea039298d85f` 与 `Ported-from: 2d3a8027410bd3a508c22e4d187d7ed0434d62b9`，footer 记录 `OpenSpec-Change: provider-context-window-caps`。
 - 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身、合并 `origin/main` 与归档目录移动提交不计入）。
 - 本地验收状态：本 change 原先在人工冒烟与全量回归完成前提前归档；2026-12-25 已补齐全部本地推送前 CI 等价门禁、全量回归与自动化端到端冒烟（用户委托代理完成全部收尾，自动化冒烟覆盖代替人工点击冒烟），主 specs 已同步且 `openspec validate --specs --strict` 121/121 全绿、本 change 通过 `validate --archived`。明细见 `## 验收记录`。
-- 唯一外部遗留（需用户本人 GitHub 凭据）：推送 `main` 到远端并确认远端 CI `generate` / `typecheck` / `test` 全绿。本机 `gh` token 已失效（HTTP 401 且 refresh 失败）、无 SSH 私钥与 git HTTPS 凭据，且 `github.com` DNS 污染到不可达 IP；本地已 merge 最新 `origin/main`（含 `v0.1.15` 版本号提交）且未 rebase，已登记提交 hash 全部保持有效。完成 `gh auth login`（或直接用脚本交互登录）后运行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\opennovel-finish-push.ps1"` 可自动临时 hosts、推送、逐字节还原 hosts 并轮询远端 CI 至全绿。
+- 唯一外部遗留（需用户本人 GitHub 凭据）：推送 `main` 到远端并确认远端 CI `generate` / `typecheck` / `test` 全绿。本机 `gh` token 已失效（HTTP 401 且 refresh 失败）、无 SSH 私钥与 git HTTPS 凭据，且 `github.com` DNS 污染到不可达 IP；本地已 merge 最新 `origin/main`（含 `v0.1.15` 版本号提交）且未 rebase，已登记提交 hash 全部保持有效。直接运行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\opennovel-finish-push.ps1"` 可自动经本机 Clash 系统代理（默认 `127.0.0.1:7897`，无需修改 hosts）完成网页登录（失败可粘贴 PAT）与推送，并轮询远端 CI 至全绿。
 
 ## 验收记录
 
