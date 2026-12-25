@@ -30,7 +30,17 @@
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: 4f19185e38779f065cc1f23d36192df27c2f1760`，footer 记录 `OpenSpec-Change: chat-system-update-cache`。
-- 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身与归档目录移动提交不计入）。
-- 验证补记：本 change 已于 2026-12-25 提前归档（原「完成人工冒烟后…归档并合并」为归档前表述，现已过时）。2026-12-25 审查后已用 Bun 1.3.14 在 `packages/core` 补跑 `test/config/` 与 `session-runner-model.test.ts` 共 117 例全绿、`bun typecheck` 通过，根 `oxlint` 无新增告警（2 条 warning 均为未改动旧行）；主 spec `chronological-system-updates` 通过 `openspec validate --strict`。
-- 仍待完成：用户人工冒烟、推送前 CI 等价本地全量检查；本地 `main` 尚未推送，远端 CI 未验证。
-- 后续单独评估模型默认启用：当前没有 models.dev 数据源，需用真实模型验证后再补目录能力或 overlay；另注意 V2 `fromCatalogModel` 仅把 `@ai-sdk/openai-compatible`（带 `api.url`）路由到 OpenAI Chat 协议（`@ai-sdk/openai` 走 Responses 不读 `compatibility.systemUpdates`），启用清单需按此核对。该 follow-up 不属于本 change 的实现承诺。
+- 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身、合并 `origin/main` 与归档目录移动提交不计入）。
+- 本地验收状态：本 change 原于 2026-12-25 提前归档（原「完成人工冒烟后…归档并合并」为归档前旧表述）。2026-12-25 已补齐全部本地推送前 CI 等价门禁、全量回归与自动化端到端冒烟（用户委托代理完成全部收尾，自动化冒烟覆盖代替人工点击冒烟），主 specs 已同步且 `openspec validate --specs --strict` 121/121 全绿、本 change 通过 `validate --archived`。明细见 `## 验收记录`。
+- 唯一外部遗留（需用户本人 GitHub 凭据）：推送 `main` 到远端并确认远端 CI `generate` / `typecheck` / `test` 全绿。本机 `gh` token 失效（HTTP 401）、无 SSH 私钥与 git HTTPS 凭据，且 `github.com` DNS 污染；本地已 merge 最新 `origin/main` 且未 rebase，已登记提交 hash 保持不变。运行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\opennovel-finish-push.ps1"` 可按提示完成登录、自动临时 hosts 推送、逐字节还原 hosts 并轮询远端 CI 至全绿。
+- 后续单独评估模型默认启用（非本 change 承诺，产品后续工作）：当前没有 models.dev `systemUpdates` 数据源，需用真实模型验证后再补目录能力或 overlay；V2 `fromCatalogModel` 仅把 `@ai-sdk/openai-compatible`（带 `api.url`）路由到 OpenAI Chat 协议（`@ai-sdk/openai` 走 Responses 不读 `compatibility.systemUpdates`），启用清单需按此核对。配置侧局部覆盖已就绪（只写 `capabilities.systemUpdates: true` 不会清掉 `tools/input/output`）。
+
+## 验收记录
+
+- 工具链与环境：Bun `1.3.14`（对齐 `packageManager`），按 CI Windows `setup-bun` 参数 `--linker hoisted --frozen-lockfile` 干净重装依赖（`bun.lock` 与 HEAD 零差异）；本机无 Python/MSVC 且零引用未使用的 `tree-sitter-powershell` 原生包，安装脚本以 `--ignore-scripts` 跳过，实际运行依赖（含 `rg.exe` 本地二进制）已验证可用。
+- 全量 typecheck（同 CI）：根 `bun turbo typecheck --concurrency=1` → **31 successful / 31 total，exit 0**（零缓存命中，覆盖 `schema`/`llm`/`core`/`client`/`sdk-next`/`app` 等全部 31 个包）。
+- 生成物门：`packages/client` `bun run check:generated` 通过；根 `bun ./script/generate.ts` 后 44 个 client/sdk 生成文件 clean-filter blob hash 与 HEAD **0 差异**（`Model.Capabilities.systemUpdates` 在 client/legacy SDK/OpenAPI 生成物中一致）。
+- HttpApi exerciser（coverage 模式）：`--mode coverage --fail-on-missing --fail-on-skip` → `pass=348 fail=0 skip=0 missing=0`，exit 0。
+- `node-runtime` CI job：3 个 bundle 条件校验 + `node --test` → **9 pass / 0 fail**。
+- 全量单测（受影响包闭包逐包串行真跑，`OPENNOVEL_TEST_SKIP_HEADLESS_BROWSER=true` 同 CI Windows）：CI 7 个测试任务包中 `app`（unit 1091 + browser 47）、`client`（16）、`core`（1527 pass / 0 fail，188 文件）、`novel-store`（375）、`session-ui`（102）、`ui`（12）均 0 失败；`opennovel` **148 文件全部覆盖**（仅基线 `98f19a3775` A/B 对照已证明同样失败的 `workspace.test.ts` 2 条既有本地环境用例失败；`httpapi-sdk` fake LLM 单跑通过）；与本 change 直接相关的 `llm`（320 pass / 0 fail，含 `openai-chat`/`openai-compatible-chat`/`schema` 协议与能力测试）、`schema`（42/42）、`server`（250/250）、`protocol`（2/2）全绿。`plugin` 与 `sdk-next` 的非零失败经同机基线 `98f19a3775` A/B 证明既有且不在 CI `turbo test` 任务内，未改动无关测试。
+- OpenSpec 校验：主 spec `chronological-system-updates` `--type spec --strict` valid；全仓 `openspec validate --specs --strict` **121 passed / 0 failed**；本归档 change 通过 `validate --archived`。
