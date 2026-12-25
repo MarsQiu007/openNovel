@@ -23,8 +23,14 @@
 
 - `7af2a41d1a` `feat(llm): 按模型能力发送中段系统更新`
 
+### 归档后收尾修复
+
+- `6215aa7ff` `fix(core): 模型配置 capabilities 支持局部覆盖` —— 原配置 `capabilities` 复用 `ModelV2.Capabilities` 强制同时提供 `tools/input/output` 且整块覆盖会清掉未重填的能力（如图片输入）；改为各字段可选、仅覆盖显式给出的键，只声明 `systemUpdates: true` 即可安全 opt-in；同时修正主 spec「用户显式声明能力」场景漏写 OpenAI Chat 协议前提的表述（Anthropic/Responses 模型设 true 不会走独立 system 消息）
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: 4f19185e38779f065cc1f23d36192df27c2f1760`，footer 记录 `OpenSpec-Change: chat-system-update-cache`。
-- 完成人工冒烟后按仓库规则做全量回归、归档并合并。
-- 后续单独评估模型默认启用：当前没有 models.dev 数据源，需用真实模型验证后再补目录能力或 overlay；该 follow-up 不属于本 change 的实现承诺。
+- 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身与归档目录移动提交不计入）。
+- 验证补记：本 change 已于 2026-12-25 提前归档（原「完成人工冒烟后…归档并合并」为归档前表述，现已过时）。2026-12-25 审查后已用 Bun 1.3.14 在 `packages/core` 补跑 `test/config/` 与 `session-runner-model.test.ts` 共 117 例全绿、`bun typecheck` 通过，根 `oxlint` 无新增告警（2 条 warning 均为未改动旧行）；主 spec `chronological-system-updates` 通过 `openspec validate --strict`。
+- 仍待完成：用户人工冒烟、推送前 CI 等价本地全量检查；本地 `main` 尚未推送，远端 CI 未验证。
+- 后续单独评估模型默认启用：当前没有 models.dev 数据源，需用真实模型验证后再补目录能力或 overlay；另注意 V2 `fromCatalogModel` 仅把 `@ai-sdk/openai-compatible`（带 `api.url`）路由到 OpenAI Chat 协议（`@ai-sdk/openai` 走 Responses 不读 `compatibility.systemUpdates`），启用清单需按此核对。该 follow-up 不属于本 change 的实现承诺。
