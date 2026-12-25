@@ -1,6 +1,7 @@
 import { Model } from "@opennovel-ai/schema/model"
 import { SessionSchema } from "./schema"
 import { SessionMessage } from "./message"
+import { render as renderCompactionWork } from "./compaction-live-work-format"
 
 /** 百分比预留换算为 token；固定数值原样返回。 */
 export const resolveBuffer = (buffer: number | string, window: number) => {
@@ -62,7 +63,9 @@ const estimateMessage = (message: SessionMessage.Message) => {
     case "shell":
       return estimateText(`${message.command}\n${message.output}`)
     case "compaction":
-      return message.status !== undefined && message.status !== "completed" ? 0 : estimateText(message.summary)
+      if (message.status !== undefined && message.status !== "completed") return 0
+      const work = renderCompactionWork(message.metadata)
+      return estimateText(work.length === 0 ? message.summary : `${message.summary}\n\n${work}`)
     case "assistant":
       return message.content.reduce(
         (sum, part) =>

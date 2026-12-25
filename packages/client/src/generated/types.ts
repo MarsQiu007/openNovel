@@ -1521,6 +1521,17 @@ export type SessionsHistoryOutput = {
             readonly reasoning: number
             readonly cache: { readonly read: number; readonly write: number }
           } | null
+          readonly subagents?: ReadonlyArray<{
+            readonly id: string
+            readonly agent?: string
+            readonly title?: string
+            readonly status: "running" | "idle"
+          }>
+          readonly background?: ReadonlyArray<{
+            readonly kind: "shell"
+            readonly shellID: string
+            readonly command: string
+          }>
         }
       }
     | {
@@ -2104,6 +2115,17 @@ export type SessionsEventsOutput =
               readonly cache: { readonly read: number; readonly write: number }
             }
           | undefined
+        readonly subagents?: ReadonlyArray<{
+          readonly id: string
+          readonly agent?: string
+          readonly title?: string
+          readonly status: "running" | "idle"
+        }>
+        readonly background?: ReadonlyArray<{
+          readonly kind: "shell"
+          readonly shellID: string
+          readonly command: string
+        }>
       }
     }
   | {

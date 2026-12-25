@@ -138,6 +138,7 @@ const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
   [ReferenceGuidance.node, referenceGuidance],
   [PermissionV2.node, permission],
   [Config.node, config],
+  [SessionExecution.node, SessionExecution.noopLayer],
 ])
 const execution = Layer.effect(
   SessionExecution.Service,

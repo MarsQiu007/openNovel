@@ -632,6 +632,8 @@ export type GlobalEvent = {
               write: number
             }
           }
+          subagents?: Array<SessionCompactionWorkSubagent>
+          background?: Array<SessionCompactionWorkBackground>
         }
       }
     | {
@@ -2358,6 +2360,19 @@ export type SessionNextRetryError = {
   }
 }
 
+export type SessionCompactionWorkSubagent = {
+  id: string
+  agent?: string
+  title?: string
+  status: "running" | "idle"
+}
+
+export type SessionCompactionWorkBackground = {
+  kind: "shell"
+  shellID: string
+  command: string
+}
+
 export type FileDiff = {
   path: string
   status: "added" | "modified" | "deleted"
@@ -3043,6 +3058,8 @@ export type SyncEventSessionNextCompactionEnded = {
           write: number
         }
       }
+      subagents?: Array<SessionCompactionWorkSubagent>
+      background?: Array<SessionCompactionWorkBackground>
     }
   }
 }
@@ -4174,6 +4191,8 @@ export type SessionNextCompactionEnded = {
         write: number
       }
     }
+    subagents?: Array<SessionCompactionWorkSubagent>
+    background?: Array<SessionCompactionWorkBackground>
   }
 }
 
@@ -7414,6 +7433,8 @@ export type EventSessionNextCompactionEnded = {
         write: number
       }
     }
+    subagents?: Array<SessionCompactionWorkSubagent>
+    background?: Array<SessionCompactionWorkBackground>
   }
 }
 

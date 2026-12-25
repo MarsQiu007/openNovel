@@ -14,6 +14,7 @@ import { SessionID } from "./session-id"
 import { WorkspaceID } from "./workspace-id"
 import { Location } from "./location"
 import { SessionMessage } from "./session-message"
+import { SessionCompactionWork } from "./session-compaction-work"
 import { Revert } from "./revert"
 
 export { FileAttachment }
@@ -506,6 +507,9 @@ export namespace Compaction {
       recentStartID: SessionMessage.ID.pipe(optional),
       // 摘要调用实测 usage（可选）：应用后台候选或前台摘要返回时携带，projector 落到消息上
       usage: Schema.optional(Usage),
+      // 压缩落定时的活跃工作快照；可选，旧事件解码不变
+      subagents: SessionCompactionWork.Subagents.pipe(optional),
+      background: SessionCompactionWork.Backgrounds.pipe(optional),
     },
   })
   export type Ended = typeof Ended.Type

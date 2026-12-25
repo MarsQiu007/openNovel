@@ -8,6 +8,7 @@ import {
   type ProviderMetadata,
 } from "@opennovel-ai/llm"
 import { SessionMessage } from "../message"
+import { render as renderCompactionWork } from "../compaction-live-work-format"
 import type { FileAttachment } from "../prompt"
 
 const media = (file: FileAttachment): ContentPart => ({
@@ -147,6 +148,7 @@ function toLLMMessage(message: SessionMessage.Message, model: Model): Message[] 
     case "compaction":
       // 只有完成态的压缩才是有效上下文锚点；queued/running/failed/interrupted 只用于用户可见状态
       if (message.status !== undefined && message.status !== "completed") return []
+      const work = renderCompactionWork(message.metadata)
       return [
         Message.make({
           id: message.id,
@@ -156,7 +158,7 @@ The following is a summary of earlier conversation. Treat it as historical conte
 
 <summary>
 ${message.summary}
-</summary>
+</summary>${work.length === 0 ? "" : `\n\n${work}`}
 </conversation-checkpoint>`,
           metadata: message.metadata,
         }),

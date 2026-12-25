@@ -29281,6 +29281,18 @@
                         },
                         "required": ["input", "output", "reasoning", "cache"],
                         "additionalProperties": false
+                      },
+                      "subagents": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/SessionCompactionWorkSubagent"
+                        }
+                      },
+                      "background": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/SessionCompactionWorkBackground"
+                        }
                       }
                     },
                     "required": ["timestamp", "sessionID", "messageID", "reason", "text", "recent"],
@@ -34436,6 +34448,44 @@
         "required": ["message", "isRetryable"],
         "additionalProperties": false
       },
+      "SessionCompactionWorkSubagent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^ses"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "idle"]
+          }
+        },
+        "required": ["id", "status"],
+        "additionalProperties": false
+      },
+      "SessionCompactionWorkBackground": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "shellID": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          }
+        },
+        "required": ["kind", "shellID", "command"],
+        "additionalProperties": false
+      },
       "FileDiff": {
         "type": "object",
         "properties": {
@@ -36622,6 +36672,18 @@
                     },
                     "required": ["input", "output", "reasoning", "cache"],
                     "additionalProperties": false
+                  },
+                  "subagents": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/SessionCompactionWorkSubagent"
+                    }
+                  },
+                  "background": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/SessionCompactionWorkBackground"
+                    }
                   }
                 },
                 "required": ["timestamp", "sessionID", "messageID", "reason", "text", "recent"],
@@ -39925,6 +39987,18 @@
                 },
                 "required": ["input", "output", "reasoning", "cache"],
                 "additionalProperties": false
+              },
+              "subagents": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SessionCompactionWorkSubagent"
+                }
+              },
+              "background": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SessionCompactionWorkBackground"
+                }
               }
             },
             "required": ["timestamp", "sessionID", "messageID", "reason", "text", "recent"],
@@ -50252,6 +50326,18 @@
                 },
                 "required": ["input", "output", "reasoning", "cache"],
                 "additionalProperties": false
+              },
+              "subagents": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SessionCompactionWorkSubagent"
+                }
+              },
+              "background": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SessionCompactionWorkBackground"
+                }
               }
             },
             "required": ["timestamp", "sessionID", "messageID", "reason", "text", "recent"],

@@ -10,7 +10,8 @@ import {
   type Model,
   type Usage,
 } from "@opennovel-ai/llm"
-import { DateTime, Effect, Stream } from "effect"
+import { Cause, DateTime, Effect, Stream } from "effect"
+import type { SessionCompactionWork } from "@opennovel-ai/schema/session-compaction-work"
 import type { Config } from "../config"
 import type { EventV2 } from "../event"
 import { ModelV2 } from "../model"
@@ -85,6 +86,7 @@ type Dependencies = {
     readonly stream: (request: LLMRequest) => Stream.Stream<LLMEvent, LLMError>
   }
   readonly config: readonly Config.Entry[]
+  readonly liveWork?: (sessionID: SessionSchema.ID) => Effect.Effect<SessionCompactionWork.Snapshot | undefined>
 }
 
 type Input = {
@@ -459,6 +461,15 @@ export const engine = (dependencies: {
 export const make = (dependencies: Dependencies) => {
   const { plan, summarize, currentTotal } = engine(dependencies)
   const config = settings(dependencies.config)
+  const liveWork = dependencies.liveWork
+  const collectLiveWork = Effect.fn("SessionCompaction.liveWork")(function* (sessionID: SessionSchema.ID) {
+    if (liveWork === undefined) return undefined
+    return yield* liveWork(sessionID).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(undefined),
+      ),
+    )
+  })
 
   const compactAfterOverflow = Effect.fn("SessionCompaction.compactAfterOverflow")(function* (
     input: Input,
@@ -476,6 +487,7 @@ export const make = (dependencies: Dependencies) => {
     const result = yield* summarize(input)
     if (result === undefined) return SKIPPED
     if (result.tag === "completed") {
+      const work = yield* collectLiveWork(input.sessionID)
       yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
         sessionID: input.sessionID,
         messageID,
@@ -485,6 +497,8 @@ export const make = (dependencies: Dependencies) => {
         recent: prepared.selected.recent,
         ...(prepared.keepStartID === undefined ? {} : { recentStartID: prepared.keepStartID }),
         ...(result.usage === undefined ? {} : { usage: result.usage }),
+        ...(work?.subagents === undefined ? {} : { subagents: work.subagents }),
+        ...(work?.background === undefined ? {} : { background: work.background }),
       })
       return { status: "completed" as const, messageID }
     }
@@ -514,6 +528,7 @@ export const make = (dependencies: Dependencies) => {
       timestamp: yield* DateTime.now,
       reason,
     })
+    const work = yield* collectLiveWork(input.sessionID)
     yield* dependencies.events.publish(SessionEvent.Compaction.Ended, {
       sessionID: input.sessionID,
       messageID,
@@ -523,6 +538,8 @@ export const make = (dependencies: Dependencies) => {
       recent: prepared.selected.recent,
       ...(prepared.keepStartID === undefined ? {} : { recentStartID: prepared.keepStartID }),
       ...(candidate.usage === undefined ? {} : { usage: candidate.usage }),
+      ...(work?.subagents === undefined ? {} : { subagents: work.subagents }),
+      ...(work?.background === undefined ? {} : { background: work.background }),
     })
     return { status: "completed" as const, messageID }
   })

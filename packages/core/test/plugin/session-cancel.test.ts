@@ -133,6 +133,7 @@ const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
   [ReferenceGuidance.node, referenceGuidance],
   [PermissionV2.node, permission],
   [Config.node, config],
+  [SessionExecution.node, SessionExecution.noopLayer],
 ])
 // 真实 coordinator execution：cancel 触发的是真实 drain interrupt 而非假桩
 const execution = Layer.effect(

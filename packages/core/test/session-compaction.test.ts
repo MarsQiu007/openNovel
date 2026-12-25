@@ -83,7 +83,9 @@ test("compaction describes tool media without embedding base64", () => {
 
 const SUMMARY_GOOD = "## Objective\n- Ship the fix"
 
-const makeSummarizer = (script: Stream.Stream<LLMEvent, LLMError>[]) => {
+type LiveWork = NonNullable<Parameters<typeof SessionCompaction.make>[0]["liveWork"]>
+
+const makeSummarizer = (script: Stream.Stream<LLMEvent, LLMError>[], options: { readonly liveWork?: LiveWork } = {}) => {
   const published: { type: string; data: Record<string, unknown> }[] = []
   const requests: LLMRequest[] = []
   let call = 0
@@ -107,6 +109,7 @@ const makeSummarizer = (script: Stream.Stream<LLMEvent, LLMError>[]) => {
         info: new Config.Info({ compaction: new ConfigCompaction.Info({ auto: true }) }),
       }),
     ],
+    ...(options.liveWork === undefined ? {} : { liveWork: options.liveWork }),
   })
   return { compaction, published, requests }
 }
@@ -182,6 +185,45 @@ test("foreground and candidate completion persist the native recent boundary", a
   await Effect.runPromise(candidate.compaction.applyCandidate(input, { text: SUMMARY_GOOD, usage: undefined }, "auto"))
   const candidateEnded = candidate.published.find((event) => event.type === "session.next.compaction.ended")
   expect(candidateEnded?.data.recentStartID).toBe(expected)
+})
+
+test("compaction publishes the application-time live work snapshot with completion", async () => {
+  const entries = Array.from({ length: 40 }, (_, index) => entry(index + 1, `work item ${index + 1} `.repeat(120)))
+  const input = ladderInput(entries)
+  let calls = 0
+  const foreground = makeSummarizer([textReply(SUMMARY_GOOD)], {
+    liveWork: () => {
+      calls++
+      return Effect.succeed({
+        subagents: [{ id: SessionSchema.ID.make("ses_foreground_child"), title: "前台快照", status: "running" as const }],
+      })
+    },
+  })
+
+  await Effect.runPromise(foreground.compaction.compactAfterOverflow(input))
+  expect(calls).toBe(1)
+  const foregroundEnded = foreground.published.find((event) => event.type === "session.next.compaction.ended")
+  expect(foregroundEnded?.data.subagents).toEqual([
+    { id: "ses_foreground_child", title: "前台快照", status: "running" },
+  ])
+  expect(foregroundEnded?.data.background).toBeUndefined()
+
+  let candidateCalls = 0
+  const candidate = makeSummarizer([], {
+    liveWork: () => {
+      candidateCalls++
+      return Effect.succeed({
+        subagents: [{ id: SessionSchema.ID.make("ses_applied_child"), title: "应用时快照", status: "idle" as const }],
+      })
+    },
+  })
+  expect(candidateCalls).toBe(0)
+  await Effect.runPromise(candidate.compaction.applyCandidate(input, { text: SUMMARY_GOOD, usage: undefined }, "auto"))
+  expect(candidateCalls).toBe(1)
+  const candidateEnded = candidate.published.find((event) => event.type === "session.next.compaction.ended")
+  expect(candidateEnded?.data.subagents).toEqual([
+    { id: "ses_applied_child", title: "应用时快照", status: "idle" },
+  ])
 })
 
 test("native recent budget rejects a tool result hidden by serialized truncation", () => {

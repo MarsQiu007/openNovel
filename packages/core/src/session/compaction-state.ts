@@ -52,12 +52,17 @@ export const transition = (current: SessionMessage.Compaction | undefined, event
       return undefined
     }
     case "session.next.compaction.ended": {
+      const work = {
+        ...(event.data.subagents === undefined ? {} : { subagents: event.data.subagents }),
+        ...(event.data.background === undefined ? {} : { background: event.data.background }),
+      }
+      const hasWork = event.data.subagents !== undefined || event.data.background !== undefined
       // 旧 Ended 没有前置 Queued：直接生成 completed 消息
       if (current === undefined)
         return SessionMessage.Compaction.make({
           id: event.data.messageID,
           type: "compaction",
-          metadata: event.metadata,
+          metadata: hasWork ? { ...event.metadata, ...work } : event.metadata,
           reason: event.data.reason,
           status: "completed",
           summary: event.data.text,
@@ -72,6 +77,7 @@ export const transition = (current: SessionMessage.Compaction | undefined, event
         status: "completed" as const,
         summary: event.data.text,
         recent: event.data.recent,
+        ...(hasWork ? { metadata: { ...current.metadata, ...work } } : {}),
         ...(event.data.recentStartID === undefined ? {} : { recentStartID: event.data.recentStartID }),
         ...(event.data.usage === undefined ? {} : { usage: event.data.usage }),
       }

@@ -11,6 +11,7 @@ import {
 import { SessionWatermarkEvent } from "@opennovel-ai/schema/session-watermark-event"
 import { Cause, DateTime, Effect, FiberSet, Layer, Option, Semaphore, Stream } from "effect"
 import { AgentV2 } from "../../agent"
+import { BackgroundJob } from "../../background-job"
 import { Config } from "../../config"
 import { Database } from "../../database/database"
 import { EventV2 } from "../../event"
@@ -30,7 +31,9 @@ import { ToolOutputStore } from "../../tool-output-store"
 import { SessionContextEpoch } from "../context-epoch"
 import { SessionCompaction } from "../compaction"
 import { SessionCompactionCandidate } from "../compaction-candidate"
+import { collect as collectCompactionLiveWork } from "../compaction-live-work"
 import { SessionEvent } from "../event"
+import { SessionExecution } from "../execution"
 import { SessionHistory } from "../history"
 import { SessionInput } from "../input"
 import { SessionMessage } from "../message"
@@ -123,7 +126,14 @@ const layer = Layer.effect(
     const watermarks = yield* SessionWatermark.Service
     const db = (yield* Database.Service).db
     const workrun = yield* SessionWorkRun.Service
-    const compaction = SessionCompaction.make({ events, llm, config: yield* config.entries() })
+    const backgroundJobs = yield* BackgroundJob.Service
+    const execution = yield* SessionExecution.Service
+    const compaction = SessionCompaction.make({
+      events,
+      llm,
+      config: yield* config.entries(),
+      liveWork: (sessionID) => collectCompactionLiveWork({ store, backgroundJobs, execution }, sessionID),
+    })
     const candidates = yield* SessionCompactionCandidate.Service
     const getSession = Effect.fn("SessionRunner.getSession")(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
@@ -706,5 +716,7 @@ export const node = makeLocationNode({
     SessionWatermark.node,
     SessionCompactionCandidate.node,
     SessionWorkRun.node,
+    BackgroundJob.node,
+    SessionExecution.node,
   ],
 })
