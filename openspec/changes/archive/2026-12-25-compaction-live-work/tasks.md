@@ -24,7 +24,13 @@
 
 - `edced31728` `feat(core): 压缩检查点保留活跃工作快照`
 
+### 归档后收尾修复
+
+- `db4437fdd` `fix(core): 压缩活跃工作快照排除内部归因会话` —— fork 特有的 `tool-insight` organize 内部后台会话也带 `parentID` 且运行期间未归档，会被误列为 `running` subagent 暴露给模型；`collect` 排除带 `SessionPurpose` 标记的内部会话（上游无此机制），补全 design D4 要求的 `WORK_NOTE` 字段/状态解释，同步主 spec 与回归测试
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: c9afad62068201f61c4d12ddac5cedbfe7e33808` 与 `Ported-from: fc932c8cc17b4fe9120c5d5fa2b24de9ec6b6f06`，footer 记录 `OpenSpec-Change: compaction-live-work`。
-- 完成人工冒烟后按仓库规则做全量回归、归档并合并。
+- 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身与归档目录移动提交不计入）。
+- 验证补记：本 change 已于 2026-12-25 提前归档（原「完成人工冒烟后…归档并合并」为归档前表述，现已过时）。2026-12-25 审查后已用 Bun 1.3.14 在 `packages/core` 补跑 compaction/watermark 相关 9 个测试文件共 57 例全绿、`bun typecheck` 通过，根 `oxlint` 0 warning / 0 error；主 spec `session-context-compaction` 通过 `openspec validate --strict`。
+- 仍待完成：用户人工冒烟、推送前 CI 等价本地全量检查（根 `bun turbo typecheck` 全量、受影响包全量 `bun test`）；本地 `main` 尚未推送，远端 CI 未验证。
