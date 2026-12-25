@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { DateTime, Effect } from "effect"
 import { AgentV2 } from "@opennovel-ai/core/agent"
 import { BackgroundJob } from "@opennovel-ai/core/background-job"
+import { SessionPurpose } from "@opennovel-ai/core/plugin/session-purpose"
 import { ProjectV2 } from "@opennovel-ai/core/project"
 import { AbsolutePath } from "@opennovel-ai/core/schema"
 import { SessionSchema } from "@opennovel-ai/core/session/schema"
@@ -46,11 +47,7 @@ const shell = (sessionID: string, command = "npm test", shellID = "shell_1"): Ba
   command,
 })
 
-const deps = (
-  children: SessionSchema.Info[],
-  recoveries: BackgroundJob.Recovery[] = [],
-  active: string[] = [],
-) => ({
+const deps = (children: SessionSchema.Info[], recoveries: BackgroundJob.Recovery[] = [], active: string[] = []) => ({
   store: { list: () => Effect.succeed(children) },
   backgroundJobs: { runningBackground: Effect.succeed(recoveries) },
   execution: { active: Effect.succeed(new Set(active.map((id) => SessionSchema.ID.make(id)))) },
@@ -68,7 +65,14 @@ describe("compaction live work collection", () => {
       session("ses_archived", 100, { title: "归档", archived: true }),
     ]
     const snapshot = await Effect.runPromise(
-      collect(deps(children, [subagent("ses_direct_job"), subagent("ses_grandchild", "ses_nested"), shell("ses_shell")], ["ses_active"]), parentID),
+      collect(
+        deps(
+          children,
+          [subagent("ses_direct_job"), subagent("ses_grandchild", "ses_nested"), shell("ses_shell")],
+          ["ses_active"],
+        ),
+        parentID,
+      ),
     )
     const subagents = snapshot.subagents ?? []
     expect(subagents.map((entry) => String(entry.id))).toEqual([
@@ -92,14 +96,19 @@ describe("compaction live work collection", () => {
       Array.from({ length: 10 }, (_, index) => `ses_${24 - index}`),
     )
     const snapshot = await Effect.runPromise(
-      collect(deps(children, [], children.slice(0, 15).map((child) => String(child.id))), parentID),
+      collect(
+        deps(
+          children,
+          [],
+          children.slice(0, 15).map((child) => String(child.id)),
+        ),
+        parentID,
+      ),
     )
     expect(snapshot.subagents).toHaveLength(20)
     const idle = (snapshot.subagents ?? []).filter((entry) => entry.status === "idle")
     expect(idle).toHaveLength(5)
-    expect(idle.map((entry) => String(entry.id))).toEqual(
-      Array.from({ length: 5 }, (_, index) => `ses_${24 - index}`),
-    )
+    expect(idle.map((entry) => String(entry.id))).toEqual(Array.from({ length: 5 }, (_, index) => `ses_${24 - index}`))
   })
 
   test("lists only this session's non-subagent background shells, bounded and truncated", async () => {
@@ -125,11 +134,23 @@ describe("compaction live work collection", () => {
     expect(snapshot.background?.[0]?.command).not.toContain("\n")
   })
 
+  test("excludes internal purpose child sessions even while running", async () => {
+    const internal = session(SessionSchema.ID.create(), 30, { title: "内部归因整理" })
+    const normal = session(SessionSchema.ID.create(), 20, { title: "写作子代理" })
+    SessionPurpose.register(internal.id, "tool-insight")
+
+    const snapshot = await Effect.runPromise(
+      collect(deps([internal, normal], [], [String(internal.id), String(normal.id)]), parentID),
+    )
+    expect(snapshot.subagents?.map((entry) => String(entry.id))).toEqual([String(normal.id)])
+
+    const onlyInternal = await Effect.runPromise(collect(deps([internal], [], [String(internal.id)]), parentID))
+    expect(onlyInternal).toEqual({})
+  })
+
   test("truncates titles and omits empty lists", async () => {
     const longTitle = `标题\n${"字".repeat(300)}`
-    const snapshot = await Effect.runPromise(
-      collect(deps([session("ses_child", 1, { title: longTitle })]), parentID),
-    )
+    const snapshot = await Effect.runPromise(collect(deps([session("ses_child", 1, { title: longTitle })]), parentID))
     expect(snapshot.subagents?.[0]?.title?.length).toBeLessThanOrEqual(120)
     expect(snapshot.subagents?.[0]?.title?.endsWith("…")).toBe(true)
     expect(snapshot.background).toBeUndefined()

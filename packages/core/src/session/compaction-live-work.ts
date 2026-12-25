@@ -1,6 +1,7 @@
 import { DateTime, Effect } from "effect"
 import { SessionCompactionWork } from "@opennovel-ai/schema/session-compaction-work"
 import { BackgroundJob } from "../background-job"
+import { SessionPurpose } from "../plugin/session-purpose"
 import { SessionExecution } from "./execution"
 import { SessionSchema } from "./schema"
 import { SessionStore } from "./store"
@@ -26,7 +27,10 @@ export const collect = Effect.fn("SessionCompactionLiveWork.collect")(function* 
   const children = yield* dependencies.store.list({ parentID: sessionID })
   const active = yield* dependencies.execution.active
   const running = yield* dependencies.backgroundJobs.runningBackground
-  const visible = children.filter((child) => child.time.archived === undefined)
+  // 工具归因等内部后台会话也带 parentID 但只活到归档前，不能作为可复用的 subagent 交给模型
+  const visible = children.filter(
+    (child) => child.time.archived === undefined && SessionPurpose.lookup(child.id) === undefined,
+  )
   const isRunning = (child: SessionSchema.Info) =>
     active.has(child.id) ||
     running.some((recovery) =>
