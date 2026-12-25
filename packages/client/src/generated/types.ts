@@ -2651,6 +2651,7 @@ export type ModelsListOutput = {
       readonly tools: boolean
       readonly input: ReadonlyArray<string>
       readonly output: ReadonlyArray<string>
+      readonly systemUpdates?: boolean | null
     }
     readonly request: {
       readonly headers: { readonly [x: string]: string }

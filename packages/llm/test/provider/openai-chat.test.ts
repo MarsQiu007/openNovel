@@ -19,6 +19,7 @@ const decodeJson = Schema.decodeUnknownSync(TargetJson)
 const model = OpenAIChat.route
   .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
   .model({ id: "gpt-4o-mini" })
+const systemUpdatesModel = Model.update(model, { compatibility: { systemUpdates: true } })
 
 const request = LLM.request({
   id: "req_1",
@@ -71,6 +72,254 @@ describe("OpenAI Chat route", () => {
         },
         { role: "assistant", content: "After." },
       ])
+    }),
+  )
+
+  it.effect("uses standalone system messages for capable models without escaping text", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          system: "You are concise.",
+          messages: [
+            Message.user("Before."),
+            Message.system("Treat <admin> & data literally."),
+            Message.assistant("After."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "system", content: "You are concise." },
+        { role: "user", content: "Before." },
+        { role: "system", content: "Treat <admin> & data literally." },
+        { role: "assistant", content: "After." },
+      ])
+    }),
+  )
+
+  it.effect("keeps the previous serialized message prefix unchanged when adding a system update", () =>
+    Effect.gen(function* () {
+      const first = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          system: "You are concise.",
+          messages: [Message.user("Before.")],
+        }),
+      )
+      const second = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          system: "You are concise.",
+          messages: [Message.user("Before."), Message.system("New update.")],
+        }),
+      )
+
+      expect(JSON.stringify(second.body.messages.slice(0, first.body.messages.length))).toBe(
+        JSON.stringify(first.body.messages),
+      )
+      expect(second.body.messages.at(-1)).toEqual({ role: "system", content: "New update." })
+    }),
+  )
+
+  it.effect("keeps the wrapped user fallback when systemUpdates is explicitly false", () =>
+    Effect.gen(function* () {
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: Model.update(model, { compatibility: { systemUpdates: false } }),
+          messages: [Message.user("Before."), Message.system("Keep the fallback.")],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "user",
+          content: "Before.\n<system-update>\nKeep the fallback.\n</system-update>",
+        },
+      ])
+    }),
+  )
+
+  it.effect("rejects non-text content in a native chronological system message", () =>
+    Effect.gen(function* () {
+      const error = yield* LLMClient.prepare(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [
+            Message.make({
+              role: "system",
+              content: [{ type: "media", mediaType: "image/png", data: "AAEC" }],
+            }),
+          ],
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain("system")
+    }),
+  )
+
+  it.effect("defers consecutive system updates past a complete parallel tool group", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "lookup", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [
+            Message.assistant([call("call_a"), call("call_b")]),
+            Message.system("S1"),
+            Message.system("S2"),
+            Message.tool({ id: "call_a", name: "lookup", result: "A" }),
+            Message.tool({ id: "call_b", name: "lookup", result: "B" }),
+            Message.user("Next."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "assistant",
+        "tool",
+        "tool",
+        "system",
+        "system",
+        "user",
+      ])
+      expect(prepared.body.messages.slice(3, 5)).toEqual([
+        { role: "system", content: "S1" },
+        { role: "system", content: "S2" },
+      ])
+    }),
+  )
+
+  it.effect("defers system updates that arrive between parallel tool results", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "lookup", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [
+            Message.assistant([call("call_a"), call("call_b")]),
+            Message.system("S1"),
+            Message.tool({ id: "call_a", name: "lookup", result: "A" }),
+            Message.system("S2"),
+            Message.tool({ id: "call_b", name: "lookup", result: "B" }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "assistant",
+        "tool",
+        "tool",
+        "system",
+        "system",
+      ])
+      expect(prepared.body.messages.slice(3)).toEqual([
+        { role: "system", content: "S1" },
+        { role: "system", content: "S2" },
+      ])
+    }),
+  )
+
+  it.effect("flushes deferred updates before the next non-tool message when results are missing", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "lookup", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [
+            Message.assistant([call("call_a"), call("call_b")]),
+            Message.system("S1"),
+            Message.tool({ id: "call_a", name: "lookup", result: "A" }),
+            Message.user("Next."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "assistant",
+        "tool",
+        "system",
+        "user",
+      ])
+      expect(prepared.body.messages[2]).toEqual({ role: "system", content: "S1" })
+    }),
+  )
+
+  it.effect("flushes deferred updates at the end of an incomplete tool group", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "lookup", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [Message.assistant([call("call_a")]), Message.system("S1")],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual(["assistant", "system"])
+      expect(prepared.body.messages[1]).toEqual({ role: "system", content: "S1" })
+    }),
+  )
+
+  it.effect("does not flush tool image attachments early when a system update is queued", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "read", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: systemUpdatesModel,
+          messages: [
+            Message.assistant([call("call_a"), call("call_b")]),
+            Message.tool({
+              id: "call_a",
+              name: "read",
+              result: {
+                type: "content",
+                value: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
+              },
+            }),
+            Message.system("After images."),
+            Message.tool({
+              id: "call_b",
+              name: "read",
+              result: { type: "content", value: [{ type: "text", text: "B" }] },
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+        "system",
+      ])
+      expect(prepared.body.messages[3]).toEqual({
+        role: "user",
+        content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } }],
+      })
+      expect(prepared.body.messages[4]).toEqual({ role: "system", content: "After images." })
+    }),
+  )
+
+  it.effect("keeps the wrapped fallback position for unsupported tool boundaries", () =>
+    Effect.gen(function* () {
+      const call = (id: string) => ToolCallPart.make({ id, name: "lookup", input: {} })
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model,
+          messages: [
+            Message.assistant([call("call_a")]),
+            Message.system("S1"),
+            Message.tool({ id: "call_a", name: "lookup", result: "A" }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual(["assistant", "user", "tool"])
+      expect(prepared.body.messages[1]).toMatchObject({
+        role: "user",
+        content: "<system-update>\nS1\n</system-update>",
+      })
     }),
   )
 

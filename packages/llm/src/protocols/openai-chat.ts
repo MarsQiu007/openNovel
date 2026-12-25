@@ -299,8 +299,28 @@ const lowerMessages = Effect.fn("OpenAIChat.lowerMessages")(function* (request: 
     if (pendingImages.length === 0) return
     messages.push({ role: "user", content: pendingImages.splice(0) })
   }
+  const systemUpdates = request.model.compatibility?.systemUpdates === true
+  const pendingSystemUpdates: string[] = []
+  const pendingToolCalls = new Set<string>()
+  const flushSystemUpdates = () => {
+    if (pendingSystemUpdates.length === 0) return
+    flushImages()
+    for (const text of pendingSystemUpdates.splice(0)) messages.push({ role: "system", content: text })
+  }
   for (const message of request.messages) {
     if (message.role === "system") {
+      if (systemUpdates) {
+        const content = yield* ProviderShared.systemUpdateText("OpenAI Chat", message)
+        const text = ProviderShared.joinText(content)
+        if (pendingToolCalls.size > 0) {
+          pendingSystemUpdates.push(text)
+          continue
+        }
+        flushSystemUpdates()
+        flushImages()
+        messages.push({ role: "system", content: text })
+        continue
+      }
       const part = yield* ProviderShared.wrappedSystemUpdate("OpenAI Chat", message)
       if (pendingImages.length > 0) {
         messages.push({ role: "user", content: [...pendingImages.splice(0), { type: "text", text: part.text }] })
@@ -321,11 +341,20 @@ const lowerMessages = Effect.fn("OpenAIChat.lowerMessages")(function* (request: 
       const lowered = yield* lowerToolMessages(message)
       messages.push(...lowered.messages)
       pendingImages.push(...lowered.images)
+      if (systemUpdates) {
+        for (const part of message.content) if (part.type === "tool-result") pendingToolCalls.delete(part.id)
+        if (pendingToolCalls.size === 0) flushSystemUpdates()
+      }
       continue
     }
+    flushSystemUpdates()
+    pendingToolCalls.clear()
     flushImages()
     messages.push(...(yield* lowerMessage(message)))
+    if (systemUpdates && message.role === "assistant")
+      for (const part of message.content) if (part.type === "tool-call") pendingToolCalls.add(part.id)
   }
+  flushSystemUpdates()
   flushImages()
   return messages
 })

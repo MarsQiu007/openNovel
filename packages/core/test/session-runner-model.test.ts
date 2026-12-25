@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
-import { LLM } from "@opennovel-ai/llm"
+import { LLM, Message } from "@opennovel-ai/llm"
 import { LLMClient } from "@opennovel-ai/llm/route"
+import * as OpenAIChat from "@opennovel-ai/llm/protocols/openai-chat"
 import { DateTime, Effect } from "effect"
 import { Headers } from "effect/unstable/http"
 import { Credential } from "@opennovel-ai/core/credential"
@@ -59,6 +60,66 @@ describe("SessionRunnerModel", () => {
           http: { body: { custom_extension: { enabled: true } } },
         },
       })
+    }),
+  )
+
+  it.effect("passes systemUpdates capability into LLM model compatibility without changing absent models", () =>
+    Effect.gen(function* () {
+      const cases: Api[] = [
+        { type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" },
+        { type: "aisdk", package: "@ai-sdk/anthropic", url: "https://anthropic.example/v1" },
+        { type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://compatible.example/v1" },
+      ]
+
+      for (const api of cases) {
+        const base = model(api)
+        const resolved = yield* SessionRunnerModel.fromCatalogModel(
+          ModelV2.Info.make({
+            ...base,
+            capabilities: { ...base.capabilities, systemUpdates: true },
+          }),
+        )
+        expect(resolved.compatibility?.systemUpdates).toBe(true)
+      }
+
+      const absent = yield* SessionRunnerModel.fromCatalogModel(model(cases[0]))
+      expect(absent.compatibility).toBeUndefined()
+
+      const explicitlyOff = yield* SessionRunnerModel.fromCatalogModel(
+        ModelV2.Info.make({
+          ...model(cases[2]),
+          capabilities: { tools: true, input: ["text"], output: ["text"], systemUpdates: false },
+        }),
+      )
+      expect(explicitlyOff.compatibility?.systemUpdates).toBe(false)
+    }),
+  )
+
+  it.effect("prepares standalone system messages for a capable OpenAI-compatible catalog model", () =>
+    Effect.gen(function* () {
+      const base = model({ type: "aisdk", package: "@ai-sdk/openai-compatible", url: "https://compatible.example/v1" })
+      const resolved = yield* SessionRunnerModel.fromCatalogModel(
+        ModelV2.Info.make({
+          ...base,
+          capabilities: { ...base.capabilities, systemUpdates: true },
+        }),
+      )
+      const prepared = yield* LLMClient.prepare<OpenAIChat.OpenAIChatBody>(
+        LLM.request({
+          model: resolved,
+          messages: [Message.user("Before."), Message.system("Update <raw> & text.")],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "system", content: "Update <raw> & text." },
+      ])
+
+      const responses = yield* SessionRunnerModel.fromCatalogModel(
+        model({ type: "aisdk", package: "@ai-sdk/openai", url: "https://openai.example/v1" }),
+      )
+      expect(responses.route.id).toBe("openai-responses")
     }),
   )
 

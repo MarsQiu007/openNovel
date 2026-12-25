@@ -298,4 +298,76 @@ describe("ConfigProviderPlugin.Plugin", () => {
       }),
     ),
   )
+
+  it.effect("preserves systemUpdates across a later capability override and accepts explicit values", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const providerID = ProviderV2.ID.make("custom")
+      const modelID = ModelV2.ID.make("chat")
+      const capabilities = { tools: true, input: ["text"], output: ["text"] }
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: decode({
+                providers: {
+                  custom: {
+                    models: { chat: { capabilities: { ...capabilities, systemUpdates: true } } },
+                  },
+                },
+              }),
+            }),
+            new Config.Document({
+              type: "document",
+              info: decode({
+                providers: {
+                  custom: {
+                    models: { chat: { capabilities } },
+                  },
+                },
+              }),
+            }),
+          ]),
+      })
+
+      yield* addPlugin(config)
+      const inherited = required(yield* catalog.model.get(providerID, modelID))
+      expect(inherited.capabilities).toEqual({ ...capabilities, systemUpdates: true })
+    }),
+  )
+
+  it.effect("accepts an explicit systemUpdates override from config", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const providerID = ProviderV2.ID.make("custom")
+      const modelID = ModelV2.ID.make("chat")
+      const content = { tools: true, input: ["text"], output: ["text"] }
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: decode({
+                providers: {
+                  custom: { models: { chat: { capabilities: { ...content, systemUpdates: true } } } },
+                },
+              }),
+            }),
+            new Config.Document({
+              type: "document",
+              info: decode({
+                providers: {
+                  custom: { models: { chat: { capabilities: { ...content, systemUpdates: false } } } },
+                },
+              }),
+            }),
+          ]),
+      })
+
+      yield* addPlugin(config)
+      const model = required(yield* catalog.model.get(providerID, modelID))
+      expect(model.capabilities).toEqual({ ...content, systemUpdates: false })
+    }),
+  )
 })

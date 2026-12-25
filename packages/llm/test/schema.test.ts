@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat"
 import * as OpenAIResponses from "../src/protocols/openai-responses"
-import { ContentPart, LLMEvent, LLMRequest, Model, ModelID, ProviderID, Usage } from "../src/schema"
+import { ContentPart, LLMEvent, LLMRequest, Model, ModelCompatibility, ModelID, ProviderID, Usage } from "../src/schema"
 import { ProviderShared } from "../src/protocols/shared"
 
 const model = new Model({
@@ -52,6 +52,16 @@ describe("llm schema", () => {
   test("finish constructors accept usage input", () => {
     expect(LLMEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
     expect(LLMEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
+  })
+
+  test("model compatibility keeps optional systemUpdates and rejects a non-boolean value", () => {
+    const decode = Schema.decodeUnknownSync(ModelCompatibility)
+
+    expect(decode({ systemUpdates: true }).systemUpdates).toBe(true)
+    expect(decode({ systemUpdates: false }).systemUpdates).toBe(false)
+    expect(decode({}).systemUpdates).toBeUndefined()
+    expect(() => decode({ systemUpdates: "yes" })).toThrow()
+    expect(ModelCompatibility.make({ systemUpdates: true }).systemUpdates).toBe(true)
   })
 
   test("content part tagged union exposes guards", () => {

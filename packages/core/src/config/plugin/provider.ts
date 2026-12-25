@@ -66,10 +66,16 @@ export const Plugin = define({
                 if (config.name !== undefined) model.name = config.name
                 if (config.api !== undefined) model.api = { ...model.api, ...config.api }
                 if (config.capabilities !== undefined) {
+                  const systemUpdates =
+                    config.capabilities.systemUpdates !== undefined
+                      ? config.capabilities.systemUpdates
+                      : model.capabilities.systemUpdates
                   model.capabilities = {
+                    ...model.capabilities,
                     tools: config.capabilities.tools,
                     input: [...config.capabilities.input],
                     output: [...config.capabilities.output],
+                    ...(systemUpdates === undefined ? {} : { systemUpdates }),
                   }
                 }
                 if (config.request !== undefined) {

@@ -40365,6 +40365,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "systemUpdates": {
+            "type": "boolean"
           }
         },
         "required": ["tools", "input", "output"],

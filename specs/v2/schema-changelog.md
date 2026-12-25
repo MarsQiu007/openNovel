@@ -1,5 +1,11 @@
 # V2 Schema Changelog
 
+## 2026-12-25: Optional Chat System-Update Capability
+
+- Add optional `Model.Capabilities.systemUpdates` and LLM `ModelCompatibility.systemUpdates` (default off) so OpenAI Chat-compatible routes can emit chronological `Message.system(...)` as a native standalone `role: "system"` message when a model explicitly opts in.
+- Defer those native updates across a local tool-call boundary for capable models; models without the capability keep the existing wrapped user fallback and tool-split defense.
+- No persisted Session data, durable events, or database migration are required; generated client and legacy SDK types gain the optional capability field.
+
 ## 2026-06-26: Add Finite Session History
 
 - Add `GET /api/session/:sessionID/history` and generated Promise, Effect, and legacy JavaScript client methods.
@@ -751,7 +757,7 @@ Change:
 - Keep the stored baseline immutable while admitting changed source renderings as chronological `Message.system(...)` history.
 - Advance the overwriteable structured snapshot atomically with the rendered System-message event.
 - Emit the previously stored model-meaningful removal rendering when a source is removed.
-- Reject chronological system updates that would split a local tool call from its result across provider protocols; use wrapped user fallback when Anthropic native system-update placement is unsupported.
+- Reject chronological system updates that would split a local tool call from its result across provider protocols; use wrapped user fallback when Anthropic native system-update placement is unsupported.（2026-12-25：OpenAI Chat 支持 `systemUpdates` capability 的模型改为在工具结果后延后发送，见本文件顶部。）
 
 Compatibility:
 

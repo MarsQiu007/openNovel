@@ -4320,6 +4320,7 @@ export type ModelCapabilities = {
   tools: boolean
   input: Array<string>
   output: Array<string>
+  systemUpdates?: boolean
 }
 
 export type ModelCost = {
