@@ -15,6 +15,10 @@
 - [x] 2.3 完成标准自检：检查未引入同类、冗余、无用代码（新增长期无引用的导出、只服务死代码的 import、从未被消费的查询通道）；在 `packages/core` 运行 `bun typecheck` 与包级 `oxlint`；运行 `openspec validate provider-context-window-caps --strict`，确认全部通过。
 - [ ] 2.4 按 `AGENTS.md` 的测试节奏运行受影响聚焦测试并记录；用户人工冒烟通过后再做全量回归、归档与合并。
 
+## Implementation Commits
+
+- `8ea3aba19d` `feat(core): 按官方压缩点收紧模型上下文窗口`
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: ba07d23b2cced30fb557a273a1b1ea039298d85f` 与 `Ported-from: 2d3a8027410bd3a508c22e4d187d7ed0434d62b9`，footer 记录 `OpenSpec-Change: provider-context-window-caps`。
