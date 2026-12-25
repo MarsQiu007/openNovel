@@ -20,4 +20,14 @@ describe("ModelV2.Ref", () => {
       variant: ModelV2.VariantID.make("high"),
     })
   })
+
+  test("inputWindow takes the smallest known positive window", () => {
+    expect(ModelV2.inputWindow({ context: 1_000_000, input: 400_000, output: 64_000 })).toBe(400_000)
+    expect(ModelV2.inputWindow({ context: 400_000, input: 500_000, output: 64_000 })).toBe(400_000)
+    expect(ModelV2.inputWindow({ context: 1_000_000, output: 64_000 })).toBe(1_000_000)
+    expect(ModelV2.inputWindow({ context: 1_000, input: 2_000, output: 64_000 })).toBe(1_000)
+    expect(ModelV2.inputWindow({ context: 432_000, input: 1_000_000, output: 64_000 })).toBe(432_000)
+    expect(ModelV2.inputWindow({ context: 0, output: 64_000 })).toBeUndefined()
+    expect(ModelV2.inputWindow({ context: 0, input: 0, output: 64_000 })).toBeUndefined()
+  })
 })

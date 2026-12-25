@@ -38,4 +38,12 @@ export function parse(input: string): { providerID: ProviderV2.ID; modelID: ID }
   }
 }
 
+/** Smallest known input window for a model's limit; used by context-window cap plugins only. */
+export function inputWindow(limit: Model.Info["limit"]): number | undefined {
+  const values = [limit.input, limit.context].filter(
+    (value): value is number => value !== undefined && Number.isFinite(value) && value > 0,
+  )
+  return values.length === 0 ? undefined : Math.min(...values)
+}
+
 export * as ModelV2 from "./model"

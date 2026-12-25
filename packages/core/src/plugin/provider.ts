@@ -3,6 +3,7 @@ import { AmazonBedrockPlugin } from "./provider/amazon-bedrock"
 import { AnthropicPlugin } from "./provider/anthropic"
 import { AzureCognitiveServicesPlugin, AzurePlugin } from "./provider/azure"
 import { CerebrasPlugin } from "./provider/cerebras"
+import { ClaudeContextCapsPlugin } from "./provider/claude-context-caps"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway"
 import { CloudflareWorkersAIPlugin } from "./provider/cloudflare-workers-ai"
 import { CoherePlugin } from "./provider/cohere"
@@ -19,6 +20,7 @@ import { LLMGatewayPlugin } from "./provider/llmgateway"
 import { MistralPlugin } from "./provider/mistral"
 import { NvidiaPlugin } from "./provider/nvidia"
 import { OpenAIPlugin } from "./provider/openai"
+import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex"
 import { OpenAICompatiblePlugin } from "./provider/openai-compatible"
 import { OpenNovelPlugin } from "./provider/opennovel"
@@ -40,6 +42,7 @@ export const ProviderPlugins: PluginInternal.Plugin<PluginInternal.Requirements 
   AzureCognitiveServicesPlugin,
   AzurePlugin,
   CerebrasPlugin,
+  ClaudeContextCapsPlugin,
   CloudflareAIGatewayPlugin,
   CloudflareWorkersAIPlugin,
   CoherePlugin,
@@ -59,6 +62,7 @@ export const ProviderPlugins: PluginInternal.Plugin<PluginInternal.Requirements 
   SnowflakeCortexPlugin,
   OpenAICompatiblePlugin,
   OpenAIPlugin,
+  OpenAIContextCapsPlugin,
   OpenRouterPlugin,
   PerplexityPlugin,
   SapAICorePlugin,
