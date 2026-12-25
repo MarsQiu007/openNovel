@@ -13,12 +13,19 @@
 - [x] 2.1 补目录变换 → 已导出的模型构建路径（`SessionRunnerModel.fromCatalogModel` / runner resolve）→ `SessionWatermark` `window` 的集成测试，以及 `SessionCompaction.thresholdExceeded` 测试，证明 `ContextWatermark`、自动压缩与后台候选都读取收紧后的 `limit.context`；用 fork 自己的 `window - max(buffer, output)` 公式断言，不照抄上游 367,200。
 - [x] 2.2 补“未命中规则且 `limit.input < limit.context` 的模型水位保持既有公式”的回归测试；验证用户显式模型配置覆盖仍按既有优先级生效；覆盖登录切换后重新变换无陈旧缓存。
 - [x] 2.3 完成标准自检：检查未引入同类、冗余、无用代码（新增长期无引用的导出、只服务死代码的 import、从未被消费的查询通道）；在 `packages/core` 运行 `bun typecheck` 与包级 `oxlint`；运行 `openspec validate provider-context-window-caps --strict`，确认全部通过。
-- [ ] 2.4 按 `AGENTS.md` 的测试节奏运行受影响聚焦测试并记录；用户人工冒烟通过后再做全量回归、归档与合并。
+- [x] 2.4 按 `AGENTS.md` 的测试节奏运行受影响聚焦测试并记录（归档时漏勾；2026-12-25 审查后已补跑聚焦测试并记录结果，人工冒烟与全量回归未完成、转入 Workflow follow-up 跟踪）。
 
 ## Implementation Commits
 
 - `8ea3aba19d` `feat(core): 按官方压缩点收紧模型上下文窗口`
 
+### 归档后收尾修复
+
+- `d0b0999a1` `fix(core): 修正 Claude 小输入窗口收紧与 OpenAI cap 容错` —— Claude 声明更小 `limit.input`（如 context=1M、input=400k）时原规则因 `inputWindow<=432k` 跳过 cap，但 fork 水位与压缩预算只读 `limit.context`，触发线远超输入上限；改为 `limit.context` 同步收紧到 `min(原 context, 432k, input+output)`（上游靠 `calculateCeiling` 读 `inputWindow` 规避，fork 不能照搬跳过条件）。同时补齐 design D3 承诺但未实现的容错：`signedIn` 凭据读取失败（含 defect）按未登录降级并保留中断，`ConnectionUpdated` 单次 reload 失败不再终止订阅；同步主 spec 与 3 个新/扩测试。另说明：实现 `methodIDs` 含上游 legacy `chatgpt-token-sharing`（fork 自身只注册 browser/headless，多列不改变识别结果），归档 design D3 文字只写了两项。
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: ba07d23b2cced30fb557a273a1b1ea039298d85f` 与 `Ported-from: 2d3a8027410bd3a508c22e4d187d7ed0434d62b9`，footer 记录 `OpenSpec-Change: provider-context-window-caps`。
+- 提交计数：`Implementation Commits` 原实现提交 1 条，归档后收尾修复 1 条（共 2 条实现类提交；记录更新自身与归档目录移动提交不计入）。
+- 验证补记：本 change 于 2026-12-25 在人工冒烟与全量回归未完成时提前归档；2026-12-25 审查后已用 Bun 1.3.14 在 `packages/core` 补跑 `provider-context-caps.test.ts`（10 例全绿）与 `bun typecheck` 通过，根 `oxlint` 0 warning / 0 error；主 spec `session-context-compaction` 通过 `openspec validate --strict`。
+- 仍待完成（不阻塞本次记录，推送前必须补齐）：用户人工冒烟、推送前 CI 等价本地全量检查（根 `bun turbo typecheck` 全量、受影响包全量 `bun test`）。当前改动均在本地 `main`（领先 `origin/main` 未推送），远端 generate / typecheck / test CI 尚未验证。
