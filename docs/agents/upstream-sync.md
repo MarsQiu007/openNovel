@@ -5,7 +5,7 @@ openNovel 与上游 openCode 的关系事实、同步禁止事项与已知结构
 ## 事实
 
 - **上游仓库**：`anomalyco/opencode`，默认分支为 `dev`（HEAD 指向 dev，非 main）。核实方式：`git ls-remote git@github.com:anomalyco/opencode.git HEAD`。
-- **当前基线**：见仓库根 `UPSTREAM-BASELINE.md`（机器可读指针，单一事实来源）。基线核实日期与采集数据日期：2026-10-20。
+- **当前基线**：见仓库根 `UPSTREAM-BASELINE.md`（机器可读指针，单一事实来源）。基线核实日期：2026-10-20；最近一次季度审阅：2026-12-24（对照 `9d90d892dc..dev`，审阅时 dev head `da45935665`）。
 - **本地完整镜像**：`D:\AI\Codes\opencode`，用户手动维护的全量克隆（20,617 提交）。失效（目录被移动/删除）时需重新 clone 并更新基线指针。
 - **fork 性质**：openNovel 是**文件复制式 fork**（根提交 2026-08-05 "Initial commit"），与上游**没有共同 git 历史**（`git merge-base` 无结果）。因此 `git merge`、`git cherry-pick` 从根上不可用，唯一同步方式是**语义级手工移植**。
 - **漂移现状（2026-10-20 采集，快照数据而非恒真事实）**：`packages/core/src` 上游 429 个 .ts 文件 / fork 328 个；仅上游有 241、仅 fork 有 128、两边都有 205；两边都有的 201 个文件中内容完全相同的 **0 个**。
@@ -77,7 +77,17 @@ git -C D:\AI\Codes\opencode log --oneline -20 -- packages/<pkg>/src/<path>
 
 ## 移植候选
 
-（首次季度审阅后填写；候选转为实现走独立 change）
+（2026-12-24 审阅：覆盖 v2.2.0–v2.6.7 的 27 个 v2 release 与 v2.6.7 后 336 个提交；只列不搬，候选转为实现仍走独立 change。其中 3 项已于 2026-12-25 完成移植并归档，移入文末「已由 fork 覆盖」，下表为剩余候选。）
 
-- 首位候选（2026-10-20 预置）：上游 49f52ff2d5（streamUsage 兼容，关闭 `stream_options`）→ 落点 `packages/llm/src/protocols/openai-chat.ts`
+| 上游 SHA | 主题 | 结构差异判定 | 建议 |
+|---|---|---|---|
+| `b80a3891a4`（#63699） | shell 前台超时后转后台继续跑并在完成时通知，不再直接终止 | fork `tool/bash.ts` 超时直接返回 timeout 文本；后台作业设施已有但未接入 | 建议适配：中等工作量 |
+| `7ca7b3feba`、`de291ab7b1`（#64542 / #64544） | GPT-6.2 Responses 把系统提示改前导 developer 消息，避免每步重计未缓存输入 | fork `openai-responses.ts` 把系统提示放 `instructions` 字段 | 若支持 GPT-6.2+，随缓存主题处理 |
+| `a1f13aede4`（#69563） | MCP server 自带 skills（`<server>:<skill>`）默认可用 | fork skill discovery 只读本地目录，MCP 侧无 skill 面 | 可选，中等 |
+| `cb82da7cde`（#65296）等 | automations：定时 / 间隔 / cron / MCP 事件的 prompt、脚本或 Code 程序 | fork 无对位设施，属于新领域 | 另开提案评估，不随本轮移植 |
+| `9007700546`、`296074aab2`、`039765b033`（#59157 / #60025 / #62831） | prompt cache TTL、按 provider/model 配置，以及按 TTL 自动续命的 cache warming | fork 没有 warming 子系统 | 可选：关注长会话缓存命中时整体评估 |
+| `49f52ff2d5`（#57255，上轮预置） | 以模型 capability 允许关闭 `stream_options`，兼容不支持该字段的 OpenAI 兼容服务 | fork 在 `openai-chat.ts` 固定发送 `stream_options.include_usage` | 继续保留候选，补 capability 后核验 |
 
+不列入本轮移植：`8de0323975`（#59437 `/goal`）与 fork 的 `workrun` 持久队列职责重叠，且依赖上游 idle hook；上游“子代理默认全部后台化”`66e2fb94b1`（#63382）等与 openNovel 写作流水线的前台同步 dispatch 假设冲突（fork 已在 novel 自动装配设 `subagent_depth: 2`）；上游面向 coding 的模型专用提示词不要搬进写作 prompt。
+
+已由 fork 覆盖、不再列为候选：`6700dd87b5`（compaction.buffer 百分比）、`edd88bd3fe`（默认后台压缩）、`bc175f675c`（按 provider 用量锚点定压缩大小）、`9ebddb9a95`（tool 输出头尾截断）、`6c74e11e95`（会话级指令条目，对应 System Context）、`4f19185e38`（OpenAI Chat `systemUpdates` 原生中段 system，2026-12-25 经 `chat-system-update-cache` 覆盖，默认 opt-in）、`ba07d23b2c` 与 `2d3a802741`（Claude / OpenAI 上下文窗口收紧，2026-12-25 经 `provider-context-window-caps` 覆盖；Claude 声明更小 `input` 时在 fork 同步收紧 `limit.context` 以适配只读 `limit.context` 的水位公式）、`c9afad6206` 与 `fc932c8cc1`（压缩检查点保留活跃 subagent / 后台作业快照，2026-12-25 经 `compaction-live-work` 覆盖并默认启用，fork 额外排除 `SessionPurpose` 内部会话）。
