@@ -30,6 +30,13 @@ class Limit extends Schema.Class<Limit>("ConfigV2.Model.Limit")({
   output: Schema.Int.pipe(Schema.optional),
 }) {}
 
+class Capabilities extends Schema.Class<Capabilities>("ConfigV2.Model.Capabilities")({
+  tools: Schema.Boolean.pipe(Schema.optional),
+  input: Schema.Array(Schema.String).pipe(Schema.optional),
+  output: Schema.Array(Schema.String).pipe(Schema.optional),
+  systemUpdates: Schema.Boolean.pipe(Schema.optional),
+}) {}
+
 const ModelApi = Schema.Union([
   Schema.Struct({
     id: ModelV2.ID.pipe(Schema.optional),
@@ -48,7 +55,7 @@ class Model extends Schema.Class<Model>("ConfigV2.Model")({
   family: ModelV2.Family.pipe(Schema.optional),
   name: Schema.String.pipe(Schema.optional),
   api: ModelApi.pipe(Schema.optional),
-  capabilities: ModelV2.Capabilities.pipe(Schema.optional),
+  capabilities: Capabilities.pipe(Schema.optional),
   request: Schema.Struct({
     ...Request.fields,
     variant: Schema.String.pipe(Schema.optional),

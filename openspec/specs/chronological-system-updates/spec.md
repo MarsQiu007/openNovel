@@ -79,18 +79,24 @@
 
 ### Requirement: 中段 system 能力由模型能力声明驱动
 
-系统 SHALL 只从模型的 `systemUpdates` 能力声明决定是否启用中段 system 消息，默认缺省为 false；用户显式模型配置可以声明为 true，且配置其他能力时 MUST NOT 清除已有的 `systemUpdates` 值。系统 MUST NOT 按模型名称或 provider 名称硬编码启用该能力。
+系统 SHALL 只从模型的 `systemUpdates` 能力声明决定是否启用中段 system 消息，默认缺省为 false；用户显式模型配置可以声明为 true，且模型配置 `capabilities` 支持只给部分字段，未给出的能力（含 `tools`/`input`/`output`/`systemUpdates`）MUST 保持模型当前值、不得被要求强制填写或清除。系统 MUST NOT 按模型名称或 provider 名称硬编码启用该能力。
 
 #### Scenario: 用户显式声明能力
 
-- **WHEN** 用户通过模型配置为某模型声明 capabilities.systemUpdates 为 true
+- **WHEN** 用户通过模型配置为使用 OpenAI Chat 协议的模型声明 `capabilities.systemUpdates` 为 true
 - **THEN** 该模型的中段系统更新走独立 system 消息
-- **AND** 未声明该能力的其他模型仍走包装降级
+- **AND** 未声明该能力的其他 OpenAI Chat 模型仍走包装降级
+
+#### Scenario: 仅声明 systemUpdates 不覆盖其他能力
+
+- **WHEN** 模型原能力为 `tools: true`、`input: ["text", "image"]`，用户只在配置 `capabilities` 中声明 `systemUpdates: true`
+- **THEN** 配置无需提供 `tools`/`input`/`output` 即可生效
+- **AND** 模型的 `tools` 仍为 true、`input` 仍为 `["text", "image"]`，`systemUpdates` 变为 true
 
 #### Scenario: 配置其他能力不清除既有声明
 
-- **WHEN** 模型原先声明 systemUpdates 为 true，用户随后通过配置覆盖其 tools、input 或 output 能力
-- **THEN** 该模型仍保留 systemUpdates 为 true
+- **WHEN** 模型原先声明 `systemUpdates` 为 true，用户随后通过配置覆盖其 `tools`、`input` 或 `output` 能力而未给出 `systemUpdates`
+- **THEN** 该模型仍保留 `systemUpdates` 为 true
 
 #### Scenario: 用户显式关闭
 

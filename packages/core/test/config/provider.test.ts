@@ -370,4 +370,55 @@ describe("ConfigProviderPlugin.Plugin", () => {
       expect(model.capabilities).toEqual({ ...content, systemUpdates: false })
     }),
   )
+
+  it.effect("applies partial capabilities config without requiring or overwriting omitted capabilities", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      const providerID = ProviderV2.ID.make("custom")
+      const modelID = ModelV2.ID.make("chat")
+      yield* catalog.transform((draft) => {
+        draft.model.update(providerID, modelID, (model) => {
+          model.capabilities = { tools: false, input: ["text", "image"], output: ["text", "audio"] }
+        })
+      })
+
+      const config = Config.Service.of({
+        entries: () =>
+          Effect.succeed([
+            new Config.Document({
+              type: "document",
+              info: decode({
+                providers: {
+                  custom: {
+                    models: {
+                      chat: { capabilities: { systemUpdates: true } },
+                      partial: { capabilities: { input: ["text"] } },
+                    },
+                  },
+                },
+              }),
+            }),
+          ]),
+      })
+      yield* catalog.transform((draft) => {
+        draft.model.update(providerID, ModelV2.ID.make("partial"), (model) => {
+          model.capabilities = { tools: true, input: ["text", "image"], output: ["text"], systemUpdates: true }
+        })
+      })
+
+      yield* addPlugin(config)
+      expect(required(yield* catalog.model.get(providerID, modelID)).capabilities).toEqual({
+        tools: false,
+        input: ["text", "image"],
+        output: ["text", "audio"],
+        systemUpdates: true,
+      })
+      expect(required(yield* catalog.model.get(providerID, ModelV2.ID.make("partial"))).capabilities).toEqual({
+        tools: true,
+        input: ["text"],
+        output: ["text"],
+        systemUpdates: true,
+      })
+    }),
+  )
 })
