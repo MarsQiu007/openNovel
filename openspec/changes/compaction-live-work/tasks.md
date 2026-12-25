@@ -20,6 +20,10 @@
 - [x] 3.3 运行 `packages/core` 的 compaction、message-updater、to-llm-message、watermark 聚焦测试与集成测试；确认 provider 请求只在检查点内追加一个列表块（随检查点出现在后续请求直到下一次压缩），消息数与工具调用数不变。
 - [x] 3.4 运行 `openspec validate compaction-live-work --strict`，在 `packages/schema` 与 `packages/core` 运行 `bun typecheck`、oxlint（含包级）与无用代码自检，确认全部通过。
 
+## Implementation Commits
+
+- `edced31728` `feat(core): 压缩检查点保留活跃工作快照`
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: c9afad62068201f61c4d12ddac5cedbfe7e33808` 与 `Ported-from: fc932c8cc17b4fe9120c5d5fa2b24de9ec6b6f06`，footer 记录 `OpenSpec-Change: compaction-live-work`。
