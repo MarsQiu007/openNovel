@@ -19,6 +19,10 @@
 - [x] 3.2 用 `@ai-sdk/openai-compatible`（带 `api.url`）的目录模型 + 配置显式 `capabilities.systemUpdates: true`，经 `SessionRunnerModel.fromCatalogModel` / runner resolve 与 `LLMClient.prepare` 断言实际 Chat Completions body 为独立 system 消息；并覆盖无该声明时仍是旧包装、`@ai-sdk/openai` 的 Responses 请求不受影响。
 - [x] 3.3 运行 `openspec validate chat-system-update-cache --strict`，在 `packages/schema`、`packages/llm`、`packages/core` 运行 `bun typecheck` 与受影响 `oxlint`；完成“未引入同类、冗余、无用代码”的自检（新增导出是否被引用、只服务死代码的 import），确认全部通过。
 
+## Implementation Commits
+
+- `7af2a41d1a` `feat(llm): 按模型能力发送中段系统更新`
+
 ## Workflow follow-up
 
 - 实现提交的 message body 记录 `Ported-from: 4f19185e38779f065cc1f23d36192df27c2f1760`，footer 记录 `OpenSpec-Change: chat-system-update-cache`。
