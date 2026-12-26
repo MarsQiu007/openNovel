@@ -207,16 +207,16 @@ export const Compaction = Schema.Struct({
   recent: Schema.String,
   // 原生 recent 的首条消息 ID；旧记录无此字段时 runner 仅投影摘要
   recentStartID: ID.pipe(optional),
-  error: Schema.optional(
+  error: optional(
     Schema.Struct({
       type: Schema.String,
       message: Schema.String,
     }),
   ),
   // interrupted 态的原因：区分用户停止与进程恢复
-  cause: Schema.optional(Schema.Union([Schema.Literal("user"), Schema.Literal("restart")])),
+  cause: optional(Schema.Union([Schema.Literal("user"), Schema.Literal("restart")])),
   // 摘要调用的实测 usage：前台压缩或后台候选被应用时记录，未使用候选不写入消息
-  usage: Schema.optional(
+  usage: optional(
     Schema.Struct({
       input: Schema.Finite,
       output: Schema.Finite,

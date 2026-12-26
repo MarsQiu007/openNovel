@@ -506,7 +506,7 @@ export namespace Compaction {
       // 原生 recent 的首条消息 ID：runner 据此重放原始消息而非序列化文本
       recentStartID: SessionMessage.ID.pipe(optional),
       // 摘要调用实测 usage（可选）：应用后台候选或前台摘要返回时携带，projector 落到消息上
-      usage: Schema.optional(Usage),
+      usage: optional(Usage),
       // 压缩落定时的活跃工作快照；可选，旧事件解码不变
       subagents: SessionCompactionWork.Subagents.pipe(optional),
       background: SessionCompactionWork.Backgrounds.pipe(optional),

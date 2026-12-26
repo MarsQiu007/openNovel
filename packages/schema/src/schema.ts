@@ -24,6 +24,15 @@ export const optional = <S extends Schema.Top>(schema: S) =>
     }),
   )
 
+// 请求与响应共享字段专用：toCodecJson 解码保留 { key: null } -> 自有键 undefined（供 JSONC 删键），编码省略 undefined
+export const optionalCompat = <S extends Schema.Top>(schema: S) =>
+  Schema.optionalKey(Schema.NullOr(schema)).pipe(
+    Schema.decodeTo(Schema.optional(Schema.toType(schema)), {
+      decode: SchemaGetter.transformOptional(Option.map((value) => (value === null ? undefined : value))),
+      encode: SchemaGetter.transformOptional(Option.filter((value) => value !== undefined)),
+    }),
+  )
+
 export const statics =
   <S extends object, M extends Record<string, unknown>>(methods: (schema: S) => M) =>
   (schema: S): S & M =>
