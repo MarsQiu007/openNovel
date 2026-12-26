@@ -8969,10 +8969,32 @@
                       "$ref": "#/components/schemas/LocationInfo"
                     },
                     "data": {
-                      "$ref": "#/components/schemas/IntegrationInfo"
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/IntegrationMethod"
+                          }
+                        },
+                        "connections": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ConnectionInfo"
+                          }
+                        }
+                      },
+                      "required": ["id", "name", "methods", "connections"],
+                      "additionalProperties": false
                     }
                   },
-                  "required": ["location", "data"],
+                  "required": ["location"],
                   "additionalProperties": false
                 }
               }

@@ -11802,7 +11802,12 @@ export type V2IntegrationGetResponses = {
    */
   200: {
     location: LocationInfo
-    data: IntegrationInfo
+    data?: {
+      id: string
+      name: string
+      methods: Array<IntegrationMethod>
+      connections: Array<ConnectionInfo>
+    }
   }
 }
 

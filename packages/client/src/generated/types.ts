@@ -15,8 +15,8 @@ export const isUnauthorizedError = (value: unknown): value is UnauthorizedError 
 export type InvalidRequestError = {
   readonly _tag: "InvalidRequestError"
   readonly message: string
-  readonly kind?: string | undefined
-  readonly field?: string | undefined
+  readonly kind?: string
+  readonly field?: string
 }
 export const isInvalidRequestError = (value: unknown): value is InvalidRequestError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "InvalidRequestError"
@@ -33,11 +33,7 @@ export type SessionNotFoundError = {
 export const isSessionNotFoundError = (value: unknown): value is SessionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionNotFoundError"
 
-export type ConflictError = {
-  readonly _tag: "ConflictError"
-  readonly message: string
-  readonly resource?: string | undefined
-}
+export type ConflictError = { readonly _tag: "ConflictError"; readonly message: string; readonly resource?: string }
 export const isConflictError = (value: unknown): value is ConflictError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
 
@@ -51,18 +47,14 @@ export type CommandNotFoundError = {
 export const isCommandNotFoundError = (value: unknown): value is CommandNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CommandNotFoundError"
 
-export type UnknownError = {
-  readonly _tag: "UnknownError"
-  readonly message: string
-  readonly ref?: string | undefined
-}
+export type UnknownError = { readonly _tag: "UnknownError"; readonly message: string; readonly ref?: string }
 export const isUnknownError = (value: unknown): value is UnknownError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "UnknownError"
 
 export type ServiceUnavailableError = {
   readonly _tag: "ServiceUnavailableError"
   readonly message: string
-  readonly service?: string | undefined
+  readonly service?: string
 }
 export const isServiceUnavailableError = (value: unknown): value is ServiceUnavailableError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ServiceUnavailableError"
@@ -106,32 +98,28 @@ export const isQuestionNotFoundError = (value: unknown): value is QuestionNotFou
 
 export type ProjectCopyError = {
   readonly name: "ProjectCopyError"
-  readonly data: { readonly message: string; readonly forceRequired?: boolean | undefined }
+  readonly data: { readonly message: string; readonly forceRequired?: boolean }
 }
 export const isProjectCopyError = (value: unknown): value is ProjectCopyError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "ProjectCopyError"
 
 export type NovelValidationError = {
   readonly name: "NovelValidationError"
-  readonly data: { readonly message: string; readonly field?: string | undefined }
+  readonly data: { readonly message: string; readonly field?: string }
 }
 export const isNovelValidationError = (value: unknown): value is NovelValidationError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "NovelValidationError"
 
 export type NovelNotFoundError = {
   readonly name: "NovelNotFoundError"
-  readonly data: { readonly message: string; readonly novelId?: string | undefined }
+  readonly data: { readonly message: string; readonly novelId?: string }
 }
 export const isNovelNotFoundError = (value: unknown): value is NovelNotFoundError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "NovelNotFoundError"
 
 export type ChapterNotFoundError = {
   readonly name: "ChapterNotFoundError"
-  readonly data: {
-    readonly message: string
-    readonly novelId?: string | undefined
-    readonly chapterId?: string | undefined
-  }
+  readonly data: { readonly message: string; readonly novelId?: string; readonly chapterId?: string }
 }
 export const isChapterNotFoundError = (value: unknown): value is ChapterNotFoundError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "ChapterNotFoundError"
@@ -140,7 +128,7 @@ export type NovelImportError = {
   readonly name: "NovelImportError"
   readonly data: {
     readonly message: string
-    readonly reason?: "encoding-failed" | "invalid-text" | "file-too-large" | "preview-expired" | undefined
+    readonly reason?: "encoding-failed" | "invalid-text" | "file-too-large" | "preview-expired"
   }
 }
 export const isNovelImportError = (value: unknown): value is NovelImportError =>
@@ -148,21 +136,21 @@ export const isNovelImportError = (value: unknown): value is NovelImportError =>
 
 export type WorldMapValidationError = {
   readonly name: "WorldMapValidationError"
-  readonly data: { readonly message: string; readonly field?: string | undefined }
+  readonly data: { readonly message: string; readonly field?: string }
 }
 export const isWorldMapValidationError = (value: unknown): value is WorldMapValidationError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "WorldMapValidationError"
 
 export type SettingImageNotFoundError = {
   readonly name: "SettingImageNotFoundError"
-  readonly data: { readonly message: string; readonly imageId?: string | undefined }
+  readonly data: { readonly message: string; readonly imageId?: string }
 }
 export const isSettingImageNotFoundError = (value: unknown): value is SettingImageNotFoundError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "SettingImageNotFoundError"
 
 export type SettingImageValidationError = {
   readonly name: "SettingImageValidationError"
-  readonly data: { readonly message: string; readonly code?: string | undefined }
+  readonly data: { readonly message: string; readonly code?: string }
 }
 export const isSettingImageValidationError = (value: unknown): value is SettingImageValidationError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "SettingImageValidationError"
@@ -173,21 +161,21 @@ export const isNovelModeError = (value: unknown): value is NovelModeError =>
 
 export type TechniqueValidationError = {
   readonly name: "TechniqueValidationError"
-  readonly data: { readonly message: string; readonly techniqueId?: string | undefined }
+  readonly data: { readonly message: string; readonly techniqueId?: string }
 }
 export const isTechniqueValidationError = (value: unknown): value is TechniqueValidationError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "TechniqueValidationError"
 
 export type TechniqueNotFoundError = {
   readonly name: "TechniqueNotFoundError"
-  readonly data: { readonly message: string; readonly techniqueId?: string | undefined }
+  readonly data: { readonly message: string; readonly techniqueId?: string }
 }
 export const isTechniqueNotFoundError = (value: unknown): value is TechniqueNotFoundError =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "TechniqueNotFoundError"
 
 export type SyncErrorResponse = {
   readonly name: "SyncErrorResponse"
-  readonly data: { readonly message: string; readonly code?: string | undefined }
+  readonly data: { readonly message: string; readonly code?: string }
 }
 export const isSyncErrorResponse = (value: unknown): value is SyncErrorResponse =>
   typeof value === "object" && value !== null && "name" in value && value["name"] === "SyncErrorResponse"
@@ -408,7 +396,7 @@ export type SessionsListOutput = {
       readonly degraded?: string
     }
   }>
-  readonly cursor: { readonly previous?: string | null; readonly next?: string | null }
+  readonly cursor: { readonly previous?: string; readonly next?: string }
 }
 
 export type SessionsCreateInput = {
@@ -996,14 +984,14 @@ export type SessionsContextOutput = {
         readonly summary: string
         readonly recent: string
         readonly recentStartID?: string
-        readonly error?: { readonly type: string; readonly message: string } | null
-        readonly cause?: "user" | "restart" | null
+        readonly error?: { readonly type: string; readonly message: string }
+        readonly cause?: "user" | "restart"
         readonly usage?: {
           readonly input: number
           readonly output: number
           readonly reasoning: number
           readonly cache: { readonly read: number; readonly write: number }
-        } | null
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
@@ -1520,7 +1508,7 @@ export type SessionsHistoryOutput = {
             readonly output: number
             readonly reasoning: number
             readonly cache: { readonly read: number; readonly write: number }
-          } | null
+          }
           readonly subagents?: ReadonlyArray<{
             readonly id: string
             readonly agent?: string
@@ -2107,14 +2095,12 @@ export type SessionsEventsOutput =
         readonly text: string
         readonly recent: string
         readonly recentStartID?: string
-        readonly usage?:
-          | {
-              readonly input: number
-              readonly output: number
-              readonly reasoning: number
-              readonly cache: { readonly read: number; readonly write: number }
-            }
-          | undefined
+        readonly usage?: {
+          readonly input: number
+          readonly output: number
+          readonly reasoning: number
+          readonly cache: { readonly read: number; readonly write: number }
+        }
         readonly subagents?: ReadonlyArray<{
           readonly id: string
           readonly agent?: string
@@ -2364,14 +2350,14 @@ export type SessionsMessageOutput = {
         readonly summary: string
         readonly recent: string
         readonly recentStartID?: string
-        readonly error?: { readonly type: string; readonly message: string } | null
-        readonly cause?: "user" | "restart" | null
+        readonly error?: { readonly type: string; readonly message: string }
+        readonly cause?: "user" | "restart"
         readonly usage?: {
           readonly input: number
           readonly output: number
           readonly reasoning: number
           readonly cache: { readonly read: number; readonly write: number }
-        } | null
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
@@ -2622,20 +2608,20 @@ export type MessagesListOutput = {
         readonly summary: string
         readonly recent: string
         readonly recentStartID?: string
-        readonly error?: { readonly type: string; readonly message: string } | null
-        readonly cause?: "user" | "restart" | null
+        readonly error?: { readonly type: string; readonly message: string }
+        readonly cause?: "user" | "restart"
         readonly usage?: {
           readonly input: number
           readonly output: number
           readonly reasoning: number
           readonly cache: { readonly read: number; readonly write: number }
-        } | null
+        }
         readonly id: string
         readonly metadata?: { readonly [x: string]: JsonValue }
         readonly time: { readonly created: number }
       }
   >
-  readonly cursor: { readonly previous?: string | null; readonly next?: string | null }
+  readonly cursor: { readonly previous?: string; readonly next?: string }
 }
 
 export type ModelsListInput = {
@@ -2673,7 +2659,7 @@ export type ModelsListOutput = {
       readonly tools: boolean
       readonly input: ReadonlyArray<string>
       readonly output: ReadonlyArray<string>
-      readonly systemUpdates?: boolean | null
+      readonly systemUpdates?: boolean
     }
     readonly request: {
       readonly headers: { readonly [x: string]: string }
@@ -2827,7 +2813,7 @@ export type IntegrationsGetOutput = {
     readonly workspaceID?: string
     readonly project: { readonly id: string; readonly directory: string }
   }
-  readonly data: {
+  readonly data?: {
     readonly id: string
     readonly name: string
     readonly methods: ReadonlyArray<
@@ -2863,7 +2849,7 @@ export type IntegrationsGetOutput = {
       | { readonly type: "credential"; readonly id: string; readonly label: string }
       | { readonly type: "env"; readonly name: string }
     >
-  } | null
+  }
 }
 
 export type IntegrationsConnectKeyInput = {
