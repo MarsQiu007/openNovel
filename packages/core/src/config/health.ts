@@ -1,5 +1,6 @@
 export * as ConfigHealth from "./health"
 
+import { optional } from "@opennovel-ai/schema/schema"
 import { Context, Effect, Layer, Schema, SynchronizedRef } from "effect"
 import { makeGlobalNode } from "../effect/app-node"
 import { ConfigV1 } from "./v1/config"
@@ -17,8 +18,8 @@ export class Issue extends Schema.Class<Issue>("ConfigHealth.Issue")({
   severity: Schema.Literals(["error", "warning"]),
   message: Schema.String,
   file: Schema.String,
-  keyPath: Schema.optional(Schema.String),
-  fixSummary: Schema.optional(Schema.String),
+  keyPath: optional(Schema.String),
+  fixSummary: optional(Schema.String),
 }) {}
 
 /** 修复动作（服务层私有）：对 updateGlobal 的 ConfigV1.Info payload draft 原地重写 */

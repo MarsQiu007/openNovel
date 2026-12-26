@@ -1,5 +1,6 @@
 export * as ConfigErrorV1 from "./error"
 
+import { optionalCompat } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { NamedError } from "../../util/error"
 
@@ -13,13 +14,13 @@ const Issue = Schema.StructWithRest(
 
 export const JsonError = NamedError.create("ConfigJsonError", {
   path: Schema.String,
-  message: Schema.optional(Schema.String),
+  message: optionalCompat(Schema.String),
 })
 
 export const InvalidError = NamedError.create("ConfigInvalidError", {
   path: Schema.String,
-  issues: Schema.optional(Schema.Array(Issue)),
-  message: Schema.optional(Schema.String),
+  issues: optionalCompat(Schema.Array(Issue)),
+  message: optionalCompat(Schema.String),
 })
 
 export const FrontmatterError = NamedError.create("ConfigFrontmatterError", {

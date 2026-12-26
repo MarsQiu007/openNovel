@@ -1,5 +1,6 @@
 export * as ConfigToolInsight from "./tool-insight"
 
+import { optionalCompat } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 
 /**
@@ -11,7 +12,7 @@ export const ToolInsight = Schema.Struct({
   enabled: Schema.Boolean.annotate({
     description: "Whether the local tool improvement log is enabled. Absent field means disabled.",
   }),
-  directory: Schema.optional(Schema.String).annotate({
+  directory: optionalCompat(Schema.String).annotate({
     description:
       "Optional shared log root directory. Empty or absent resolves to the per-project '.novel/evaluate/tool-insight/' directory; a shared root is isolated per project by a short hash.",
   }),

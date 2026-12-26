@@ -24,11 +24,11 @@ export const optional = <S extends Schema.Top>(schema: S) =>
     }),
   )
 
-// 请求与响应共享字段专用：toCodecJson 解码保留 { key: null } -> 自有键 undefined（供 JSONC 删键），编码省略 undefined
+// 请求与响应共享字段专用：解码与类型（Type/Encoded）均与 Schema.optional 一致，编码省略 undefined 而非发 null
 export const optionalCompat = <S extends Schema.Top>(schema: S) =>
-  Schema.optionalKey(Schema.NullOr(schema)).pipe(
+  Schema.optional(schema).pipe(
     Schema.decodeTo(Schema.optional(Schema.toType(schema)), {
-      decode: SchemaGetter.transformOptional(Option.map((value) => (value === null ? undefined : value))),
+      decode: SchemaGetter.passthrough({ strict: false }),
       encode: SchemaGetter.transformOptional(Option.filter((value) => value !== undefined)),
     }),
   )

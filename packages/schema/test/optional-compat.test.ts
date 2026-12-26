@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { optionalCompat } from "../src/schema"
 
 const nativeStruct = Schema.Struct({ x: Schema.optional(Schema.String) })
@@ -11,11 +11,11 @@ const nestedSchema = Schema.Struct({
 })
 
 describe("optionalCompat", () => {
-  test("toCodecJson decode matches native Schema.optional key presence and values for all JSON inputs", () => {
-    const nativeCodec = Schema.toCodecJson(nativeStruct)
-    const compatCodec = Schema.toCodecJson(compatStruct)
-    const decodeNative = Schema.decodeUnknownSync(nativeCodec)
-    const decodeCompat = Schema.decodeUnknownSync(compatCodec)
+  test("toCodecJson decode matches native Schema.optional key presence and values", () => {
+    const nativeJson = Schema.toCodecJson(nativeStruct)
+    const compatJson = Schema.toCodecJson(compatStruct)
+    const decodeNative = Schema.decodeUnknownSync(nativeJson)
+    const decodeCompat = Schema.decodeUnknownSync(compatJson)
 
     for (const input of [{}, { x: null }, { x: "ok" }]) {
       const nativeOut = decodeNative(input)
@@ -27,11 +27,11 @@ describe("optionalCompat", () => {
     const fromNull = decodeCompat({ x: null })
     expect(Object.prototype.hasOwnProperty.call(fromNull, "x")).toBe(true)
     expect(fromNull.x).toBeUndefined()
-    const fromMissing = decodeCompat({})
-    expect(Object.prototype.hasOwnProperty.call(fromMissing, "x")).toBe(false)
+    expect(Object.keys(decodeCompat({}))).toEqual([])
+    expect(Option.isNone(Schema.decodeUnknownOption(compatJson)({ x: 123 }))).toBe(true)
   })
 
-  test("toCodecJson encode omits undefined while native roundtrip would emit null", () => {
+  test("toCodecJson encode omits undefined while native JSON codec would emit null", () => {
     const compatCodec = Schema.toCodecJson(compatStruct)
     const nativeCodec = Schema.toCodecJson(nativeStruct)
     const encodeCompat = Schema.encodeUnknownSync(compatCodec)
@@ -47,13 +47,17 @@ describe("optionalCompat", () => {
     expect(encodeNative(decodeNative({ x: null }))).toEqual({ x: null })
   })
 
-  test("plain decode handles omitted keys without creating own undefined key and encode omits undefined", () => {
+  test("plain decode and encode match native behavior on all JSON and undefined-key inputs", () => {
+    const nativePlainDecode = Schema.decodeUnknownSync(nativeStruct)
     const plainDecode = Schema.decodeUnknownSync(compatStruct)
     const plainEncode = Schema.encodeSync(compatStruct)
-    expect(Object.keys(plainDecode({}))).toEqual([])
+    expect(Object.keys(plainDecode({}))).toEqual(Object.keys(nativePlainDecode({})))
+    expect(Option.isNone(Schema.decodeUnknownOption(compatStruct)({ x: null }))).toBe(true)
+    const plainUndef = plainDecode({ x: undefined })
+    expect(Object.prototype.hasOwnProperty.call(plainUndef, "x")).toBe(true)
+    expect(plainUndef.x).toBeUndefined()
     expect(plainEncode({ x: undefined })).toEqual({})
     expect(plainEncode({ x: "a" })).toEqual({ x: "a" })
-    expect(plainDecode({ x: null })).toEqual({ x: undefined })
   })
 
   test("works for nested structs, arrays and Schema.Class instances without emitting null", () => {

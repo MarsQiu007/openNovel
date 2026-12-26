@@ -1,5 +1,6 @@
 export * as ConfigPermissionV1 from "./permission"
 
+import { optionalCompat } from "@opennovel-ai/schema/schema"
 import { Schema, SchemaGetter } from "effect"
 
 export const Action = Schema.Literals(["ask", "allow", "deny"]).annotate({ identifier: "PermissionActionConfig" })
@@ -15,7 +16,7 @@ export type Rule = Schema.Schema.Type<typeof Rule>
 // 显式字段之外的误写（如对某工具写 "judge"）在迁移层按非法 effect 丢弃，不沉淀为规则。
 const PolicyValue = Schema.Record(Schema.String, Schema.Literals(["judge", "allow", "ask"]))
 const JudgeConfig = Schema.Struct({
-  model: Schema.optional(Schema.String).annotate({
+  model: optionalCompat(Schema.String).annotate({
     description: "裁判模型引用（providerID/modelID），缺省跟随会话当前模型",
   }),
 })
@@ -35,28 +36,28 @@ const RestValue = Schema.Union([Rule, ModeValue, PolicyValue, JudgeConfig])
 // 会让服务端配置解析整体失败。真实工具不会恰好命名为 mode/policy/judge。
 const InputObject = Schema.StructWithRest(
   Schema.Struct({
-    read: Schema.optional(Rule),
-    edit: Schema.optional(Rule),
-    glob: Schema.optional(Rule),
-    grep: Schema.optional(Rule),
-    list: Schema.optional(Rule),
-    bash: Schema.optional(Rule),
-    task: Schema.optional(Rule),
-    external_directory: Schema.optional(Rule),
-    todowrite: Schema.optional(Action),
-    question: Schema.optional(Action),
-    webfetch: Schema.optional(Action),
-    websearch: Schema.optional(Action),
-    lsp: Schema.optional(Rule),
-    doom_loop: Schema.optional(Action),
-    skill: Schema.optional(Rule),
-    mode: Schema.optional(ModeValue).annotate({
+    read: optionalCompat(Rule),
+    edit: optionalCompat(Rule),
+    glob: optionalCompat(Rule),
+    grep: optionalCompat(Rule),
+    list: optionalCompat(Rule),
+    bash: optionalCompat(Rule),
+    task: optionalCompat(Rule),
+    external_directory: optionalCompat(Rule),
+    todowrite: optionalCompat(Action),
+    question: optionalCompat(Action),
+    webfetch: optionalCompat(Action),
+    websearch: optionalCompat(Action),
+    lsp: optionalCompat(Rule),
+    doom_loop: optionalCompat(Action),
+    skill: optionalCompat(Rule),
+    mode: optionalCompat(ModeValue).annotate({
       description: "权限裁判模式：ask 全人审（默认）/ judge-shadow 影子双轨 / judge 强制生效",
     }),
-    policy: Schema.optional(PolicyValue).annotate({
+    policy: optionalCompat(PolicyValue).annotate({
       description: "按动作覆盖裁判策略表（judge 进裁判 / allow 确定性放行 / ask 走人审）",
     }),
-    judge: Schema.optional(JudgeConfig).annotate({
+    judge: optionalCompat(JudgeConfig).annotate({
       description: "裁判模型等裁判专属配置",
     }),
   }),

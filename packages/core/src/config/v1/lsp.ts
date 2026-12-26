@@ -1,5 +1,6 @@
 export * as ConfigLSPV1 from "./lsp"
 
+import { optionalCompat } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 
 export const Disabled = Schema.Struct({
@@ -10,10 +11,10 @@ export const Entry = Schema.Union([
   Disabled,
   Schema.Struct({
     command: Schema.mutable(Schema.Array(Schema.String)),
-    extensions: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
-    disabled: Schema.optional(Schema.Boolean),
-    env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-    initialization: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    extensions: optionalCompat(Schema.mutable(Schema.Array(Schema.String))),
+    disabled: optionalCompat(Schema.Boolean),
+    env: optionalCompat(Schema.Record(Schema.String, Schema.String)),
+    initialization: optionalCompat(Schema.Record(Schema.String, Schema.Unknown)),
   }),
 ]).pipe((schema) => schema)
 

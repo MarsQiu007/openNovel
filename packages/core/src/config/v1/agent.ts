@@ -1,5 +1,6 @@
 export * as ConfigAgentV1 from "./agent"
 
+import { optionalCompat } from "@opennovel-ai/schema/schema"
 import { Schema, SchemaGetter } from "effect"
 import { Category } from "@opennovel-ai/schema/agent"
 import { PositiveInt } from "../../schema"
@@ -12,35 +13,35 @@ const Color = Schema.Union([
 
 const AgentSchema = Schema.StructWithRest(
   Schema.Struct({
-    model: Schema.optional(Schema.String),
-    variant: Schema.optional(Schema.String).annotate({
+    model: optionalCompat(Schema.String),
+    variant: optionalCompat(Schema.String).annotate({
       description: "Default model variant for this agent (applies only when using the agent's configured model).",
     }),
-    temperature: Schema.optional(Schema.Finite),
-    top_p: Schema.optional(Schema.Finite),
-    prompt: Schema.optional(Schema.String),
-    tools: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)).annotate({
+    temperature: optionalCompat(Schema.Finite),
+    top_p: optionalCompat(Schema.Finite),
+    prompt: optionalCompat(Schema.String),
+    tools: optionalCompat(Schema.Record(Schema.String, Schema.Boolean)).annotate({
       description: "@deprecated Use 'permission' field instead",
     }),
-    disable: Schema.optional(Schema.Boolean),
-    description: Schema.optional(Schema.String).annotate({ description: "Description of when to use the agent" }),
-    mode: Schema.optional(Schema.Literals(["subagent", "primary", "all"])),
-    hidden: Schema.optional(Schema.Boolean).annotate({
+    disable: optionalCompat(Schema.Boolean),
+    description: optionalCompat(Schema.String).annotate({ description: "Description of when to use the agent" }),
+    mode: optionalCompat(Schema.Literals(["subagent", "primary", "all"])),
+    hidden: optionalCompat(Schema.Boolean).annotate({
       description: "Hide this subagent from the @ autocomplete menu (default: false, only applies to mode: subagent)",
     }),
-    options: Schema.optional(Schema.Record(Schema.String, Schema.Any)),
-    color: Schema.optional(Color).annotate({
+    options: optionalCompat(Schema.Record(Schema.String, Schema.Any)),
+    color: optionalCompat(Color).annotate({
       description: "Hex color code (e.g., #FF5733) or theme color (e.g., primary)",
     }),
-    category: Schema.optional(Category).annotate({
+    category: optionalCompat(Category).annotate({
       description:
         "Agent category used for routing, grouping, and permission templates: orchestration / creation / review / memory / research / internal",
     }),
-    steps: Schema.optional(PositiveInt).annotate({
+    steps: optionalCompat(PositiveInt).annotate({
       description: "Maximum number of agentic iterations before forcing text-only response",
     }),
-    maxSteps: Schema.optional(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
-    permission: Schema.optional(ConfigPermissionV1.Info),
+    maxSteps: optionalCompat(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
+    permission: optionalCompat(ConfigPermissionV1.Info),
   }),
   [Schema.Record(Schema.String, Schema.Any)],
 )
