@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Option, Schema } from "effect"
+import { Option, Schema, SchemaRepresentation } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { optionalCompat } from "../src/schema"
 
 const nativeStruct = Schema.Struct({ x: Schema.optional(Schema.String) })
@@ -75,5 +76,63 @@ describe("optionalCompat", () => {
     }) {}
     const instance = new SampleClass({ name: "demo", shell: undefined })
     expect(Schema.encodeUnknownSync(Schema.toCodecJson(SampleClass))(instance)).toEqual({ name: "demo" })
+  })
+
+  test("OpenAPI and code-document metadata match native Schema.optional with outer and inner annotations", () => {
+    const bases = [
+      Schema.String,
+      Schema.Int,
+      Schema.Union([Schema.Int, Schema.Boolean]),
+      Schema.Struct({ a: Schema.String }),
+      Schema.Array(Schema.String),
+      Schema.NullOr(Schema.String),
+    ]
+
+    const specShape = Schema.Struct({
+      paths: Schema.Struct({
+        "/e": Schema.Struct({
+          get: Schema.Struct({
+            responses: Schema.Struct({
+              "200": Schema.Struct({
+                content: Schema.Struct({
+                  "application/json": Schema.Struct({
+                    schema: Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    })
+
+    const specFor = (field: Schema.Top) => {
+      const api = HttpApi.make("MetaProbe").add(
+        HttpApiGroup.make("g").add(HttpApiEndpoint.get("e", "/e", { success: Schema.Struct({ f: field }) })),
+      )
+      return Schema.decodeUnknownSync(specShape)(OpenApi.fromApi(api)).paths["/e"].get.responses["200"].content[
+        "application/json"
+      ].schema.properties.f
+    }
+
+    for (const base of bases) {
+      for (const inner of [false, true]) {
+        const b = inner ? base.annotate({ description: "INNER_DESC" }).annotateKey({ description: "INNER_KEY_DESC" }) : base
+        for (const wrap of [
+          (s: Schema.Top) => s,
+          (s: Schema.Top) => s.annotate({ description: "OUTER_DESC" }),
+          (s: Schema.Top) => s.annotateKey({ description: "KEY_DESC" }),
+        ]) {
+          const f = wrap(b)
+          expect(specFor(optionalCompat(f))).toEqual(specFor(Schema.optional(f)))
+          const docCompat = SchemaRepresentation.toCodeDocument(SchemaRepresentation.fromASTs([Schema.Struct({ f: optionalCompat(f) }).ast]))
+          const docNative = SchemaRepresentation.toCodeDocument(SchemaRepresentation.fromASTs([Schema.Struct({ f: Schema.optional(f) }).ast]))
+          expect(docCompat.codes[0].Type).toBe(docNative.codes[0].Type)
+        }
+      }
+    }
+
+    const unionDescSpec = specFor(optionalCompat(Schema.Union([Schema.Int, Schema.Boolean]).annotate({ description: "OUTER_DESC" })))
+    expect(JSON.stringify(unionDescSpec)).toContain("OUTER_DESC")
   })
 })

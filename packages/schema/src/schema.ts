@@ -1,4 +1,4 @@
-import { DateTime, Option, Schema, SchemaGetter } from "effect"
+import { DateTime, Effect, Option, Schema, SchemaGetter, SchemaIssue } from "effect"
 
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -24,14 +24,27 @@ export const optional = <S extends Schema.Top>(schema: S) =>
     }),
   )
 
-// 请求与响应共享字段专用：解码与类型（Type/Encoded）均与 Schema.optional 一致，编码省略 undefined 而非发 null
+const undefinedOmitOnJsonEncode = Schema.declareConstructor<undefined, undefined>()(
+  [],
+  () => (u, self) =>
+    u === undefined
+      ? Effect.succeed(u)
+      : Effect.fail(new SchemaIssue.InvalidType(self, Option.some(u))),
+  {
+    expected: "undefined",
+    generation: { runtime: "Schema.Undefined", Type: "undefined" },
+    toArbitrary: () => (fc) => fc.constant(undefined),
+    toCodecJson: () =>
+      Schema.link()(Schema.Null, {
+        decode: SchemaGetter.transform(() => undefined),
+        encode: SchemaGetter.omit(),
+      }),
+  },
+)
+
+// 请求与响应共享字段专用：普通/JSON 解码、普通编码、Type/Encoded 与 OpenAPI 均与 Schema.optional 一致，仅 JSON 编码省略 undefined 而非发 null
 export const optionalCompat = <S extends Schema.Top>(schema: S) =>
-  Schema.optional(schema).pipe(
-    Schema.decodeTo(Schema.optional(Schema.toType(schema)), {
-      decode: SchemaGetter.passthrough({ strict: false }),
-      encode: SchemaGetter.transformOptional(Option.filter((value) => value !== undefined)),
-    }),
-  )
+  Schema.optionalKey(Schema.Union([schema, undefinedOmitOnJsonEncode]))
 
 export const statics =
   <S extends object, M extends Record<string, unknown>>(methods: (schema: S) => M) =>
