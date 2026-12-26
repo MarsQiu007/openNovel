@@ -39,7 +39,7 @@
    - `Schema.is(SessionEvent.Durable)`（`session.ts:532`）作用于 `events.durable` 流，而该流全部来自 DB `readAfter` → `decodeSerializedEvent` 的解码产物（解码缺键字段为无自有键对象，实测确认），不会误判滤掉事件。
    - `session.ts` 中 `Schema.is`/`Stream.filter` 以外的 `Model.Capabilities`/`Skill.Info`/`Vcs` 等均来自 DB 或服务端构造后经 HTTP/JSON 边界，且全量聚焦测试与 `turbo test` 兜底验证。
 4. `Schema.Class` / 错误类与仓库 `optional` 组合已用真实实例实测通过：`new C({ name: "a", x: undefined, y: undefined })`（`x` 为 `optional(String)`、`y` 为 `optional(NullOr(String))`）经 `Schema.toCodecJson(C)` 编码为 `{"name":"a"}`（`undefined` 省略、`NullOr` 的 `null` 保留输出 `null`），解码缺键对象正常。**测试注意**：给类实例编码测试必须传真实实例（`new C(...)` 或保留原型的 `Object.assign(Object.create(Object.getPrototypeOf(v)), v)`），不能用 `{ ...instance }` 展开成普通对象（会丢原型触发 `instanceof` 报 `Expected C`）。
-3. 原生 `optional` 的 `toCodecJson` decode 把 `{x:null}` 解为**自有键 `x: undefined`**。`Config.update`/`Config.updateGlobal` 直接消费解码后的配置对象：`patchJsonc` 通过 `Object.entries(patch)` 把自有 `undefined` 键交给 `modify` 执行 JSONC **删键**（`writableGlobal` 里 `shell: ""` 转 `shell: undefined` 删键也是同一机制）。因此共享请求体的字段不能简单换成「`null` 解码后丢键」的编码器，否则外部传 `{"x":null}` 将不再删除配置键。
+5. 原生 `optional` 的 `toCodecJson` decode 把 `{x:null}` 解为**自有键 `x: undefined`**。`Config.update`/`Config.updateGlobal` 直接消费解码后的配置对象：`patchJsonc` 通过 `Object.entries(patch)` 把自有 `undefined` 键交给 `modify` 执行 JSONC **删键**（`writableGlobal` 里 `shell: ""` 转 `shell: undefined` 删键也是同一机制）。因此共享请求体的字段不能简单换成「`null` 解码后丢键」的编码器，否则外部传 `{"x":null}` 将不再删除配置键。
 
 ### 线上实证与全量机器盘点结果
 
@@ -92,31 +92,47 @@
 
 ### D2：双原语分工——`optional` 用于纯响应，`optionalCompat` 专用于 legacy `ConfigV1` 请求/响应共享树
 
-在 `packages/schema/src/schema.ts` 紧邻 `optional` 新增并导出 `optionalCompat`（`Option` 与 `SchemaGetter` 在该文件第 1 行已导入）：
+在 `packages/schema/src/schema.ts` 紧邻 `optional` 新增并导出 `optionalCompat`（最终落地实现）：
 
 ```ts
+const undefinedOmitOnJsonEncode = Schema.declareConstructor<undefined, undefined>()(
+  [],
+  () => (u, self) =>
+    u === undefined
+      ? Effect.succeed(u)
+      : Effect.fail(new SchemaIssue.InvalidType(self, Option.some(u))),
+  {
+    expected: "undefined",
+    generation: { runtime: "Schema.Undefined", Type: "undefined" },
+    toArbitrary: () => (fc) => fc.constant(undefined),
+    toCodecJson: () =>
+      Schema.link()(Schema.Null, {
+        decode: SchemaGetter.transform(() => undefined),
+        encode: SchemaGetter.omit(),
+      }),
+  },
+)
+
 export const optionalCompat = <S extends Schema.Top>(schema: S) =>
-  Schema.optionalKey(Schema.NullOr(schema)).pipe(
-    Schema.decodeTo(Schema.optional(Schema.toType(schema)), {
-      decode: SchemaGetter.transformOptional(Option.map((value) => (value === null ? undefined : value))),
-      encode: SchemaGetter.transformOptional(Option.filter((value) => value !== undefined)),
-    }),
-  )
+  Schema.optionalKey(Schema.Union([schema, undefinedOmitOnJsonEncode]))
 ```
 
-已实测其行为：
-- `toCodecJson` encode：`{ x: undefined }` → `{}`，`{}` → `{}`，`{ x: "ok" }` → `{ x: "ok" }`（显式 `undefined` 与缺键都省略键）。
-- `toCodecJson` decode：`{}` → `{}`（无自有键 `x`），`{ x: null }` → 自有键 `x` 且值为 `undefined`（`Object.keys` 为 `["x"]`），`{ x: "ok" }` → `{ x: "ok" }`；JS 侧显式传 `{ x: undefined }` 解码时与原生 `Schema.optional` 一样抛错。**对全部合法 JSON 输入，其 `toCodecJson` decode 产物的自有键集合与值与原生 `Schema.optional` 完全一致**。
-- 因此 `PATCH /config` 或 `PATCH /global/config` 传 `{ "shell": null }` 时，解码产物仍是带自有键 `shell: undefined` 的对象，传给 `patchJsonc` 后照旧执行删键；`config.ts` handler 的 `update` 返回 `ctx.payload` 时，经 `optionalCompat` encode 会把这些 `undefined` 键省略掉，响应 JSON 不再回显 `"shell": null`。
-- 普通 `decodeUnknownSync` 下，`optionalCompat` 对配置文件中的显式 `null` 也解为自有 `undefined`（原生普通 decode 对 `null` 抛错）——这是仅有的普通解码差异，属于把「原本解析失败」宽松化为「按未设置/待删键处理」，不会使任何现有可解析配置失效；写盘 `JSON.stringify` 会自然去除 `undefined` 键。实施时用测试确认配置文件解析路径无既有快照断言依赖 `null` 报错文案。
-- `optionalCompat` 的 `toCodecJson` decode 接受 `null`，其 `toCodecJson` Encoded AST 的字段类型含 `null`、原生 OpenAPI 会带 `null` 分支——这正是只把它用于 **legacy-only `ConfigV1` 树**的原因：`ConfigV1` 不被 `packages/protocol/src` 引用，不进 v2 `packages/client`；legacy `public.ts` 的 `stripOptionalNull` 会对输出到 `packages/sdk/openapi.json` 的所有组件剥除 `null` 分支，因此 legacy `openapi.json` 与 legacy `types.gen.ts` 中 `Config` 的类型声明保持 `field?: T` 不变，与响应省略 `undefined` 的实际 wire 一致。
+已实测其行为（`packages/schema/test/optional-compat.test.ts` 与 `packages/opennovel/test/config/optional-compat-config.test.ts` 锁定）：
+- `.Type` 与 `.Encoded`：`string | undefined`（或 `S["Type"] | undefined` / `S["Encoded"] | undefined`）可选键，与原生 `Schema.optional` **完全一致**，均不含 `null`（TS 类型经 `Equal` 双向严格相等断言验证）。
+- 普通 `decodeUnknownSync` 与 `encodeSync` 与原生 `Schema.optional` **完全一致**：`{ x: null }` 普通 decode 拒绝；`{ x: undefined }` 普通 decode 产出自有键 `x` 且值为 `undefined`；普通编码按原生行为处理（对纯 JSON 输入与普通 `fromJsonString` 一致省略 `undefined`）。
+- `toCodecJson` decode 与原生 `Schema.optional` **完全一致**：`{}` → `{}`（无自有键 `x`），`{ x: null }` → 自有键 `x` 且值为 `undefined`（`hasOwnProperty` 为 true），`{ x: "ok" }` → `{ x: "ok" }`。
+- `toCodecJson` encode（HttpApi 非流式 JSON 响应编码路径）**唯一差异**：`{ x: undefined }` → `{}`（原生 `Schema.optional` 会编码为 `{"x":null}`），`{}` → `{}`，`{ x: "ok" }` → `{ x: "ok" }`。
+- OpenAPI 与代码文档元数据 **100% 与原生一致**：`optionalCompat` 根 AST 是无 `encoding` 的 `Union`（与原生 `optionalKey(UndefinedOr(S))` 同构），`SchemaRepresentation.getLastEncoding` 停在根节点本身，因此后续 `.annotate({ description })` / `.annotateKey(...)` 与内层注解全部保留；内层 `undefinedOmitOnJsonEncode` 的 `toCodecJson` link 目标 `Schema.Null` 与原生 `Undefined` 的 `toCodecJson` link 目标相同。在 6 种基础类型 × 5 种内外层注解组合（共 45 个变体）上实测 `OpenApi.fromApi` 原始输出（`stripOptionalNull` 之前）与原生 `Schema.optional` **0 差异**（`stripOptionalNull` 后亦 0 差异），`SchemaRepresentation.toCodeDocument` 的 `.Type` 字符串亦全部一致。因此 legacy `public.ts` 的 `stripOptionalNull` 行为与原生逐字段相同，`packages/sdk/openapi.json` 与 `packages/sdk/js/src/v2/gen/types.gen.ts` 中 `Config` 组件描述与类型声明**零漂移**（实测两文件 diff 仅含 `integration.get` 的 `data` 变为非必填非 null）。
+- `httpapi-codegen` 可移植性与属性测试兼容：`generation` 注解（`runtime: "Schema.Undefined", Type: "undefined"`）与 `toArbitrary`（`fc.constant(undefined)`）使 `U` 通过 `httpapi-codegen` 的 `assertPortable`/`metadataPortable` 检查，且 `Schema.toArbitrary(ConfigV1.Info)` 生成的全部样本均能正常解码（`core/test/config/config.test.ts` FastCheck 属性测试通过）。`packages/client` 使用 `emitPromise`（仅取 `.Type` 生成类型）与 `emitEffectImported`（直接引用 `ClientApi` 权威 schema），不依赖 `emitEffect` 独立组内联输出。
+- 因此 `PATCH /config` 或 `PATCH /global/config` 传 `{ "shell": null }` 时，`toCodecJson` 解码产物仍是带自有键 `shell: undefined` 的对象，传给 `patchJsonc` 后照旧执行删键；`config.ts` handler 的 `update` 返回 `ctx.payload` 时，经 `optionalCompat` 的 `toCodecJson` encode 会把这些 `undefined` 键省略掉，响应 JSON 不再回显 `"shell": null`。
 
-**替换范围**：`packages/core/src/config/v1/` 下所有非测试 `.ts` 文件中的 `Schema.optional(X)` → `optionalCompat(X)`、`X.pipe(Schema.optional)` → `X.pipe(optionalCompat)`（已用括号配对脚本扫描全部 `Schema.optional(...)` 调用，内层含 `NullOr` 的数量为 **0**，不会误吞显式 `null` 业务值）。文件顶部从 `@opennovel-ai/schema/schema` 导入 `optionalCompat`（各文件已有从 `@opennovel-ai/schema/...` 的导入惯例，遵循无 alias 规则）。替换后 `grep "Schema\.optional" packages/core/src/config/v1` 在非测试源码中应为 0。
+**替换范围**：`packages/core/src/config/v1/` 下所有非测试 `.ts` 文件中的 `Schema.optional(X)` → `optionalCompat(X)`、`X.pipe(Schema.optional)` → `X.pipe(optionalCompat)`（已用括号配对脚本扫描全部 `Schema.optional(...)` 调用，内层含 `NullOr` 的数量为 **0**，不会误吞显式 `null` 业务值）。文件顶部从 `@opennovel-ai/schema/schema` 导入 `optionalCompat`（各文件已有从 `@opennovel-ai/schema/...` 的导入惯例，遵循无 alias 规则）。替换后 `grep "Schema\.optional" packages/core/src/config/v1` 在非测试源码中应为 0（实测为 0）。
 
 **备选与否决理由**：
 - 共享 `ConfigV1` 也换仓库 `optional`：`PATCH` 传 `null` 会在 `toCodecJson` decode 阶段直接 400，破坏外部调用方清配置能力；即使改在 handler 前预处理 `null` 也需要额外中间件且丢掉与原生 decode 的精确等价性。
 - 为 `Config` 单独复制一套响应专用 schema：字段近 40 个且嵌套十余层，产生双份 schema 维护负担与 OpenAPI 组件重名/改名风险，违背「不引入冗余结构」要求。
-- `optionalCompat` 的 decode 用 `Option.filter` 把 `null` 变成 `Option.none()`：实测 `dec {x:null}` 会变成 `{}`（丢自有键），会破坏 `patchJsonc` 删键，故明确用 `Option.map(v => v === null ? undefined : v)` 保留 `Option.some(undefined)`。
+- 用 `Schema.optional(schema).pipe(Schema.decodeTo(Schema.optional(Schema.toType(schema)), ...))` 包装：会在根 AST 引入 `encoding` 外壳，`SchemaRepresentation` 的 `getLastEncoding` 沿编码链走到末环 `link.to` 而丢掉后加在外层节点上的 `.annotate` 元数据（实测 `Union` 外层 `description` 在 `OpenApi.fromApi` 原始输出即丢失，导致 `packages/sdk/openapi.json` 7 处 `Config` 描述回退与 `types.gen.ts` JSDoc 回退），且其 `Encoded` 类型含 `null`、原生 OpenAPI 会带 `null` 分支。改用 `Schema.optionalKey(Schema.Union([schema, undefinedOmitOnJsonEncode]))` 保持根 AST 无 `encoding` 后彻底消除该问题。
+- 内层 `undefined` 分支 decode 用 `Option.filter` 把 `null` 变成 `Option.none()`：会把 `{x:null}` 解成 `{}`（丢自有键），破坏 `patchJsonc` 删键，故 JSON decode 用 `SchemaGetter.transform(() => undefined)` 保留 `Option.some(undefined)`。
 
 ### D3：纯响应/错误全量转换清单（逐包逐文件，可机械核对）
 
@@ -212,18 +228,18 @@ cursor = next
 2. **新增分页与委托回归测试**（全部在对应包目录运行）：
    - `loadDirectorySessions`：① 旧版 `next: null, previous: null` 空首页返回 `[]`（直接锁定本次线上事故响应体）；② 新版省略键空首页返回 `[]`；③ 1000 满页后分别接 `next: null` 空尾页与省略键空尾页均返回 1000 条且只请求 2 次；④ 非空页 `next: null` 抛 `cursor` 错误（不截断返回）；⑤ 既有全部异常用例原样保留并通过。
    - `findBoundNovelSession` / `sendNovelSessionInstruction`（`workspace-data.test.ts` 或相邻既有测试文件）：目录全部会话已归档（`session.list` 返回空数组 + `cursor: { previous: null, next: null }` 或 `cursor: {}`）时：无绑定时返回 `null` 并正常走 `create → bind → prompt`；绑定关系存在但会话已归档时同样返回 `null` 走新建绑定；后续页 reject 或非空页缺 `next` 时拒绝且不调用 `create`/`prompt`。
-   - 导入 AI 拆章/报告页测试（既有 `book-import` 测试文件或 `workspace-data.test.ts` 覆盖委托层 + 组件测试覆盖报告状态，沿用包内 happy-dom 惯例与真实实现，不 mock 全局 `globalThis`）：目录无未归档会话时 AI 模式导入确认后 `create → bind → prompt` 成功并跳转工作台会话路由、不显示「AI 拆章启动失败。」；若委托在发指令前失败（如模拟后续页读取失败），报告页保留书籍标题/报告信息、显示「AI 拆章启动失败。」与具体错误文本、「启动 AI 拆章」可点击；模拟「建会话并绑定成功后 prompt 失败」后点击「启动 AI 拆章」，断言复用该会话发 prompt 且 `create` 只调用一次、书籍未重复创建（委托层可验证会话 `create` 计数为 1）。测试断言中文文案使用现有 zh 字典文案，不改 locale 文件。
+   - 导入 AI 拆章/报告页测试（分两层落地）：① 委托层在 `workspace-data.test.ts`（happy-dom 单测）覆盖「建会话并绑定成功后 prompt 首次失败、随后重试同一委托时复用该未归档绑定会话直接发 prompt 且 `create` 总计只调用 1 次」与目录无未归档会话时各游标形态；② UI 报告状态与交互层落在 Playwright smoke `packages/app/e2e/smoke/book-import-ai-split.spec.ts`（包内无 `.test.tsx` / `@solidjs/testing-library` 组件测试基建，仓库 UI 流程测试统一用 Playwright smoke，与 `book-import-tidy.spec.ts` 一致）：zh locale（localStorage `opennovel.global.dat:language`）下验证目录空页 wire `next: null` 时 AI 模式导入确认后自动 `create → bind → prompt` 成功并跳转工作台会话路由、不显示「AI 拆章启动失败。」；模拟后续页非空缺 `next` 时报告页保留书名/报告信息、显示「AI 拆章启动失败。」与 `Invalid session cursor: missing next`、「启动 AI 拆章」可点击且 create/bind/prompt 均为 0；恢复分页后点击「启动 AI 拆章」重试成功跳转且 create/prompt 各 1 次。断言使用现有 zh 字典文案，不改 locale 文件与组件源码。
 3. **`packages/schema` 与 `packages/protocol` 层 `toCodecJson` 编码测试**：
    - 更新/补充 `packages/schema/test/model-capabilities.test.ts`：除原有普通 `encodeSync` 断言外，增加 `Schema.toCodecJson(Model.Capabilities)` 对 `{ systemUpdates: undefined }` 编码结果不含 `systemUpdates` 键、解码 `{}` 不报错、`systemUpdates: true` 正常编码为 `true`。
    - 为 `session-message` 的 `Compaction`、`session-event` 的压缩结束 `data`、`protocol` 的会话/消息响应 cursor struct 与各错误类（`InvalidRequestError`、`NovelImportError`、`ProjectCopyError`、`SyncErrorResponse` 等）补充 `Schema.toCodecJson` 编码 `{ 可选字段: undefined }` 断言 JSON 中无对应 `null` 键（外层与嵌套 `data` 都覆盖）；同时覆盖显式 `NullOr` 字段传 `null` 仍输出 `null`（如 `ToolInsight` 的 `organizeError`）与有值字段正常编码。
    - 断言 `Schema.toCodecJson` 编码结果与 `packages/client` 期望形状一致，防止回到只测普通 `encodeSync` 的假覆盖。
 4. **端点级非流式 wire 确定性守卫测试（核心防回归；单文件、CI 内执行、零新依赖、亚秒级纯函数采样）**：
-   - **唯一落点**：新建 `packages/opennovel/test/server/httpapi-optional-wire.test.ts` 一个文件，内部共享同一套 AST 辅助函数，分别 `describe` 测 v2 `Api`（从 `@opennovel-ai/server/api` 导入——`packages/opennovel/package.json` 已依赖 `@opennovel-ai/server`，`src/server/routes/instance/httpapi/server.ts` 已有此导入）与 legacy `PublicApi`（从 `@/server/routes/instance/httpapi/public` 导入）。
+   - **唯一守卫测试文件落点**：`packages/opennovel/test/server/httpapi-optional-wire.test.ts`（唯一的 wire 守卫测试文件），共享纯 AST 辅助集中在单一非测试模块 `packages/opennovel/test/lib/wire-optional-check.ts`（导出 `checkApi`/`checkGroup` 等，只被该守卫测试引用、不跨包复制、不进生产源码），文件内两个顶层 `describe` 分别测 v2 `Api`（从 `@opennovel-ai/server/api` 导入）与 legacy `PublicApi`（从 `@/server/routes/instance/httpapi/public` 导入）。
      - **为什么不放 `packages/server/test/` 并写两份**：`turbo.json` 的 `test` 任务只有 7 个包（`opennovel`、`core`、`app`、`ui`、`novel-store`、`session-ui`、`client`），`packages/server` **不在 CI `turbo test` 内**，放那里 CI 不会执行 v2 守卫；复制两份 150 行遍历器又违反反冗余规则。放进 `packages/opennovel/test/` 后 v2 与 legacy 守卫都由 CI `opennovel#test`（`script/test-sharded.ts` 收集全部 `test/**/*.test.ts`）执行。
-     - **测试组织**：文件顶部放共享纯函数 AST 辅助（约 120 行，全部 `type` 别名与类型守卫，不用 `any`、不用 `try/catch`、不 `import fast-check`——避免未在 `package.json` 声明的幻影依赖），对 v2 `Object.values(api.groups)` 与 legacy `Object.values(PublicApi.groups)` **按每个 group 生成一个 `test(...)`**（v2 约 23 个 + legacy 约 39 个 ≈ 60 个测试），每个 group 内一个 `describe`/`test` 汇总该组全部端点的泄漏路径并 `expect(leaks).toEqual([])`。按组拆分后每个用例仅几十毫秒，远低于 `bun test` 默认 5 秒超时，失败时测试名直接标出 group。
+     - **测试组织**：AST 辅助放在单一共享模块 `test/lib/wire-optional-check.ts`（全部 `type` 别名与类型守卫，不用 `any`、不用 `try/catch`、不 `import fast-check`——避免未在 `package.json` 声明的幻影依赖），守卫测试文件对 v2 `Object.values(api.groups)` 与 legacy `Object.values(PublicApi.groups)` **按每个非流式 group 生成一个 `test(...)`**（v2 24 个 + legacy 39 个 group = 63 个 group 泄漏用例，外加非空转、两组 100% 采样率与请求 `null` 兼容共 **65 个测试**；纯流式 `server.event` group `checked=0` 自动跳过），每个 group 的泄漏路径独立断言 `toEqual([])`，失败时测试名直接标出 group。
      - **跳过范围**：仅跳过 `HttpApiSchema.isStreamSchema(s)` 的流式成功响应与 `/global/event`（`handleRaw` 手写 SSE 流、不走 `s` 编码）；其余全部非流式 `success` 与全部 `error`（包括 legacy `/config` 与 `/global/config`）统一纳入同一断言——因为 `optionalCompat` 的 encode 同样省略 `undefined`，修复后 `Config` 响应也不再有 `undefined → null` 泄漏，**无需为 `Config` 设任何豁免**。
    - **测试算法（已通过原型实测验证）**：不随机、不猜 `DateTime`/类实例叶子值，而是从端点 wire codec `s` 自身的 decode 自举合法 Type 样本：
-     1. `wireSamples(s.ast)` 生成纯 JSON wire 候选：`String` 用 `Schema.decodeUnknownOption(Schema.make(node))` 从内置候选池（含 `wrk_`/`ses_`/`per_` 等前缀品牌 ID、UUID、URL、路径、`provider/model` 等）筛出合法值；`Number` 同样预筛（`1`、`0`、`1700000000000` 等）；`Literal` 取字面量；`Arrays` 生成 `[]`、单元素数组与 3 元素最小数组（覆盖 `minItems:3`）并用同一 `decodeUnknownOption` 预筛；`Objects` 按字段候选交错生成至多 `64` 个变体；`Union` 对各非 `Undefined`/`Void` 分支各取前 4 个候选后**按分支轮询交错**（防止前几个分支挤满截断排在后面的联合臂，如 `compaction`/`session.next.compaction.ended`），含 `null` 候选由解码器筛除；`Declaration` 有 `Objects` 参数时递归生成其 JSON 对象，无 `Objects` 参数（如 `DateTime` 的 wire 数值 codec、`Uint8Array`）用 `validLeafValues` 从 `[1700000000000, 1, 0, ISO字符串, "s", null, new Uint8Array()]` 预筛。原型实测参数（数组元素候选取前 `48` 个、对象变体上限 `64`、`typeSamples` 上限 `256`）下 **1,116 个目标 codec 采样成功率 100%（`unsampled=0`）**。
+     1. `wireSamples(s.ast)` 生成纯 JSON wire 候选：`String` 用 `Schema.decodeUnknownOption(Schema.make(node))` 从内置候选池（含 `wrk_`/`ses_`/`per_` 等前缀品牌 ID、UUID、URL、路径、`provider/model` 等）筛出合法值；`Number` 同样预筛（`1`、`0`、`1700000000000` 等）；`Literal` 取字面量；`Arrays` 生成 `[]`、单元素数组与 3 元素最小数组（覆盖 `minItems:3`）并用同一 `decodeUnknownOption` 预筛；`Objects` 按字段候选交错生成至多 `64` 个变体；`Union` 对各非 `Undefined`/`Void` 分支各取前 4 个候选后**按分支轮询交错**（防止前几个分支挤满截断排在后面的联合臂，如 `compaction`/`session.next.compaction.ended`），含 `null` 候选由解码器筛除；`Declaration` 有 `Objects` 参数时递归生成其 JSON 对象，无 `Objects` 参数（如 `DateTime` 的 wire 数值 codec、`Uint8Array`）用 `validLeafValues` 从 `[1700000000000, 1, 0, ISO字符串, "s", null, new Uint8Array()]` 预筛。最终实测参数（数组元素候选取前 `48` 个、对象变体上限 `64`、`typeSamples` 上限 `256`）下 **1,117 个目标非流式 codec（v2 496 + legacy 621）采样成功率 100%（`unsampled=0`）**。
      2. `typeSamples` 用 `Schema.decodeUnknownOption(s)(wireSample)` 筛出能成功解码的候选并取 `Option.value`——得到的是 `s` 解码器亲手构造的真实 Type 值（真类实例、真 `DateTime` 实例，原型正确），上限 `256` 个。
      3. 按对象嵌套深度 `d = 0..10` 逐层生成 `candidate = setUndefinedAtDepth(tAst, base, 0, d)`：只把 `objDepth === d` 且「可选（`ps.type.context?.isOptional === true` 或浅层联合含 `Undefined`）且浅层联合不含 `Null`（`!isNullableAst`）」的字段置为自有 `undefined`（浅层判断只沿 `Union.types`/`Suspend` 外壳，**不深入子 `Objects` 的 `propertySignatures`**，避免把子对象内层 `NullOr` 误判到外层）；类实例拷贝用 `Object.assign(Object.create(Object.getPrototypeOf(value)), value)` 保留原型与 `instanceof`；`Union` 用 `pickArm` 按 `type`/`_tag` 判别字面量只选匹配 `cand` 的分支（杜绝跨分支把 `Compaction.error` 误记到 `Assistant.error` 名下——原型已验证 `Assistant.error` 零误报）。
      4. 用 `Schema.encodeUnknownOption(s)(candidate)`（`Option` 判成功，无 `try/catch`）编码，成功后用 `collectNullLeaks` 配对遍历 `candidate` 与 `encoded`（数组同步按下标配对、`Union` 同样只走 `pickArm` 分支），收集「`candidate` 该自有键为 `undefined` 且 `encoded` 该键为 `null`」的路径并 `expect(leaks).toEqual([])`。
@@ -240,7 +256,7 @@ cursor = next
 3. **核对真实差异（排除 Windows fsmonitor 与预存脏状态干扰）**：
    - 本机 `core.fsmonitor=true` 可能让符号链接等显示假 `M`；用 `git diff -- packages/client/src/generated packages/client/src/generated-effect packages/sdk/openapi.json packages/sdk/js/src` 查看真实文本 diff，必要时结合 `git hash-object --path` 对比。
    - 预期 `packages/client/src/generated/types.ts`：`session.list`/`session.messages` 的 `cursor.previous`/`next`、`systemUpdates`、压缩相关可选字段、SSE `OpenNovelEvent` 对齐字段、各错误可选字段、`integration.get` 的 `data` 从 `| null` 收敛为非 `null` 可选类型（`next?: string`、`systemUpdates?: boolean` 等）。
-   - 预期 `packages/sdk/openapi.json` 与 legacy `types.gen.ts`：上述响应字段保持/变为 `type: string`（无 `null`）与 `next?: string`；`Config` 组件经 `stripOptionalNull` 类型声明不变；`integration.get` 的 `data` 若原先 OpenAPI 含 `null` 分支，现收敛为非 `null` 可选属性——核对实际 diff 确认符合契约。
+   - 实测 `packages/sdk/openapi.json` 与 legacy `types.gen.ts`：`Config` 组件及全部非目标字段描述、类型声明零漂移；唯一文本 diff 为 `integration.get` 的 `data`——OpenAPI 中由 `required: ["location", "data"]` 的 `$ref: IntegrationInfo` 变为 `required: ["location"]` 下的非空内联对象属性（结构与 `IntegrationInfo` 组件逐字段相等、无 `null`），`types.gen.ts` 对应 `data?: { ... }`。
 4. **验证生成幂等与 `check:generated`**：
    - 再运行一次 `bun run generate`（`packages/client`）确认连续生成无新变化。
    - `packages/client` 的 `check:generated` 脚本为 `bun run generate && git diff --exit-code -- src/generated src/generated-effect`（比较工作区与暂存区 index）：在生成物改动已 `git add` 到暂存区后运行可通过；未 `git add` 时即使代码正确也会因工作区相对 index 的生成 diff 报非零。实施时先 `git add` 预期生成文件（精确路径，绝不 `git add -A`/`git add .`），再跑 `bun run check:generated`。
@@ -265,10 +281,10 @@ cursor = next
 
 - **[风险] 生成类型移除 `| null` 导致下游 `=== null`/`!== null` 报 TS2367，或误把运行期 `null` 路径改成不安全代码** → 缓解：先改 schema 并在 `packages/client` 重新生成，随后立刻对所有引用包跑 `bun typecheck` 收集完整报错清单；兼容跨版本 sidecar 的非 Effect 读取点统一用 `?? undefined`（对 `string | null | undefined` 和 `string | undefined` 都类型合法且不触发 TS2367），确实只服务新版 wire 的逻辑用真值/布尔判断；绝不手改 `src/generated` 或在源码里用 `as any` 压错。
 - **[风险] 误把请求 `payload`/`query` 字段替换为仓库 `optional` 导致外部传 `null` 被 400 拒绝** → 缓解：D3 给出明确的文件与行级「不动」清单，替换时以 struct 上下文核对（不全局盲替换 `protocol` 的 `Schema.optional`）；D5 请求入参 `null` 解码守卫测试锁定代表性入参；`config/v1` 只用 decode 等价的 `optionalCompat` 而非严格 `optional`。
-- **[风险] `optionalCompat` 普通 decode 对配置文件中显式 `null` 从抛错变为接受，改变配置文件容错表现** → 缓解：该变化仅把原本非法的配置宽松视为未设置，不使任何原本合法的配置失效；D5 用配置文件解析测试与 `PATCH` JSONC 删键测试双向验证，确保无快照/错误文案断言被破坏（若既有测试专门断言「配置文件含 `null` 必须报错」，则评估该断言对应的安全意图，在任务中记录并按配置契约同步测试预期，而非为迁就旧测试破坏 wire 收敛）。
+- **[风险] `optionalCompat` 引入外层包装后丢失字段 OpenAPI `description`/元数据或改变配置文件解码容错表现** → 缓解：最终实现的普通 decode、普通 encode、`toCodecJson` decode 与 `.Type`/`.Encoded` 均与原生 `Schema.optional` 完全一致（无容错边界变化）；根 AST 保持无 `encoding` 的 `Union` 使 `.annotate`/`annotateKey` 不丢，`optional-compat.test.ts` 对 6 种类型 × 内外层 `annotate`/`annotateKey` 共 36 组用例断言 `OpenApi.fromApi` 输出与 `toCodeDocument` 的 `.Type` 与原生逐字段相等，另用 `core` 配置解析与 `opennovel` `PATCH` 集成测试验证配置加载与 JSONC 删键行为不变。
 - **[风险] `ConfigV1` 中个别 schema 也被其他非 HTTP 模块以 `toCodecJson` 编码复用，意外改变其输出格式** → 缓解：`optionalCompat` 与仓库 `optional` 的普通编码本就省略 `undefined`，其 `toCodecJson` encode 省略 `undefined` 与「期望干净 JSON」方向一致；`ConfigV1` 是配置模型，`JSON.stringify` 落盘本来就省略 `undefined`，不产生脏数据。
 - **[风险] 仓库 `optional` 普通 decode 拒绝内存对象自有 `{ x: undefined }` 键引发非 JSON 路径回归** → 缓解：Context 已逐点列出并核实全部已知普通 decode/`Schema.is` 输入均来自 `JSON.parse`（Drizzle `text({mode:"json"})` 或同步传输 JSON），不含自有 `undefined` 值；实现期额外运行 `projector`、`store`、`history`、`revert`、`v1-migration`、`event` 聚焦测试与受影响包全量测试兜底。
-- **[风险] 端点级守卫测试采样假阴性或超时/冗余** → 缓解：采用已原型实测 100% 采样（1,116/1,116）且约 1.7 秒总耗时的确定性 wire 自举算法（参数：数组元素候选 `48`、对象变体上限 `64`、类型样本上限 `256`、深度 `0..10`、联合臂轮询交错），按 `HttpApiGroup` 拆成约 60 个独立 `test()`（单测试远低于 5 秒默认超时），单文件共享辅助函数且落在 CI `opennovel#test` 内；同时在 `schema`/`protocol` 层叠加直接 `Schema.toCodecJson` 定点测试双保险，并在实现第 1 组先在未修复代码上运行守卫确认其变红列出本次盘点字段（TDD 式自证）。
+- **[风险] 端点级守卫测试采样假阴性或超时/冗余** → 缓解：采用实测 100% 采样的确定性 wire 自举算法（1,117/1,117 codec，`unsampled=0`；参数：数组元素候选 `48`、对象变体上限 `64`、类型样本上限 `256`、深度 `0..10`、联合臂轮询交错），按 `HttpApiGroup` 拆成 63 个独立 group 泄漏 `test()`（外加非空转、两组采样率与请求 `null` 兼容共 65 个 `test()`，单测试仅毫秒级、整文件实测约 6 秒含导入），唯一守卫测试文件 `httpapi-optional-wire.test.ts` 引用单一共享辅助模块 `test/lib/wire-optional-check.ts` 且落在 CI `opennovel#test` 内；同时在 `schema`/`protocol` 层叠加直接 `Schema.toCodecJson` 定点测试双保险，并已在实现第 1 组先在未修复代码上运行守卫自证变红（`41 pass / 24 fail`）列出全部基线泄漏字段。
 - **[风险] `bun ./script/generate.ts` 在 Windows 本地生成大量无关格式化差异或触碰预存文件** → 缓解：生成前记录相关目录 `git status`；生成后逐一核对 `git diff` 文本内容；只精确 `git add` 属于本变更预期生成/修改的路径，绝不使用 `git add -A` 或 `git add .`，不触碰预存的符号链接 `T`、`packages/console/app/public/email`、`.claude/settings.local.json` 等无关项。
 
 ## Migration Plan
