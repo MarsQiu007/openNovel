@@ -46,7 +46,7 @@ HttpApi 部分非流式 JSON `success`/`error` 可选字段使用 Effect 原生 
   - `packages/protocol`：`src/errors.ts`、`src/groups/session.ts`、`message.ts`、`integration.ts`、`event.ts`、`novel.ts`、`technique.ts`、`sync.ts`、`project-copy.ts`。
   - `packages/core`：`src/config/v1/` 共享配置 schema（改用 `optionalCompat`）、`src/config/health.ts`（`Issue` 改用 `optional`）。依赖方向仍为 `Schema ← Core`，符合架构约束。
   - `packages/opennovel`：legacy `src/server/routes/instance/httpapi/` 下 `errors.ts` 与 `groups/file.ts`、`experimental.ts`、`global.ts`、`provider.ts`、`tool-insight.ts` 的纯响应/错误 schema，以及 `src/skill/index.ts`、`src/project/vcs.ts` 中的响应 schema；服务端非流式 JSON wire 行为随之收敛。
-  - `packages/server`：路由 handler 无需为游标改写业务逻辑（`session.ts`/`message.ts` 返回 `: undefined` 在 `optional` 编码下自动省略键），新增非流式 wire 编码守卫测试。
+  - `packages/server`：路由 handler 无需为游标改写业务逻辑（`session.ts`/`message.ts` 返回 `: undefined` 在 `optional` 编码下自动省略键）；运行既有测试与 `bun typecheck` 确认契约类型同步（端点级 wire 守卫测试统一放在 `packages/opennovel/test/server/httpapi-optional-wire.test.ts`，同时覆盖 v2 与 legacy 且进入 CI `turbo test`）。
   - `packages/client`：仅通过 `bun run generate` 重新生成 `src/generated` 与 `src/generated-effect`，禁止手改。
   - `packages/sdk` 目录与 `packages/sdk/js` 包（`@opennovel-ai/sdk`）：通过根 `bun ./script/generate.ts` 重新生成 `packages/sdk/openapi.json`、`packages/sdk/js/src/gen`、`packages/sdk/js/src/v2`；类型检查与测试在 `packages/sdk/js` 目录运行。
   - `packages/app`：`src/context/novel-queries.ts`（`loadDirectorySessions` 游标归一）、`src/context/novel-queries.test.ts`、`server-session.test.ts`、`src/pages/novel/workspace-data.test.ts` 等测试与相关类型消费点；必要时补充报告页失败状态测试。
