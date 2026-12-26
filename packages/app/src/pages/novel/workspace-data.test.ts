@@ -30,22 +30,32 @@ function createDeps(
     sessionsByPage?: unknown[][]
     failListPage?: number
     bindingResponse?: unknown
+    emptyNextNull?: boolean
+    includeCreatedInList?: boolean
+    failPromptsBeforeSuccess?: number
+    listImpl?: (args: unknown, callIndex: number) => unknown
   } = {},
 ): Deps {
   const calls: string[] = []
   const listArgs: unknown[] = []
   const createArgs: unknown[] = []
+  const boundRecords: { novelID: string; sessionID: string }[] = opts.boundSessionID
+    ? [{ novelID: "novel-1", sessionID: opts.boundSessionID }]
+    : []
+  const createdList: { id: string; parentID: null; time: { archived: boolean } }[] = []
+  let promptAttempts = 0
   const novel = {
     listSessionBindings: async () => {
       if (opts.failAt === "bindings") throw new Error("bindings failed")
       if ("bindingResponse" in opts) return opts.bindingResponse
-      return opts.boundSessionID ? [{ novelID: "novel-1", sessionID: opts.boundSessionID }] : []
+      return [...boundRecords]
     },
   } as unknown as ReturnType<typeof useNovel>
   const bindSession = {
     mutateAsync: async (input: { novelID: string; sessionID: string }) => {
       calls.push(`bind:${input.novelID}:${input.sessionID}`)
       if (opts.failAt === "bind") throw new Error("bind failed")
+      boundRecords.push({ novelID: input.novelID, sessionID: input.sessionID })
     },
   } as unknown as ReturnType<typeof useBindSession>
   const sdk = (() => ({
@@ -57,17 +67,26 @@ function createDeps(
             listArgs.push(args)
             const page = listArgs.length
             if (opts.failListPage === page) throw new Error(`list page ${page} failed`)
+            if (opts.listImpl) return opts.listImpl(args, page)
             const pages = opts.sessionsByPage ?? [
-              opts.sessions ?? (opts.boundSessionID
-                ? [{ id: opts.boundSessionID, parentID: null, time: { archived: false } }]
-                : []),
+              opts.sessions ??
+                (opts.includeCreatedInList
+                  ? [...createdList]
+                  : opts.boundSessionID
+                    ? [{ id: opts.boundSessionID, parentID: null, time: { archived: false } }]
+                    : []),
             ]
             const sessions = pages[Math.min(page - 1, pages.length - 1)] ?? []
             const next = page < pages.length ? `page-${page + 1}` : sessions.length > 0 ? "tail" : undefined
             return {
               data: {
                 data: sessions,
-                cursor: next === undefined ? {} : { next },
+                cursor:
+                  next === undefined
+                    ? opts.emptyNextNull && sessions.length === 0
+                      ? { previous: null, next: null }
+                      : {}
+                    : { next },
               },
             }
           },
@@ -75,10 +94,13 @@ function createDeps(
             calls.push("create")
             createArgs.push(args)
             if (opts.failAt === "create") throw new Error("create failed")
+            if (opts.includeCreatedInList) createdList.push({ id: "s-new", parentID: null, time: { archived: false } })
             return { data: { data: { id: "s-new" } } }
           },
           prompt: async (args: { sessionID: string; prompt: { text: string } }) => {
             calls.push(`prompt:${args.sessionID}:${args.prompt.text}`)
+            promptAttempts++
+            if (promptAttempts <= (opts.failPromptsBeforeSuccess ?? 0)) throw new Error("prompt failed")
             return {}
           },
           interrupt: async (args: { sessionID: string }) => {
@@ -412,6 +434,92 @@ describe("sendNovelSessionInstruction", () => {
       "create",
       "bind:novel-1:s-new",
       "prompt:s-new:annotation prompt",
+    ])
+  })
+})
+
+describe("目录空终止游标与委托重试幂等回归", () => {
+  test.each([
+    ["旧版 null 游标", true],
+    ["省略键游标", false],
+  ])("目录无未归档会话（%s空页）时 findBoundNovelSession 返回 null 不抛错", async (_label, emptyNextNull) => {
+    const deps = createDeps({ emptyNextNull })
+    await expect(findBoundNovelSession(deps.sdk, deps.novel, "novel-1")).resolves.toBeNull()
+    expect(deps.listArgs).toEqual([{ directory: "dir-1", limit: 1000, order: "desc", archived: false }])
+  })
+
+  test.each([
+    ["旧版 null 游标", true],
+    ["省略键游标", false],
+  ])("目录无未归档会话（%s空页）时 sendNovelSessionInstruction 正常建会话发指令", async (_label, emptyNextNull) => {
+    const deps = createDeps({ emptyNextNull })
+    const sessionID = await sendNovelSessionInstruction({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      bindSession: deps.bindSession,
+      novelID: "novel-1",
+      prompt: "拆章指令",
+    })
+    expect(sessionID).toBe("s-new")
+    expect(deps.calls).toEqual(["create", "bind:novel-1:s-new", "prompt:s-new:拆章指令"])
+  })
+
+  test("仅有已归档绑定而目录无未归档会话时新建绑定并发送指令", async () => {
+    const deps = createDeps({ boundSessionID: "s-archived", sessions: [], emptyNextNull: true })
+    await expect(
+      sendNovelSessionInstruction({
+        sdk: deps.sdk,
+        novel: deps.novel,
+        bindSession: deps.bindSession,
+        novelID: "novel-1",
+        prompt: "拆章指令",
+      }),
+    ).resolves.toBe("s-new")
+    expect(deps.calls).toEqual(["create", "bind:novel-1:s-new", "prompt:s-new:拆章指令"])
+  })
+
+  test("非空页缺失 next 的序列异常时拒绝且不创建会话、不发指令", async () => {
+    const deps = createDeps({
+      listImpl: () => ({ data: { data: [{ id: "s-1", parentID: null, time: {} }], cursor: {} } }),
+    })
+    await expect(
+      sendNovelSessionInstruction({
+        sdk: deps.sdk,
+        novel: deps.novel,
+        bindSession: deps.bindSession,
+        novelID: "novel-1",
+        prompt: "拆章指令",
+      }),
+    ).rejects.toThrow("cursor")
+    expect(deps.calls).toEqual([])
+  })
+
+  test("建会话并绑定后 prompt 首次失败时，重试复用同一绑定会话且 create 只执行一次", async () => {
+    const deps = createDeps({ includeCreatedInList: true, failPromptsBeforeSuccess: 1 })
+    await expect(
+      sendNovelSessionInstruction({
+        sdk: deps.sdk,
+        novel: deps.novel,
+        bindSession: deps.bindSession,
+        novelID: "novel-1",
+        prompt: "拆章指令",
+      }),
+    ).rejects.toThrow("prompt failed")
+
+    const sessionID = await sendNovelSessionInstruction({
+      sdk: deps.sdk,
+      novel: deps.novel,
+      bindSession: deps.bindSession,
+      novelID: "novel-1",
+      prompt: "拆章指令",
+    })
+
+    expect(sessionID).toBe("s-new")
+    expect(deps.calls).toEqual([
+      "create",
+      "bind:novel-1:s-new",
+      "prompt:s-new:拆章指令",
+      "prompt:s-new:拆章指令",
     ])
   })
 })

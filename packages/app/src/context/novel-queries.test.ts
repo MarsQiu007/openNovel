@@ -36,11 +36,17 @@ function v2Session(id: string, parentID?: string): SessionV2Info {
   } as unknown as SessionV2Info
 }
 
-function sessionPage(ids: string[], next?: string) {
+function sessionPage(ids: string[], next?: string | null, previous?: string | null) {
+  const cursor =
+    next === null
+      ? { previous: null, next: null }
+      : next === undefined
+        ? {}
+        : { previous: previous === undefined ? "prev-cursor" : previous, next }
   return {
     data: {
       data: ids.map((id) => v2Session(id)),
-      cursor: next === undefined ? {} : { next },
+      cursor,
     },
   }
 }
@@ -448,6 +454,46 @@ describe("loadDirectorySessions", () => {
   test("首页为空且没有后续游标时返回真实空集合", async () => {
     const list: List = async () => sessionPage([])
     await expect(loadDirectorySessions({ list, directory: "dir-1" })).resolves.toEqual([])
+  })
+
+  test.each([
+    ["旧版 null 游标", null],
+    ["新版省略键", undefined],
+  ])("空首页游标为%s时正常返回空数组且只请求一次", async (_label, nextValue) => {
+    const calls: unknown[] = []
+    const list: List = async (query) => {
+      calls.push(query)
+      return sessionPage([], nextValue)
+    }
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).resolves.toEqual([])
+    expect(calls).toEqual([{ directory: "dir-1", limit: 1000, order: "desc", archived: false }])
+  })
+
+  test.each([
+    ["旧版 null 尾游标", null],
+    ["新版省略键尾游标", undefined],
+  ])("1000 整数倍后%s空尾页正常返回全部结果且只请求两页", async (_label, tailValue) => {
+    const ids = Array.from({ length: 1000 }, (_, index) => `s-${index}`)
+    let calls = 0
+    const list: List = async (query) => {
+      calls++
+      return "cursor" in query && query.cursor ? sessionPage([], tailValue) : sessionPage(ids, "page-2")
+    }
+    const result = await loadDirectorySessions({ list, directory: "dir-1" })
+    expect(result).toHaveLength(1000)
+    expect(calls).toBe(2)
+  })
+
+  test("非空页 next 为 null 时仍判定游标异常而不返回截断数组", async () => {
+    const list: List = async () => sessionPage(["s-1"], null)
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow("cursor")
+  })
+
+  test("空页 next 为非字符串数值时仍判定游标异常", async () => {
+    const list: List = async () => JSON.parse('{"data":{"data":[],"cursor":{"next":123}}}')
+    await expect(loadDirectorySessions({ list, directory: "dir-1" })).rejects.toThrow(
+      "empty, repeated, or cyclic next",
+    )
   })
 
   test("非空短尾页携带游标时作为正常尾页完成", async () => {

@@ -533,7 +533,7 @@ export async function loadDirectorySessions(input: {
   ) => Promise<{
     data?: {
       data?: SessionV2Info[]
-      cursor?: { next?: string }
+      cursor?: { next?: string | null }
     }
   }>
   directory: string
@@ -563,10 +563,13 @@ export async function loadDirectorySessions(input: {
     if (!page || !Array.isArray(page.data) || !page.cursor || typeof page.cursor !== "object") {
       throw new Error("Invalid session page envelope")
     }
-    const next = page.cursor.next
-    if (page.data.length > 0 && next === undefined) throw new Error("Invalid session cursor: missing next")
+    const next = page.cursor.next ?? undefined
     if (next !== undefined && (typeof next !== "string" || next.length === 0 || usedCursors.has(next))) {
       throw new Error("Invalid session cursor: empty, repeated, or cyclic next")
+    }
+    if (next === undefined) {
+      if (page.data.length > 0) throw new Error("Invalid session cursor: missing next")
+      return sessions
     }
 
     for (const session of page.data) {
@@ -575,7 +578,7 @@ export async function loadDirectorySessions(input: {
       sessions.push(session)
     }
     if (page.data.length < DIRECTORY_SESSION_PAGE_LIMIT) return sessions
-    usedCursors.add(next!)
+    usedCursors.add(next)
     cursor = next
   }
 }

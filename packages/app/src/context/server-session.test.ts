@@ -44,7 +44,7 @@ type AssistantMessage = Extract<Message, { role: "assistant" }>
 type TextPart = Extract<Part, { type: "text" }>
 type ReasoningPart = Extract<Part, { type: "reasoning" }>
 type ToolPart = Extract<Part, { type: "tool" }>
-type Page = { data: { data: SessionMessage[]; cursor: { next?: string } } }
+type Page = { data: { data: SessionMessage[]; cursor: { next?: string | null } } }
 
 const userMessage = (id: string, input: Partial<UserMessage> = {}): UserMessage => ({
   id,
@@ -153,7 +153,7 @@ function wireOne(info: Message, parts: Part[]): SessionMessage {
 }
 
 // items 按升序构造；端点返回 desc（最新在前），cursor.next 指向更旧方向
-const response = (items: { info: Message; parts: Part[] }[] = [], next?: string): Page => ({
+const response = (items: { info: Message; parts: Part[] }[] = [], next?: string | null): Page => ({
   data: {
     data: items.map((item) => wireOne(item.info, item.parts)).reverse(),
     cursor: next === undefined ? {} : { next },
@@ -246,6 +246,16 @@ describe("server session", () => {
     expect(ctx.get).toEqual([{ sessionID: "root" }])
     expect(ctx.messages).toEqual([{ sessionID: "root", limit: 20, order: "desc" }])
     expect(ctx.store.data.message.root).toEqual([])
+  })
+
+  test("treats null next cursor on empty page as complete without more pages", async () => {
+    const client = messageClient(response([], null))
+    const store = createServerSession(client)
+
+    await store.sync("root")
+
+    expect(store.data.message.root).toEqual([])
+    expect(store.history.more("root")).toBe(false)
   })
 
   test("re-anchors assistant parents when history prepends their user root", async () => {
