@@ -1,4 +1,5 @@
 import { LayerNode } from "@opennovel-ai/core/effect/layer-node"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Effect, Layer, Context, Schema, Scope } from "effect"
 import { formatPatch, structuredPatch } from "diff"
 import { InstanceState } from "@/effect/instance-state"
@@ -241,8 +242,8 @@ export type Mode = Schema.Schema.Type<typeof Mode>
 export const Event = VcsEvent
 
 export const Info = Schema.Struct({
-  branch: Schema.optional(Schema.String),
-  default_branch: Schema.optional(Schema.String),
+  branch: optional(Schema.String),
+  default_branch: optional(Schema.String),
 }).annotate({ identifier: "VcsInfo" })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -251,10 +252,10 @@ export const FileDiff = Schema.Struct({
   // Mirrors Snapshot.FileDiff (see #26574). The current producer always
   // populates patch, but loosening matches the sibling schema so a
   // future code path that omits it can't crash /instance/vcs/diff.
-  patch: Schema.optional(Schema.String),
+  patch: optional(Schema.String),
   additions: Schema.Finite,
   deletions: Schema.Finite,
-  status: Schema.optional(Schema.Literals(["added", "deleted", "modified"])),
+  status: optional(Schema.Literals(["added", "deleted", "modified"])),
 }).annotate({ identifier: "VcsFileDiff" })
 export type FileDiff = Schema.Schema.Type<typeof FileDiff>
 

@@ -8,6 +8,7 @@ import { InstanceDisposed } from "@/server/event"
 import { InvalidRequestError } from "../errors"
 import "@opennovel-ai/core/account"
 import "@/server/event"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { described } from "./metadata"
@@ -38,8 +39,8 @@ const SyncEventSchemas = EventManifest.Latest.values()
 
 const GlobalEventSchema = Schema.Struct({
   directory: Schema.String,
-  project: Schema.optional(Schema.String),
-  workspace: Schema.optional(Schema.String),
+  project: optional(Schema.String),
+  workspace: optional(Schema.String),
   payload: Schema.Union([
     ...EventManifest.Latest.values()
       .map((definition) =>

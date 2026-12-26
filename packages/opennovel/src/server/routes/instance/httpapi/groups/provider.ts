@@ -1,6 +1,7 @@
 import { ProviderAuth } from "@/provider/auth"
 import { Provider } from "@/provider/provider"
 
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
@@ -22,10 +23,10 @@ export class ProviderAuthApiError extends Schema.ErrorClass<ProviderAuthApiError
   {
     name: ProviderAuthErrorName,
     data: Schema.Struct({
-      providerID: Schema.optional(ProviderV2.ID),
-      field: Schema.optional(Schema.String),
-      message: Schema.optional(Schema.String),
-      kind: Schema.optional(Schema.String),
+      providerID: optional(ProviderV2.ID),
+      field: optional(Schema.String),
+      message: optional(Schema.String),
+      kind: optional(Schema.String),
     }),
   },
   { httpApiStatus: 400 },

@@ -1,7 +1,7 @@
 import { LayerNode } from "@opennovel-ai/core/effect/layer-node"
 import path from "path"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Effect, Layer, Context, Schema } from "effect"
-import { NamedError } from "@opennovel-ai/core/util/error"
 import { InstanceState } from "@/effect/instance-state"
 import { Global } from "@opennovel-ai/core/global"
 import { SkillPlugin } from "@opennovel-ai/core/plugin/skill"
@@ -33,7 +33,7 @@ const CUSTOMIZE_OPENNOVEL_SKILL_BODY = SkillPlugin.CustomizeOpenNovelContent
 
 export const Info = Schema.Struct({
   name: Schema.String,
-  description: Schema.optional(Schema.String),
+  description: optional(Schema.String),
   location: Schema.String,
   content: Schema.String,
 })

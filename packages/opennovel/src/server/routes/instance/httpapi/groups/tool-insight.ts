@@ -1,3 +1,4 @@
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
@@ -9,27 +10,27 @@ const root = "/project/tool-insight"
 const ModelRef = Schema.Struct({ providerID: Schema.String, modelID: Schema.String })
 
 const ModelSource = Schema.Struct({
-  agentModel: Schema.optional(ModelRef),
-  defaultModel: Schema.optional(ModelRef),
+  agentModel: optional(ModelRef),
+  defaultModel: optional(ModelRef),
   effectiveSource: Schema.Literals(["agent", "default", "unresolved"]),
 })
 
 export const ToolInsightStatusResponse = Schema.Struct({
   enabled: Schema.Boolean,
-  root: Schema.optional(Schema.String),
-  model: Schema.optional(ModelSource),
+  root: optional(Schema.String),
+  model: optional(ModelSource),
   counts: Schema.Struct({
     pending: Schema.Int,
     organized: Schema.Int,
     failed: Schema.Int,
     pendingEvidence: Schema.Int,
   }),
-  recentFailure: Schema.optional(
+  recentFailure: optional(
     Schema.Struct({
       fingerprint: Schema.String,
       title: Schema.String,
-      failureKind: Schema.optional(Schema.String),
-      organizeError: Schema.optional(Schema.NullOr(Schema.String)),
+      failureKind: optional(Schema.String),
+      organizeError: optional(Schema.NullOr(Schema.String)),
       updatedAt: Schema.String,
     }),
   ),
@@ -40,8 +41,8 @@ const IssueSummary = Schema.Struct({
   title: Schema.String,
   organizeStatus: Schema.String,
   classification: Schema.String,
-  failureKind: Schema.optional(Schema.String),
-  organizeError: Schema.optional(Schema.NullOr(Schema.String)),
+  failureKind: optional(Schema.String),
+  organizeError: optional(Schema.NullOr(Schema.String)),
 })
 
 const FeedbackSummary = Schema.Struct({
@@ -55,32 +56,32 @@ const FeedbackSummary = Schema.Struct({
 const DiagnosticEntry = Schema.Struct({
   id: Schema.String,
   ts: Schema.Finite,
-  sessionID: Schema.optional(Schema.String),
-  turnID: Schema.optional(Schema.String),
-  callID: Schema.optional(Schema.String),
+  sessionID: optional(Schema.String),
+  turnID: optional(Schema.String),
+  callID: optional(Schema.String),
   tool: Schema.String,
-  novelID: Schema.optional(Schema.String),
+  novelID: optional(Schema.String),
   settlement: Schema.Literals(["pending", "running", "completed", "error", "unknown"]),
-  disposition: Schema.optional(Schema.String),
-  errorCategory: Schema.optional(Schema.String),
-  errorSignature: Schema.optional(Schema.String),
-  occurrenceID: Schema.optional(Schema.String),
-  fingerprint: Schema.optional(Schema.String),
-  issue: Schema.optional(IssueSummary),
-  feedback: Schema.optional(Schema.Array(FeedbackSummary)),
-  sessionMissing: Schema.optional(Schema.Boolean),
-  content: Schema.optional(
+  disposition: optional(Schema.String),
+  errorCategory: optional(Schema.String),
+  errorSignature: optional(Schema.String),
+  occurrenceID: optional(Schema.String),
+  fingerprint: optional(Schema.String),
+  issue: optional(IssueSummary),
+  feedback: optional(Schema.Array(FeedbackSummary)),
+  sessionMissing: optional(Schema.Boolean),
+  content: optional(
     Schema.Struct({
-      input: Schema.optional(Schema.Unknown),
-      output: Schema.optional(Schema.Unknown),
-      error: Schema.optional(Schema.Unknown),
+      input: optional(Schema.Unknown),
+      output: optional(Schema.Unknown),
+      error: optional(Schema.Unknown),
     }),
   ),
 })
 
 export const ToolInsightDiagnosticsResponse = Schema.Struct({
   entries: Schema.Array(DiagnosticEntry),
-  nextCursor: Schema.optional(Schema.String),
+  nextCursor: optional(Schema.String),
   total: Schema.Int,
 })
 
@@ -115,7 +116,7 @@ const RecoveryConfirmResponse = Schema.Struct({
     Schema.Struct({
       fingerprint: Schema.String,
       status: Schema.Literals(["organized", "failed", "skipped"]),
-      reason: Schema.optional(Schema.String),
+      reason: optional(Schema.String),
     }),
   ),
 })

@@ -1,6 +1,6 @@
-import { FileSystem } from "@opennovel-ai/core/filesystem"
 import { NonNegativeInt } from "@opennovel-ai/core/schema"
 import { LSP } from "@/lsp/lsp"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
@@ -62,13 +62,13 @@ export const LegacyEntry = Schema.Struct({
 export const LegacyContent = Schema.Struct({
   type: Schema.Literals(["text", "binary"]),
   content: Schema.String,
-  diff: Schema.optional(Schema.String),
-  patch: Schema.optional(
+  diff: optional(Schema.String),
+  patch: optional(
     Schema.Struct({
       oldFileName: Schema.String,
       newFileName: Schema.String,
-      oldHeader: Schema.optional(Schema.String),
-      newHeader: Schema.optional(Schema.String),
+      oldHeader: optional(Schema.String),
+      newHeader: optional(Schema.String),
       hunks: Schema.Array(
         Schema.Struct({
           oldStart: NonNegativeInt,
@@ -78,11 +78,11 @@ export const LegacyContent = Schema.Struct({
           lines: Schema.Array(Schema.String),
         }),
       ),
-      index: Schema.optional(Schema.String),
+      index: optional(Schema.String),
     }),
   ),
-  encoding: Schema.optional(Schema.Literal("base64")),
-  mimeType: Schema.optional(Schema.String),
+  encoding: optional(Schema.Literal("base64")),
+  mimeType: optional(Schema.String),
 }).annotate({ identifier: "FileContent" })
 
 export const LegacyStatus = Schema.Struct({

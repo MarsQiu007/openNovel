@@ -2,6 +2,7 @@ import { AccountID, OrgID } from "@/account/schema"
 
 import { Worktree } from "@/worktree"
 import { NonNegativeInt } from "@opennovel-ai/core/schema"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
@@ -13,8 +14,8 @@ import { described } from "./metadata"
 const McpResource = Schema.Struct({
   name: Schema.String,
   uri: Schema.String,
-  description: Schema.optional(Schema.String),
-  mimeType: Schema.optional(Schema.String),
+  description: optional(Schema.String),
+  mimeType: optional(Schema.String),
   client: Schema.String,
 }).annotate({ identifier: "McpResource" })
 
