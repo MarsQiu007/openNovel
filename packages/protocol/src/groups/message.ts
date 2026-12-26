@@ -1,5 +1,6 @@
 import { Session } from "@opennovel-ai/schema/session"
 import { SessionMessage } from "@opennovel-ai/schema/session-message"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { InvalidCursorError, SessionNotFoundError, UnknownError } from "../errors"
@@ -21,18 +22,20 @@ export const SessionMessagesQuery = Schema.Struct({
   ),
 }).annotate({ identifier: "SessionMessagesQuery" })
 
+export const SessionMessagesResponse = Schema.Struct({
+  data: Schema.Array(SessionMessage.Message),
+  cursor: Schema.Struct({
+    previous: Schema.String.pipe(optional),
+    next: Schema.String.pipe(optional),
+  }),
+}).annotate({ identifier: "SessionMessagesResponse" })
+
 export const MessageGroup = HttpApiGroup.make("server.message")
   .add(
     HttpApiEndpoint.get("session.messages", "/api/session/:sessionID/message", {
       params: { sessionID: Session.ID },
       query: SessionMessagesQuery,
-      success: Schema.Struct({
-        data: Schema.Array(SessionMessage.Message),
-        cursor: Schema.Struct({
-          previous: Schema.String.pipe(Schema.optional),
-          next: Schema.String.pipe(Schema.optional),
-        }),
-      }).annotate({ identifier: "SessionMessagesResponse" }),
+      success: SessionMessagesResponse,
       error: [InvalidCursorError, SessionNotFoundError, UnknownError],
     }).annotateMerge(
       OpenApi.annotations({

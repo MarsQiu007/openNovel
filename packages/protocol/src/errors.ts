@@ -1,11 +1,12 @@
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 
 export class InvalidRequestError extends Schema.TaggedErrorClass<InvalidRequestError>()(
   "InvalidRequestError",
   {
     message: Schema.String,
-    kind: Schema.optional(Schema.String),
-    field: Schema.optional(Schema.String),
+    kind: optional(Schema.String),
+    field: optional(Schema.String),
   },
   { httpApiStatus: 400 },
 ) {}
@@ -20,7 +21,7 @@ export class ConflictError extends Schema.TaggedErrorClass<ConflictError>()(
   "ConflictError",
   {
     message: Schema.String,
-    resource: Schema.optional(Schema.String),
+    resource: optional(Schema.String),
   },
   { httpApiStatus: 409 },
 ) {}
@@ -29,7 +30,7 @@ export class ServiceUnavailableError extends Schema.TaggedErrorClass<ServiceUnav
   "ServiceUnavailableError",
   {
     message: Schema.String,
-    service: Schema.optional(Schema.String),
+    service: optional(Schema.String),
   },
   { httpApiStatus: 503 },
 ) {}
@@ -38,7 +39,7 @@ export class UnknownError extends Schema.TaggedErrorClass<UnknownError>()(
   "UnknownError",
   {
     message: Schema.String,
-    ref: Schema.optional(Schema.String),
+    ref: optional(Schema.String),
   },
   { httpApiStatus: 500 },
 ) {}

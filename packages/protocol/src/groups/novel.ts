@@ -117,7 +117,6 @@ import {
   SettingImageReadResult,
   SettingImageReorderInput,
   SettingImageNoteUpdateInput,
-  ManualEditSyncEntry,
   ManualEditSyncQueryResult,
   ManualEditSyncRetryInput,
   ManualEditSyncRetryResult,
@@ -134,6 +133,7 @@ import {
 import { ServiceUnavailableError } from "../errors"
 
 export { ServiceUnavailableError }
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { LocationQuery, locationQueryOpenApi } from "./location"
@@ -143,7 +143,7 @@ const root = "/api/novel"
 export class NovelNotFoundError extends Schema.ErrorClass<NovelNotFoundError>("NovelNotFoundError")(
   {
     name: Schema.Literal("NovelNotFoundError"),
-    data: Schema.Struct({ message: Schema.String, novelId: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, novelId: optional(Schema.String) }),
   },
   { httpApiStatus: 404 },
 ) {}
@@ -153,8 +153,8 @@ export class ChapterNotFoundError extends Schema.ErrorClass<ChapterNotFoundError
     name: Schema.Literal("ChapterNotFoundError"),
     data: Schema.Struct({
       message: Schema.String,
-      novelId: Schema.optional(Schema.String),
-      chapterId: Schema.optional(Schema.String),
+      novelId: optional(Schema.String),
+      chapterId: optional(Schema.String),
     }),
   },
   { httpApiStatus: 404 },
@@ -163,7 +163,7 @@ export class ChapterNotFoundError extends Schema.ErrorClass<ChapterNotFoundError
 export class NovelValidationError extends Schema.ErrorClass<NovelValidationError>("NovelValidationError")(
   {
     name: Schema.Literal("NovelValidationError"),
-    data: Schema.Struct({ message: Schema.String, field: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, field: optional(Schema.String) }),
   },
   { httpApiStatus: 400 },
 ) {}
@@ -171,7 +171,7 @@ export class NovelValidationError extends Schema.ErrorClass<NovelValidationError
 export class WorldMapNotFoundError extends Schema.ErrorClass<WorldMapNotFoundError>("WorldMapNotFoundError")(
   {
     name: Schema.Literal("WorldMapNotFoundError"),
-    data: Schema.Struct({ message: Schema.String, mapId: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, mapId: optional(Schema.String) }),
   },
   { httpApiStatus: 404 },
 ) {}
@@ -179,7 +179,7 @@ export class WorldMapNotFoundError extends Schema.ErrorClass<WorldMapNotFoundErr
 export class WorldMapValidationError extends Schema.ErrorClass<WorldMapValidationError>("WorldMapValidationError")(
   {
     name: Schema.Literal("WorldMapValidationError"),
-    data: Schema.Struct({ message: Schema.String, field: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, field: optional(Schema.String) }),
   },
   { httpApiStatus: 400 },
 ) {}
@@ -187,7 +187,7 @@ export class WorldMapValidationError extends Schema.ErrorClass<WorldMapValidatio
 export class SettingImageNotFoundError extends Schema.ErrorClass<SettingImageNotFoundError>("SettingImageNotFoundError")(
   {
     name: Schema.Literal("SettingImageNotFoundError"),
-    data: Schema.Struct({ message: Schema.String, imageId: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, imageId: optional(Schema.String) }),
   },
   { httpApiStatus: 404 },
 ) {}
@@ -195,7 +195,7 @@ export class SettingImageNotFoundError extends Schema.ErrorClass<SettingImageNot
 export class SettingImageValidationError extends Schema.ErrorClass<SettingImageValidationError>("SettingImageValidationError")(
   {
     name: Schema.Literal("SettingImageValidationError"),
-    data: Schema.Struct({ message: Schema.String, code: Schema.optional(Schema.String) }),
+    data: Schema.Struct({ message: Schema.String, code: optional(Schema.String) }),
   },
   { httpApiStatus: 400 },
 ) {}
@@ -205,7 +205,7 @@ export class NovelImportError extends Schema.ErrorClass<NovelImportError>("Novel
     name: Schema.Literal("NovelImportError"),
     data: Schema.Struct({
       message: Schema.String,
-      reason: Schema.optional(
+      reason: optional(
         Schema.Literals(["encoding-failed", "invalid-text", "file-too-large", "preview-expired"]),
       ),
     }),

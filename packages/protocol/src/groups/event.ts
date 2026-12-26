@@ -2,14 +2,15 @@ import { Event } from "@opennovel-ai/schema/event"
 import { EventManifest } from "@opennovel-ai/schema/event-manifest"
 import { Location } from "@opennovel-ai/schema/location"
 import type { Definition } from "@opennovel-ai/schema/event"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 
 const fields = {
   id: Event.ID,
-  metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  durable: Schema.optional(Schema.Struct({ aggregateID: Schema.String, seq: Schema.Int, version: Schema.Int })),
-  location: Schema.optional(Location.Ref),
+  metadata: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  durable: optional(Schema.Struct({ aggregateID: Schema.String, seq: Schema.Int, version: Schema.Int })),
+  location: optional(Location.Ref),
 }
 
 const schema = <const Definitions extends ReadonlyArray<Definition>>(definitions: Definitions) =>

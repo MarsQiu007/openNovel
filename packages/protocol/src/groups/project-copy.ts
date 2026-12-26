@@ -1,5 +1,6 @@
 import { ProjectCopy } from "@opennovel-ai/schema/project-copy"
 import { Project } from "@opennovel-ai/schema/project"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { LocationQuery, locationQueryOpenApi } from "./location"
@@ -11,7 +12,7 @@ export class ProjectCopyError extends Schema.ErrorClass<ProjectCopyError>("Proje
     name: Schema.Literal("ProjectCopyError"),
     data: Schema.Struct({
       message: Schema.String,
-      forceRequired: Schema.optional(Schema.Boolean),
+      forceRequired: optional(Schema.Boolean),
     }),
   },
   { httpApiStatus: 400 },

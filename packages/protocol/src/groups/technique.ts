@@ -12,6 +12,7 @@ import {
   TechniqueRescopeResult,
   UpdateTechniqueInput,
 } from "@opennovel-ai/schema/technique"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { LocationQuery, locationQueryOpenApi } from "./location"
@@ -23,7 +24,7 @@ export class TechniqueNotFoundError extends Schema.ErrorClass<TechniqueNotFoundE
     name: Schema.Literal("TechniqueNotFoundError"),
     data: Schema.Struct({
       message: Schema.String,
-      techniqueId: Schema.optional(Schema.String),
+      techniqueId: optional(Schema.String),
     }),
   },
   { httpApiStatus: 404 },
@@ -34,7 +35,7 @@ export class TechniqueValidationError extends Schema.ErrorClass<TechniqueValidat
     name: Schema.Literal("TechniqueValidationError"),
     data: Schema.Struct({
       message: Schema.String,
-      techniqueId: Schema.optional(Schema.String),
+      techniqueId: optional(Schema.String),
     }),
   },
   { httpApiStatus: 400 },

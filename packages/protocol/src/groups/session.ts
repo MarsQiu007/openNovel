@@ -3,7 +3,15 @@ import { SessionInput } from "@opennovel-ai/schema/session-input"
 import { PromptInput } from "@opennovel-ai/schema/prompt-input"
 import { Session } from "@opennovel-ai/schema/session"
 import { Project } from "@opennovel-ai/schema/project"
-import { AbsolutePath, BooleanFromString, NonNegativeInt, PositiveInt, RelativePath, statics } from "@opennovel-ai/schema/schema"
+import {
+  AbsolutePath,
+  BooleanFromString,
+  NonNegativeInt,
+  optional,
+  PositiveInt,
+  RelativePath,
+  statics,
+} from "@opennovel-ai/schema/schema"
 import { Workspace } from "@opennovel-ai/schema/workspace"
 import { Context, Effect, Encoding, Result, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
@@ -114,6 +122,14 @@ export const SessionsQuery = Schema.Struct({
   cursor: SessionsQueryCursor.pipe(Schema.optional),
 }).annotate({ identifier: "SessionsQuery" })
 
+export const SessionsResponse = Schema.Struct({
+  data: Schema.Array(Session.Info),
+  cursor: Schema.Struct({
+    previous: SessionsCursor.pipe(optional),
+    next: SessionsCursor.pipe(optional),
+  }),
+}).annotate({ identifier: "SessionsResponse" })
+
 export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, IL extends HttpApiMiddleware.AnyId, SL>(
   locationMiddleware: Context.Key<IL, SL>,
   sessionLocationMiddleware: Context.Key<I, S>,
@@ -122,13 +138,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, IL extend
     .add(
       HttpApiEndpoint.get("session.list", "/api/session", {
         query: SessionsQuery,
-        success: Schema.Struct({
-          data: Schema.Array(Session.Info),
-          cursor: Schema.Struct({
-            previous: SessionsCursor.pipe(Schema.optional),
-            next: SessionsCursor.pipe(Schema.optional),
-          }),
-        }).annotate({ identifier: "SessionsResponse" }),
+        success: SessionsResponse,
         error: [InvalidCursorError, InvalidRequestError],
       }).annotateMerge(
         OpenApi.annotations({

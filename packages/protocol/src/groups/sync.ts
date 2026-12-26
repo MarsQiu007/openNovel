@@ -1,4 +1,5 @@
 import { Sync } from "@opennovel-ai/schema/sync"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 
@@ -11,7 +12,7 @@ export class SyncErrorResponse extends Schema.ErrorClass<SyncErrorResponse>("Syn
     name: Schema.Literal("SyncErrorResponse"),
     data: Schema.Struct({
       message: Schema.String,
-      code: Schema.optional(Schema.String),
+      code: optional(Schema.String),
     }),
   },
   { httpApiStatus: 400 },

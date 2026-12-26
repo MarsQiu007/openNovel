@@ -1,5 +1,6 @@
 import { Integration } from "@opennovel-ai/schema/integration"
 import { Location } from "@opennovel-ai/schema/location"
+import { optional } from "@opennovel-ai/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { InvalidRequestError } from "../errors"
@@ -26,7 +27,7 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
     HttpApiEndpoint.get("integration.get", "/api/integration/:integrationID", {
       params: { integrationID: Integration.ID },
       query: LocationQuery,
-      success: Location.response(Schema.UndefinedOr(Integration.Info)),
+      success: Location.response(optional(Integration.Info)),
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
