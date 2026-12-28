@@ -46250,6 +46250,9 @@
           "splitMode": {
             "type": "string",
             "enum": ["fast", "ai"]
+          },
+          "forceSplitRange": {
+            "type": "boolean"
           }
         },
         "required": ["dataUrl", "filename", "cleanEnabled"],
@@ -46440,6 +46443,9 @@
           "splitMode": {
             "type": "string",
             "enum": ["fast", "ai"]
+          },
+          "forceSplitRange": {
+            "type": "boolean"
           }
         },
         "required": ["previewToken", "title", "dataUrl", "filename", "cleanEnabled"],

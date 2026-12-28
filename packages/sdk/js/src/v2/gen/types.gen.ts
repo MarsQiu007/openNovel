@@ -6218,6 +6218,7 @@ export type NovelNovelImportAnalyzeInput = {
   fallbackFixedLength?: boolean
   splitRange?: NovelNovelImportSplitRange
   splitMode?: "fast" | "ai"
+  forceSplitRange?: boolean
 }
 
 export type NovelNovelImportChapterPreview = {
@@ -6274,6 +6275,7 @@ export type NovelNovelImportApplyInput = {
   fallbackFixedLength?: boolean
   splitRange?: NovelNovelImportSplitRange
   splitMode?: "fast" | "ai"
+  forceSplitRange?: boolean
 }
 
 export type NovelNovelImportReport = {
