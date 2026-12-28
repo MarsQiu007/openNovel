@@ -98,6 +98,7 @@ export function runMigrations(exec: ExecFn, query: QueryFn): void {
   migrateTechniqueRetrieval(exec, query)
   migrateCharacterProfile(exec, query)
   migrateArchiveTextHash(exec, query)
+  migrateArchiveSplitParams(exec, query)
   migrateChapterSplitCleaningPending(exec, query)
   migrateContinuationBaselineColumns(exec, query)
 }
@@ -906,6 +907,27 @@ export function migrateArchiveTextHash(exec: ExecFn, query: QueryFn): void {
     }
   } catch {
     // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带该列创建
+  }
+}
+
+/** novel_archives 补 AI 拆章强制范围参数三列（ai-split-title-first，带非空默认值、幂等）。 */
+export function migrateArchiveSplitParams(exec: ExecFn, query: QueryFn): void {
+  try {
+    const result: unknown = query("PRAGMA table_info(novel_archives)")
+    const names = Array.isArray(result)
+      ? result.flatMap((row: unknown) =>
+          typeof row === "object" && row !== null && "name" in row && typeof row.name === "string" ? [row.name] : [],
+        )
+      : []
+    if (names.length === 0) return
+    const targets = [
+      { name: "force_split_range", ddl: "ALTER TABLE novel_archives ADD COLUMN force_split_range integer DEFAULT 0 NOT NULL" },
+      { name: "split_min_words", ddl: "ALTER TABLE novel_archives ADD COLUMN split_min_words integer DEFAULT 2000 NOT NULL" },
+      { name: "split_max_words", ddl: "ALTER TABLE novel_archives ADD COLUMN split_max_words integer DEFAULT 3000 NOT NULL" },
+    ]
+    targets.filter((target) => !names.includes(target.name)).forEach((target) => exec(target.ddl))
+  } catch {
+    // 表不存在时跳过，CREATE_TABLES_SQL 会在新库中带这些列创建
   }
 }
 

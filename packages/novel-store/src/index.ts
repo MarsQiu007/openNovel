@@ -75,6 +75,10 @@ export const NovelArchiveTable = sqliteTable("novel_archives", {
   file_path: text().notNull(),
   /** 拆章游标（archive 文本字符偏移）：组章续跑的事实来源 */
   split_cursor: integer().notNull().default(0),
+  /** AI 拆章强制按 split_min_words/split_max_words 切分（0=未强制，按章题优先） */
+  force_split_range: integer().notNull().default(0),
+  split_min_words: integer().notNull().default(2000),
+  split_max_words: integer().notNull().default(3000),
   created_at: integer()
     .notNull()
     .$default(() => Date.now()),
@@ -1137,7 +1141,7 @@ WHERE NOT EXISTS (
   SELECT 1 FROM memory_fact_fts t WHERE t.fact_id = f.id
 );
 CREATE TABLE IF NOT EXISTS memory_injection_snapshot (novel_id text NOT NULL, chapter_id text NOT NULL, payload text DEFAULT '{}' NOT NULL, budget_used integer DEFAULT 0 NOT NULL, built_at integer NOT NULL, PRIMARY KEY (novel_id, chapter_id), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE, FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS novel_archives (id text PRIMARY KEY, novel_id text NOT NULL UNIQUE, content_hash text NOT NULL, archive_text_hash text, encoding text NOT NULL, word_count integer NOT NULL, file_path text NOT NULL, split_cursor integer DEFAULT 0 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);`
+CREATE TABLE IF NOT EXISTS novel_archives (id text PRIMARY KEY, novel_id text NOT NULL UNIQUE, content_hash text NOT NULL, archive_text_hash text, encoding text NOT NULL, word_count integer NOT NULL, file_path text NOT NULL, split_cursor integer DEFAULT 0 NOT NULL, force_split_range integer DEFAULT 0 NOT NULL, split_min_words integer DEFAULT 2000 NOT NULL, split_max_words integer DEFAULT 3000 NOT NULL, created_at integer NOT NULL, updated_at integer NOT NULL, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);`
 CREATE_TABLES_SQL += `
 CREATE TABLE IF NOT EXISTS novel_split_drafts (id text PRIMARY KEY, novel_id text NOT NULL, archive_text_hash text NOT NULL, window_id text NOT NULL, window_cursor integer NOT NULL, end_offset integer NOT NULL, raw_word_count integer NOT NULL, source_hash text NOT NULL, segments_json text NOT NULL, title_block_json text NOT NULL, status text DEFAULT 'active' NOT NULL, chapter_id text, commit_request_hash text, created_at integer NOT NULL, settled_at integer, FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS novel_split_drafts_novel_status_idx ON novel_split_drafts(novel_id, status);

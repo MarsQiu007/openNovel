@@ -18,7 +18,7 @@ import {
   NovelSplitDraftTable,
   NovelTable,
 } from "../src/index.js"
-import { migrateArchiveTextHash, migrateChapterSplitCleaningPending } from "../src/migrate.js"
+import { migrateArchiveSplitParams, migrateArchiveTextHash, migrateChapterSplitCleaningPending } from "../src/migrate.js"
 
 let projectDir: string
 let dbPath: string
@@ -80,6 +80,40 @@ describe("ai-split-draft-protocol 迁移", () => {
     sqlite.close()
 
     expect(db.select().from(NovelArchiveTable).all()[0]?.split_cursor).toBe(42)
+  })
+
+  test("novel_archives 补强制拆章参数三列带非空默认值且迁移幂等、不改动原行", () => {
+    seedLegacyDb()
+    const sqlite = new Database(dbPath)
+    const exec = (sql: string) => sqlite.exec(sql)
+    const query = (sql: string) => sqlite.query(sql).all()
+    migrateArchiveSplitParams(exec, query)
+    migrateArchiveSplitParams(exec, query)
+    const rawCols: unknown = sqlite.query("PRAGMA table_info(novel_archives)").all()
+    const names = Array.isArray(rawCols)
+      ? rawCols.flatMap((row: unknown) =>
+          typeof row === "object" && row !== null && "name" in row && typeof row.name === "string" ? [row.name] : [],
+        )
+      : []
+    for (const name of ["force_split_range", "split_min_words", "split_max_words"]) {
+      expect(names.filter((n) => n === name)).toHaveLength(1)
+    }
+    const row: unknown = sqlite.query("SELECT * FROM novel_archives WHERE id = ?").get("arc-1")
+    expect(row).toMatchObject({
+      content_hash: "raw-bytes-hash",
+      split_cursor: 42,
+      force_split_range: 0,
+      split_min_words: 2000,
+      split_max_words: 3000,
+    })
+    sqlite.close()
+
+    const db = getDb(projectDir)
+    expect(db.select().from(NovelArchiveTable).all()[0]).toMatchObject({
+      force_split_range: 0,
+      split_min_words: 2000,
+      split_max_words: 3000,
+    })
   })
 
   test("草稿随书籍删除级联清理", async () => {
