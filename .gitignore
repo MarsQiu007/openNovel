@@ -55,3 +55,10 @@ openspec/changes/archive/.openspec-archive.lock
 
 # 应用内版本亮点兜底快照（构建期生成，不入库）
 packages/app/public/changelog-snapshot.json
+
+# Claude Code 本机个人配置（不入库）
+.claude/settings.local.json
+
+# artifacts 下的临时调试产物（已入库子项目 glm52-rise-video 不受影响）
+/artifacts/*
+!/artifacts/glm52-rise-video/
