@@ -77,7 +77,11 @@ function toolCtx() {
   return createToolContext(projectDir)
 }
 
-async function setupAiBook(text: string, splitCursor = 0) {
+async function setupAiBook(
+  text: string,
+  splitCursor = 0,
+  options?: { forceSplitRange?: boolean; minWords?: number; maxWords?: number },
+) {
   const db = getDb(projectDir)
   db
     .insert(NovelTable)
@@ -95,6 +99,9 @@ async function setupAiBook(text: string, splitCursor = 0) {
       word_count: countWords(text),
       file_path: ARCHIVE_PATH,
       split_cursor: splitCursor,
+      ...(options?.forceSplitRange !== undefined ? { force_split_range: options.forceSplitRange ? 1 : 0 } : {}),
+      ...(options?.minWords !== undefined ? { split_min_words: options.minWords } : {}),
+      ...(options?.maxWords !== undefined ? { split_max_words: options.maxWords } : {}),
       created_at: 1,
       updated_at: 1,
     })
@@ -143,11 +150,22 @@ describe("import_split_window", () => {
     expect(result.output).toContain("无（全书开头）")
   })
 
-  test("章题书：章题行以【章题】标记为强边界信号", async () => {
-    await setupAiBook(TEXT_HEADED)
+  test("章题书区间组章模式：章题行以【章题】标记", async () => {
+    await setupAiBook(TEXT_HEADED, 0, { forceSplitRange: true })
     const result = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(result.metadata?.skip_cutter).toBe(false)
     expect(result.output).toContain("【章题】1. 第一章 启程")
     expect(result.output).toContain("【章题】4. 第二章 遇险")
+  })
+
+  test("章题书默认原书真实章模式：skip_cutter=true 精简窗口不展开句流列表", async () => {
+    await setupAiBook(TEXT_HEADED)
+    const result = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(result.metadata?.skip_cutter).toBe(true)
+    expect(result.metadata?.split_mode_kind).toBe("original_chapter")
+    expect(result.metadata?.boundary_mode).toBe("forced")
+    expect(result.output).toContain("window_id=")
+    expect(result.output).not.toContain("【章题】")
   })
 
   test("无存档书籍不可用", async () => {
@@ -215,7 +233,7 @@ describe("import_split_window", () => {
   })
 
   test("窗口输出上一章章题", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const first = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(first.output).toContain("上一章章题：无（全书第一章）")
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
@@ -224,7 +242,7 @@ describe("import_split_window", () => {
       toolCtx(),
     )
     const second = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(second.output).toContain("上一章章题：第1章 夜访")
+    expect(second.output).toContain("上一章章题：第001章 夜访")
   })
 })
 
@@ -238,28 +256,35 @@ describe("import_split_extract 字数硬闸门", () => {
     expect(result.output).toContain("累计约")
   })
 
-  test("超出硬上限 3500 拒绝并要求重选更早边界", async () => {
-    await setupAiBook(makeText(300))
+  test("超出区间上限 3000 拒绝并要求重选更早边界", async () => {
+    await setupAiBook(makeText(300), 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
     await expectFailure(
-      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 260  }),
+      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 260 }),
       "content_rejected",
-      "超出硬上限",
+      "超出区间上限",
     )
   })
 
-  test("低于硬下限且后文充足时拒绝并要求重选更晚边界", async () => {
-    await setupAiBook(makeText(300))
+  test("低于区间下限 2000 且后文未耗尽时拒绝并要求重选更晚边界", async () => {
+    await setupAiBook(makeText(300), 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
     await expectFailure(
-      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 50  }),
+      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 50 }),
       "content_rejected",
-      "低于硬下限",
+      "低于区间下限",
     )
   })
 
-  test("临近全书结尾允许小章收尾", async () => {
-    await setupAiBook(makeText(100))
-    const result = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 30  })
+  test("切至全书末尾的末章小尾允许低于下限（非末尾小切点仍拒绝）", async () => {
+    await setupAiBook(makeText(100), 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
+    await expectFailure(
+      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 30 }),
+      "content_rejected",
+      "低于区间下限",
+    )
+    const result = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 100 })
     expect(Number(result.metadata?.raw_word_count)).toBeGreaterThan(0)
+    expect(Number(result.metadata?.raw_word_count)).toBeLessThan(2000)
+    expect(result.output).toContain("末章小尾")
   })
 
   test("引号不配对时窗口输出诊断", async () => {
@@ -271,7 +296,7 @@ describe("import_split_extract 字数硬闸门", () => {
 
 describe("import_split_commit 段落归一与单段上限", () => {
   test("单换行归一为空行分段，段间空行保留", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
     const metadata = extract.metadata
     // cleaner 输出用单换行连写段落：落章必须归一为空行分段
@@ -301,7 +326,7 @@ describe("import_split_commit 段落归一与单段上限", () => {
 
 describe("import_split_extract", () => {
   test("切章 + 分段点重排，且分段不改正文", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const result = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2, segments: [2] })
     const metadata = result.metadata
     // 新契约：模型只需持有 draft_id，不再抄写游标、偏移或原章字数
@@ -315,11 +340,12 @@ describe("import_split_extract", () => {
     expect(metadata?.chapter_text.replace(/\s+/g, "")).toBe(rawSlice.replace(/\s+/g, ""))
   })
 
-  test("章题强边界（forced）：执行器唯一确定章末，无需 end_sentence，旧习惯误传也不拒绝", async () => {
+  test("原书真实章模式（forced）：执行器唯一确定章末，无需 end_sentence，旧习惯误传也不拒绝", async () => {
     await setupAiBook(TEXT_HEADED)
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(win.metadata?.boundary_mode).toBe("forced")
-    expect(win.output).toContain("章末由系统强制确定")
+    expect(win.metadata?.skip_cutter).toBe(true)
+    expect(win.output).toContain("章末由系统锁定")
     const ok = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = ok.metadata
     expect(metadata?.title_hint).toBe("第一章 启程")
@@ -332,31 +358,44 @@ describe("import_split_extract", () => {
     expect(legacy.metadata?.draft_id).toBe(metadata?.draft_id)
   })
 
-  test("区域超硬上限时强边界让位于字数闸门", async () => {
-    // 第一章到第二章之间约 3850 字（>3500）：一章收纳不下，允许区域内收章
+  test("原书超长章在真实章模式不按 3500 让位劈开", async () => {
+    // 第一章约 3900 字（>3500 与默认 4500 窗口句数参考）：未勾选强制时仍严格按原书章边界收束
     const oversize = ["第一章 开始", "他说了一句话。".repeat(650), "第二章 继续", "他继续前行。".repeat(100)].join("\n\n")
     await setupAiBook(oversize)
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(win.output).toContain("强边界让位于字数闸门")
-    // 区域内收章（非强边界点）放行
-    const ok = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 300  })
-    expect(Number(ok.metadata?.raw_word_count)).toBeGreaterThan(1500)
-    // 强收在章题行前一句（约 3850 字）被硬上限拒绝
+    expect(win.metadata?.skip_cutter).toBe(true)
+    const ok = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(Number(ok.metadata?.raw_word_count)).toBeGreaterThan(3500)
+    expect(Number(ok.metadata?.end_offset)).toBe(oversize.indexOf("第二章 继续"))
+    expect(String(ok.metadata?.chapter_text)).not.toContain("第二章")
+  })
+
+  test("勾选强制字数范围后原书超长章按区间 [min,max] 切分", async () => {
+    const oversize = ["第一章 开始", "他说了一句话。".repeat(650), "第二章 继续", "他继续前行。".repeat(100)].join("\n\n")
+    await setupAiBook(oversize, 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win.metadata?.skip_cutter).toBe(false)
+    expect(win.metadata?.boundary_mode).toBe("selectable")
+    const ok = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 400 })
+    expect(Number(ok.metadata?.raw_word_count)).toBeGreaterThanOrEqual(2000)
+    expect(Number(ok.metadata?.raw_word_count)).toBeLessThanOrEqual(3000)
     await expectFailure(
-      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 651  }),
+      extractCurrent({ novel_id: NOVEL_ID, end_sentence: 550 }),
       "content_rejected",
-      "超出硬上限",
+      "超出区间上限",
     )
   })
 
-  test("原书完整短章收章不受硬下限拒绝", async () => {
-    // 第一章仅约 10 字（原书短章），后文充足：收章于强边界点不受 1500 字下限限制
+  test("原书完整短章收章不受字数下限拒绝", async () => {
+    // 第一章仅约 7 字（原书短章），后文充足：原书真实章模式不设字数硬门
     const shortChapter = ["第一章 短章", "只有两句。很短。", "第二章 长章", "他推开门。".repeat(600)].join("\n\n")
     await setupAiBook(shortChapter)
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(win.output).toContain("原书完整短章")
-    const ok = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
-    expect(ok.metadata?.title_hint).toContain("第一章")
+    expect(win.metadata?.skip_cutter).toBe(true)
+    const ok = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(Number(ok.metadata?.raw_word_count)).toBeLessThan(100)
+    expect(ok.metadata?.title_hint).toBe("第一章 短章")
+    expect(ok.output).toContain("不设字数硬门")
   })
 
   test("含 ？ 的连续章题行按章号接续识别为章题强边界", async () => {
@@ -370,17 +409,21 @@ describe("import_split_extract", () => {
     ].join("\n\n")
     await setupAiBook(punctuated)
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    // 第八章（带 ？）被识别为章题单元，而非并入句流
-    const headingLine = win.output.split("\n").find((line) => line.includes("第八章"))
-    expect(headingLine).toContain("【章题】")
-    const chapterSentence = Number(/【章题】(\d+)\. 第八章/.exec(win.output)?.[1])
-    expect(chapterSentence).toBeGreaterThan(1)
-    // extract 在第八章前一句收章成功（强边界落在第八章而非被跳过的第九章）
-    const ok = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: chapterSentence - 1  })
-    expect(ok.metadata?.title_hint).toContain("第七章")
-    // forced 模式由系统唯一确定章末，旧习惯误传越界 end_sentence 被忽略，不会越过第八章
-    const legacy = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: chapterSentence  })
+    expect(win.metadata?.skip_cutter).toBe(true)
+    // 第八章（带 ？）被识别为标题单元：首章窗口与草稿收在第八章前而非第九章前
+    const ok = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(ok.metadata?.title_hint).toBe("第七章 U盘")
+    expect(Number(ok.metadata?.end_offset)).toBe(punctuated.indexOf("第八章 学习资料？视频？"))
+    expect(String(ok.metadata?.chapter_text)).not.toContain("第八章")
+    // 原书真实章模式由系统唯一确定章末，误传越界 end_sentence 也被忽略
+    const legacy = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 999 })
     expect(legacy.metadata?.end_offset).toBe(ok.metadata?.end_offset)
+    // 区间组章模式句流窗口仍以【章题】标注第八章
+    getDb(projectDir).update(NovelArchiveTable).set({ force_split_range: 1 }).where(eq(NovelArchiveTable.novel_id, NOVEL_ID)).run()
+    const rangeWin = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    const headingLine = rangeWin.output.split("\n").find((line) => line.includes("第八章"))
+    expect(headingLine).toBeDefined()
+    expect(headingLine ?? "").toContain("【章题】")
   })
 
   test("引号未闭合处收章容错放行并给出定位警告", async () => {
@@ -393,7 +436,7 @@ describe("import_split_extract", () => {
   })
 
   test("游标已推进时拒绝过期窗口", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     const oldWindowId = String(win.metadata?.window_id)
     const first = await extractCurrent({ novel_id: NOVEL_ID, window_id: oldWindowId, end_sentence: 2 })
@@ -410,8 +453,8 @@ describe("import_split_extract", () => {
 })
 
 describe("import_split_commit", () => {
-  test("落章导入语义：draft、计字数、游标同事务推进", async () => {
-    await setupAiBook(TEXT_PLAIN)
+  test("落章导入语义：draft、计字数、默认第一卷非空、游标同事务推进", async () => {
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2, segments: [2] })
     const metadata = extract.metadata
     const content = "他推开门。\n\n屋内一片漆黑。"
@@ -420,8 +463,9 @@ describe("import_split_commit", () => {
     )
     const db = getDb(projectDir)
     const row = db.select().from(ChapterTable).all()[0]
-    expect(row.title).toBe("第1章 夜访")
-    expect(row.volume_id).toBeNull()
+    expect(row.title).toBe("第001章 夜访")
+    expect(row.volume_id).not.toBeNull()
+    expect(db.select().from(VolumeTable).all()[0]?.title).toBe("第一卷")
     expect(row.status).toBe("draft")
     expect(row.order).toBe(1)
     expect(row.word_count).toBe(countWords(content))
@@ -429,56 +473,57 @@ describe("import_split_commit", () => {
     expect(archive?.split_cursor).toBe(Number(metadata?.end_offset))
   })
 
-  test("拟题统一编排：剥离模型自带序号，同名连续章统一编号", async () => {
-    await setupAiBook(TEXT_PLAIN)
-    const first = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
+  test("拟题统一编排：剥离模型自带序号，同名连续章靠补零序号区分不改写上一章", async () => {
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
+    const first = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2 })
     const firstMeta = first.metadata
-    // 模型自带序号前缀：执行器剥离后按全书章序重排
     await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "第三章 夜访", content: "他推开门。\n\n屋内一片漆黑。" , draft_id: String(firstMeta?.draft_id) },
       toolCtx(),
     )
-    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
+    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2 })
     const secondMeta = second.metadata
-    // 第二章同名（同一叙事单元）：上一章回溯补编（1），本章编号（2）
     const committed = await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "夜访", content: "雨下了一整夜。\n\n他始终没有说话。" , draft_id: String(secondMeta?.draft_id) },
       toolCtx(),
     )
-    const rows = getDb(projectDir).select().from(ChapterTable).all()
-    expect(rows[0]?.title).toBe("第1章 夜访（1）")
-    expect(rows[1]?.title).toBe("第2章 夜访（2）")
-    expect(committed.output).toContain("第2章 夜访（2）")
-    expect(committed.output).toContain("统一编号")
+    const rows = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    expect(rows[0]?.title).toBe("第001章 夜访")
+    expect(rows[1]?.title).toBe("第002章 夜访")
+    expect(committed.output).toContain("第002章 夜访")
+    expect(committed.output).toContain("归属卷「第一卷」")
   })
 
   test("纯序号章题拒绝：缺名字部分且不落章不动游标", async () => {
-    await setupAiBook(TEXT_PLAIN)
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
+    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2 })
     const metadata = extract.metadata
-    await expectFailure(
-      importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "第一章", content: "他推开门。\n\n屋内一片漆黑。" , draft_id: String(metadata?.draft_id) },
-        toolCtx(),
-      ),
-      "content_rejected",
-      "只有序号没有名字",
-    )
+    for (const badTitle of ["第一章", "12", "未命名", "无名"]) {
+      await expectFailure(
+        importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: badTitle, content: "他推开门。\n\n屋内一片漆黑。" , draft_id: String(metadata?.draft_id) },
+          toolCtx(),
+        ),
+        "content_rejected",
+        "名字无效",
+      )
+    }
     expect(getDb(projectDir).select().from(ChapterTable).all().length).toBe(0)
     const archive = await getNovelArchive(NOVEL_ID, projectDir)
     expect(archive?.split_cursor).toBe(0)
   })
 
-  test("存档章题书按全书连续章序重排（原序号不保留）", async () => {
+  test("存档章题书按原书名字优先与全书连续补零章序落章（原序号不保留）", async () => {
     await setupAiBook(TEXT_HEADED)
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
+    const extract = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = extract.metadata
     await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "模型自拟的名", content: "第一章 启程\n\n清晨出发。\n\n山路难行。" , draft_id: String(metadata?.draft_id) },
       toolCtx(),
     )
     const [row] = getDb(projectDir).select().from(ChapterTable).all()
-    expect(row?.title).toBe("第1章 启程")
+    expect(row?.title).toBe("第001章 启程")
+    expect(row?.content).toBe("清晨出发。\n\n山路难行。")
   })
 
   test("修复后字数偏差超 10% 按存档原文保底落章并警告", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
     const metadata = extract.metadata
     // 模拟模型转写截断：提交内容只剩开头一句，偏差超 10%
@@ -511,7 +556,7 @@ describe("import_split_commit", () => {
   })
 
   test("游标单调与精确重试：相同草稿相同内容返回原章节，不同内容报冲突", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2 })
     const metadata = extract.metadata
     const commitArgs = {
@@ -696,8 +741,8 @@ describe("parseCleanerOutput", () => {
 })
 
 describe("import_split_commit 分卷归属", () => {
-  async function commitChapter(cursor: number, endSentence: number, title: string, content: string) {
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: endSentence  })
+  async function commitChapter(title: string, content: string) {
+    const extract = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = extract.metadata
     const committed = await importSplitTools.import_split_commit.execute({
         novel_id: NOVEL_ID,
@@ -713,31 +758,31 @@ describe("import_split_commit 分卷归属", () => {
   test("卷题书自动建卷并归属，同名卷复用", async () => {
     await setupAiBook(TEXT_VOLUMED)
     const first = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(first.output).toContain("【卷题】1. 第一卷 风起")
+    expect(first.output).toContain("【卷题】第一卷 风起")
 
-    // 第一章：起点为卷题 + 章题标题块，章题取章题行，卷自动创建
-    const ch1 = await commitChapter(0, 4, "模型自拟", "第一卷 风起\n\n第一章 启程\n\n清晨出发。\n\n山路难行。")
+    // 第一章：起点为卷题 + 章题标题块，章题取章题行名字，卷自动创建
+    const ch1 = await commitChapter("模型自拟", "清晨出发。\n\n山路难行。")
     expect(ch1.metadata?.title_hint).toBe("第一章 启程")
     expect(ch1.committed.output).toContain("归属卷「第一卷 风起」")
 
     // 第二章：同一卷复用，不重复建卷
-    const ch2 = await commitChapter(Number(ch1.metadata?.end_offset), 3, "模型自拟", "第二章 遇险\n\n夜宿破庙。\n\n忽闻异响。")
+    const ch2 = await commitChapter("模型自拟", "夜宿破庙。\n\n忽闻异响。")
     expect(ch2.committed.output).toContain("归属卷「第一卷 风起」")
 
     // 第三章：起点为第二卷卷题，建第二卷并归属
-    const ch3 = await commitChapter(Number(ch2.metadata?.end_offset), 4, "模型自拟", "第二卷 远航\n\n第三章 出海\n\n风平浪静。\n\n船行千里。")
+    const ch3 = await commitChapter("模型自拟", "风平浪静。\n\n船行千里。")
     expect(ch3.metadata?.title_hint).toBe("第三章 出海")
     expect(ch3.committed.output).toContain("归属卷「第二卷 远航」")
 
     const db = getDb(projectDir)
-    const volumes = db.select().from(VolumeTable).all()
+    const volumes = db.select().from(VolumeTable).orderBy(VolumeTable.order).all()
     expect(volumes.length).toBe(2)
     expect(volumes[0]?.title).toBe("第一卷 风起")
     expect(volumes[0]?.order).toBe(1)
     expect(volumes[1]?.title).toBe("第二卷 远航")
     expect(volumes[1]?.order).toBe(2)
-    const chapters = db.select().from(ChapterTable).all()
-    expect(chapters.map((row) => row.title)).toEqual(["第1章 启程", "第2章 遇险", "第3章 出海"])
+    const chapters = db.select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    expect(chapters.map((row) => row.title)).toEqual(["第001章 启程", "第002章 遇险", "第003章 出海"])
     expect(chapters[0]?.volume_id).toBe(volumes[0]?.id)
     expect(chapters[1]?.volume_id).toBe(volumes[0]?.id)
     expect(chapters[2]?.volume_id).toBe(volumes[1]?.id)
@@ -745,106 +790,112 @@ describe("import_split_commit 分卷归属", () => {
 
   test("卷题强边界：章不得跨卷题收章", async () => {
     await setupAiBook(TEXT_VOLUMED)
-    const ch1 = await commitChapter(0, 4, "模型自拟", "第一卷 风起\n\n第一章 启程\n\n清晨出发。\n\n山路难行。")
-    // 第二章窗口含第二卷卷题（窗口第 4 句）：forced 模式系统唯一确定收在卷题前，误传跨卷 end_sentence 被忽略
+    await commitChapter("模型自拟", "清晨出发。\n\n山路难行。")
     const win2 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(win2.metadata?.boundary_mode).toBe("forced")
-    const cross = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 4  })
+    expect(win2.metadata?.skip_cutter).toBe(true)
+    const cross = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 99 })
+    expect(Number(cross.metadata?.end_offset)).toBe(TEXT_VOLUMED.indexOf("第二卷 远航"))
     expect(String(cross.metadata?.chapter_text)).not.toContain("第二卷")
   })
 
   test("首个卷题之前的元信息并入第一章并归属该卷", async () => {
     await setupAiBook(["引子内容。开场白。", "第一卷 风起", "第一章 启程", "清晨出发。"].join("\n\n"))
-    // 全书开头元信息块并入第一章：章题取标题块章题行，归属标题块卷题对应的卷（与快速拆章 preamble 一致）
-    const ch1 = await commitChapter(0, 5, "模型自拟", "引子内容。\n\n开场白。\n\n第一卷 风起\n\n第一章 启程\n\n清晨出发。")
+    // 全书开头元信息块并入第一章正文，卷题与章题行不进入正文，归属标题块卷题对应的卷
+    const ch1 = await commitChapter("模型自拟", "引子内容。\n\n开场白。\n\n清晨出发。")
     expect(ch1.metadata?.title_hint).toBe("第一章 启程")
     expect(ch1.committed.output).toContain("归属卷「第一卷 风起」")
     const db = getDb(projectDir)
     const [row] = db.select().from(ChapterTable).all()
-    expect(row?.title).toBe("第1章 启程")
+    expect(row?.title).toBe("第001章 启程")
     const [volume] = db.select().from(VolumeTable).all()
     expect(volume?.title).toBe("第一卷 风起")
     expect(row?.volume_id).toBe(volume?.id)
-    expect(row?.content).toContain("引子内容。")
+    expect(row?.content).toBe("引子内容。\n\n开场白。\n\n清晨出发。")
   })
 })
 
 describe("import_split_commit 裸数字与纯序号章题", () => {
-  test("裸数字章题书：重复行去重、纯序号拟名合成第N章 名字", async () => {
+  test("裸数字章题书：重复行去重、纯序号 AI 拟名合成第NNN章 名字", async () => {
     await setupAiBook(TEXT_BARE)
     const window = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(window.output).toContain("【章题】")
+    expect(window.metadata?.skip_cutter).toBe(true)
+    expect(window.metadata?.require_ai_title).toBe(true)
+    expect(window.metadata?.chapter_name_hint).toBeNull()
 
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
+    const extract = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = extract.metadata
     expect(metadata?.title_hint).toBe("１")
-    expect(extract.output).toContain("纯序号章题")
+    expect(metadata?.require_ai_title).toBe(true)
+    expect(metadata?.chapter_text).toBe("清晨出发。山路难行。")
 
-    // cutter 未拟名（仍只给序号）拒绝
     await expectFailure(
       importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "１", content: "清晨出发。\n\n山路难行。" , draft_id: String(metadata?.draft_id) },
         toolCtx(),
       ),
       "content_rejected",
-      "纯序号",
+      "不带序号",
     )
 
-    // 拟名后合成「第1章 名字」
     await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "觉醒", content: "清晨出发。\n\n山路难行。" , draft_id: String(metadata?.draft_id) },
       toolCtx(),
     )
-    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
+    const second = await extractCurrent({ novel_id: NOVEL_ID })
     const secondMeta = second.metadata
     await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "遇险", content: "夜宿破庙。\n\n忽闻异响。" , draft_id: String(secondMeta?.draft_id) },
       toolCtx(),
     )
-    const rows = getDb(projectDir).select().from(ChapterTable).all()
-    expect(rows.map((row) => row.title)).toEqual(["第1章 觉醒", "第2章 遇险"])
+    const rows = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    expect(rows.map((row) => row.title)).toEqual(["第001章 觉醒", "第002章 遇险"])
   })
 
-  test("原文跳号与中文数字序号：落章按全书章序连贯重排", async () => {
-    await setupAiBook(["第三十一章", "清晨出发。山路难行。", "第三十五章", "夜宿破庙。忽闻异响。"].join("\n\n"))
-    const first = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
-    const firstMeta = first.metadata
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "夜雨", content: "第三十一章\n\n清晨出发。\n\n山路难行。" , draft_id: String(firstMeta?.draft_id) },
+  test("原文跳号与中文数字序号：落章按全书章序连贯补零重排", async () => {
+    await setupAiBook(["第三十一章 旧名", "清晨出发。山路难行。", "第三十五章 新名", "夜宿破庙。忽闻异响。"].join("\n\n"))
+    const first = await extractCurrent({ novel_id: NOVEL_ID })
+    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "夜雨", content: String(first.metadata?.chapter_text) , draft_id: String(first.metadata?.draft_id) },
       toolCtx(),
     )
-    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
-    const secondMeta = second.metadata
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "破庙", content: "第三十五章\n\n夜宿破庙。\n\n忽闻异响。" , draft_id: String(secondMeta?.draft_id) },
+    const second = await extractCurrent({ novel_id: NOVEL_ID })
+    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "破庙", content: String(second.metadata?.chapter_text) , draft_id: String(second.metadata?.draft_id) },
       toolCtx(),
     )
-    const rows = getDb(projectDir).select().from(ChapterTable).all()
-    expect(rows.map((row) => row.title)).toEqual(["第1章 夜雨", "第2章 破庙"])
+    const rows = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    expect(rows.map((row) => row.title)).toEqual(["第001章 旧名", "第002章 新名"])
   })
 
-  test("特殊章题原样保留且不占数字章序", async () => {
-    await setupAiBook(["序章", "引子内容。开场白。", "第一章 启程", "清晨出发。山路难行。"].join("\n\n"))
-    const first = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
-    const firstMeta = first.metadata
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "序章", content: "序章\n\n引子内容。\n\n开场白。" , draft_id: String(firstMeta?.draft_id) },
-      toolCtx(),
-    )
-    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
-    const secondMeta = second.metadata
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "模型自拟", content: "第一章 启程\n\n清晨出发。\n\n山路难行。" , draft_id: String(secondMeta?.draft_id) },
-      toolCtx(),
-    )
-    const rows = getDb(projectDir).select().from(ChapterTable).all()
-    expect(rows.map((row) => row.title)).toEqual(["序章", "第1章 启程"])
+  test("序章首章固定第000章 序，尾声番外接连续补零数字序号", async () => {
+    await setupAiBook([
+      "序章", "引子内容。开场白。",
+      "第一章 启程", "清晨出发。山路难行。",
+      "尾声", "故事落幕。",
+      "番外 南方来信", "南方来信正文。",
+    ].join("\n\n"))
+    const titles: string[] = []
+    for (const fallback of ["序", "忽略名", "尾声名", "番外名"]) {
+      const ext = await extractCurrent({ novel_id: NOVEL_ID })
+      await importSplitTools.import_split_commit.execute(
+        { novel_id: NOVEL_ID, title: fallback, content: String(ext.metadata?.chapter_text), draft_id: String(ext.metadata?.draft_id) },
+        toolCtx(),
+      )
+    }
+    const rows = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    for (const row of rows) titles.push(row.title)
+    expect(titles).toEqual(["第000章 序", "第001章 启程", "第002章 尾声", "第003章 番外 南方来信"])
+    expect(rows.every((row) => row.volume_id !== null)).toBe(true)
   })
 
-  test("纯序号存档章题拟名合成并按全书章序重排", async () => {
+  test("纯序号存档章题拟名合成并按全书章序补零重排", async () => {
     await setupAiBook(TEXT_ORDINAL)
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
+    const extract = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = extract.metadata
     expect(metadata?.title_hint).toBe("第三十一章")
-    expect(extract.output).toContain("纯序号章题")
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "夜雨", content: "第三十一章\n\n清晨出发。\n\n山路难行。" , draft_id: String(metadata?.draft_id) },
+    expect(metadata?.require_ai_title).toBe(true)
+    expect(extract.output).toContain("chapter_name")
+    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "夜雨", content: String(metadata?.chapter_text) , draft_id: String(metadata?.draft_id) },
       toolCtx(),
     )
     const [row] = getDb(projectDir).select().from(ChapterTable).all()
-    expect(row?.title).toBe("第1章 夜雨")
+    expect(row?.title).toBe("第001章 夜雨")
   })
 })
 
@@ -915,7 +966,7 @@ describe("import_split 目标书解析（多书项目）", () => {
   }
 
   test("多书项目 + 会话绑定：commit 不传 novel_id 按绑定解析落章", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     addOtherBook()
     bindSession("ses_test", NOVEL_ID)
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
@@ -939,7 +990,7 @@ describe("import_split 目标书解析（多书项目）", () => {
   })
 
   test("extract 落章参数行携带 novel_id", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
     expect(extract.output).toContain("novel_id=" + NOVEL_ID)
   })
@@ -960,28 +1011,29 @@ describe("import_split 全书开头元信息块", () => {
     "清晨出发。山路难行。",
   ].join("\n\n")
 
-  test("元信息并入第一章：不受首章题强边界限制，章题取序章", async () => {
+  test("元信息并入第一章：落为第000章 序，正文首章从第001章起", async () => {
     await setupAiBook(TEXT_PREAMBLE)
     const window = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(window.output).toContain("元信息块")
     expect(window.output).toContain("并入第一章")
 
-    // 章末落在序章正文末（第一章章题前）：旧逻辑强制收在元信息末句（】非句末）被拒
-    const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 5  })
+    const extract = await extractCurrent({ novel_id: NOVEL_ID })
     const metadata = extract.metadata
     expect(metadata?.title_hint).toBe("序章")
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "序章", content: "女神系统\n\n作者：佚名\n\n简介：\n\n他买了一个假古董戒指，没想到竟然是外星系统！\n\n【欢迎参加最刺激的游戏】\n\n序章\n\n黑夜，明月高悬。\n\n三天后。" , draft_id: String(metadata?.draft_id) },
+    expect(String(metadata?.chapter_text)).not.toContain("序章\n")
+    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "序", content: String(metadata?.chapter_text) , draft_id: String(metadata?.draft_id) },
       toolCtx(),
     )
-    // 第二章正常按第一章章题落章，数字章序从 1 起（序章不占号）
-    const second = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 3  })
+    // 第二章正常按第一章章题落章，数字章序从 1 起（序章占 000 不占正文号）
+    const second = await extractCurrent({ novel_id: NOVEL_ID })
     const secondMeta = second.metadata
-    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "模型自拟", content: "第一章 启程\n\n清晨出发。\n\n山路难行。" , draft_id: String(secondMeta?.draft_id) },
+    await importSplitTools.import_split_commit.execute({ novel_id: NOVEL_ID, title: "模型自拟", content: String(secondMeta?.chapter_text) , draft_id: String(secondMeta?.draft_id) },
       toolCtx(),
     )
-    const rows = getDb(projectDir).select().from(ChapterTable).all()
-    expect(rows.map((row) => row.title)).toEqual(["序章", "第1章 启程"])
+    const rows = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all()
+    expect(rows.map((row) => row.title)).toEqual(["第000章 序", "第001章 启程"])
     expect(rows[0]?.content).toContain("作者：佚名")
+    expect(rows[0]?.content).toContain("黑夜，明月高悬。")
   })
 
   test("元信息并入第一章为 forced 模式：系统唯一确定章末为下一章题前一句", async () => {
@@ -1026,7 +1078,7 @@ describe("AI 拆章标题正文边界", () => {
   })
 
   test("cleaner 补写独立章题时落章前移除", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
     const metadata = extract.metadata
     await importSplitTools.import_split_commit.execute({
@@ -1042,7 +1094,7 @@ describe("AI 拆章标题正文边界", () => {
   })
 
   test("cleaner 补写行内章号时只移除新增前缀", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const extract = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 2  })
     const metadata = extract.metadata
     await importSplitTools.import_split_commit.execute({
@@ -1242,72 +1294,91 @@ describe("repair_split_title_blocks", () => {
 })
 
 
-describe("ai-split-draft-protocol 新契约", () => {
-  test("超长章跨窗口：章中延续段不占用下一章章题，按同名续章编排", async () => {
-    const oversize = ["第一章 开始", "他说了一句话。".repeat(650), "第二章 继续", "他继续前行。".repeat(100)].join("\n\n")
-    await setupAiBook(oversize)
+function pickCutInRange(windowOutput: string, min: number, max: number, afterNumber = 0): number {
+  let best: { n: number; distance: number } | null = null
+  for (const line of windowOutput.split("\n")) {
+    const match = /^(\d+)\. .*（累计约 (\d+) 字）$/.exec(line)
+    if (match === null) continue
+    const n = Number(match[1])
+    const words = Number(match[3 - 1])
+    if (n <= afterNumber || words < min || words > max) continue
+    const distance = Math.abs(words - (min + max) / 2)
+    if (best === null || distance < best.distance) best = { n, distance }
+  }
+  if (best === null) throw new Error("窗口内找不到区间切点")
+  return best.n
+}
 
-    // 第一窗：章首窗口，下一章题在约 3850 字处 > 3500，强边界让位（selectable）
+describe("ai-split-draft-protocol 新契约", () => {
+  test("区间模式超长章跨窗口：章中延续段不占用下一章章题，跨章合并剔除中间标题行", async () => {
+    const s = "他说了一句话。"
+    const line40 = s.repeat(40)
+    const oversize = ["第一章 开始", Array.from({ length: 20 }, () => line40).join("\n"), "第二章 继续", Array.from({ length: 20 }, () => line40).join("\n")].join("\n\n")
+    await setupAiBook(oversize, 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
+
     const win1 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(win1.metadata?.boundary_mode).toBe("selectable")
-    const ext1 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 500, segments: [100, 200, 300, 400] })
+    expect(win1.metadata?.skip_cutter).toBe(false)
+    const cut1 = pickCutInRange(win1.output, 2000, 3000)
+    const ext1 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: cut1, segments: [Math.floor(cut1 / 2)] })
     const commit1 = await importSplitTools.import_split_commit.execute(
       { novel_id: NOVEL_ID, draft_id: String(ext1.metadata?.draft_id), title: "开始", content: String(ext1.metadata?.chapter_text) },
       toolCtx(),
     )
     expect(commit1.metadata?.order).toBe(1)
+    expect(commit1.output).toContain("第001章 开始")
 
-    // 第二窗：章中延续段（起点非标题块），窗口内出现「第二章 继续」但不得作为本章章题
+    // 第二窗：起点在第一章中部（非标题块），窗口内出现「第二章 继续」但不得作为本章章题来源
     const win2 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
-    expect(win2.metadata?.boundary_mode).toBe("forced")
-    expect(win2.output).toContain("延续段")
-    const ext2 = await extractCurrent({ novel_id: NOVEL_ID, segments: [50, 100, 140] })
+    expect(win2.metadata?.boundary_mode).toBe("selectable")
+    expect(win2.output).toContain("第二章 继续")
+    expect(win2.output).toContain("当前段起点不在本章标题块")
+    const headingMatch = /【章题】(\d+)\. 第二章 继续/.exec(win2.output)
+    expect(headingMatch).not.toBeNull()
+    const headingSentence = Number(headingMatch?.[1])
+    const cut2 = pickCutInRange(win2.output, 2000, 3000, headingSentence)
+    const ext2 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: cut2 })
     expect(ext2.metadata?.title_hint).toBeNull()
+    expect(String(ext2.metadata?.chapter_text)).not.toContain("第二章")
     const commit2 = await importSplitTools.import_split_commit.execute(
-      { novel_id: NOVEL_ID, draft_id: String(ext2.metadata?.draft_id), title: "开始", content: String(ext2.metadata?.chapter_text) },
+      { novel_id: NOVEL_ID, draft_id: String(ext2.metadata?.draft_id), title: "夜路续行", content: String(ext2.metadata?.chapter_text) },
       toolCtx(),
     )
     expect(commit2.metadata?.order).toBe(2)
-    expect(commit2.metadata?.split_cursor).toBe(oversize.indexOf("第二章 继续"))
-
-    // 第三窗：才是真正的「第二章 继续」
-    const ext3 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 101 })
-    expect(ext3.metadata?.title_hint).toBe("第二章 继续")
-    await importSplitTools.import_split_commit.execute(
-      { novel_id: NOVEL_ID, draft_id: String(ext3.metadata?.draft_id), title: "继续", content: String(ext3.metadata?.chapter_text) },
-      toolCtx(),
-    )
+    expect(commit2.output).toContain("第002章 夜路续行")
     const titles = getDb(projectDir).select().from(ChapterTable).orderBy(ChapterTable.order).all().map((row) => row.title)
-    expect(titles).toEqual(["第1章 开始（1）", "第2章 开始（2）", "第3章 继续"])
+    expect(titles).toEqual(["第001章 开始", "第002章 夜路续行"])
   })
 
-  test("超长章跨多窗口（中间窗口无下一章题）：延续段仍沿用上一章同名续章", async () => {
-    const oversize = ["第一章 开始", "他说了一句话。".repeat(1600), "第二章 继续", "他继续前行。".repeat(100)].join("\n\n")
-    await setupAiBook(oversize)
+  test("区间模式超长章跨多窗口（中间窗口无下一章题）：延续段按 AI 拟名与连续序号落章", async () => {
+    const s = "他说了一句话。"
+    const line40 = s.repeat(40)
+    const oversize = ["第一章 开始", Array.from({ length: 50 }, () => line40).join("\n"), "第二章 继续", Array.from({ length: 3 }, () => line40).join("\n")].join("\n\n")
+    await setupAiBook(oversize, 0, { forceSplitRange: true, minWords: 2000, maxWords: 3000 })
 
     const win1 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(win1.metadata?.boundary_mode).toBe("selectable")
-    const ext1 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 400, segments: [100, 200, 300] })
+    const cut1 = pickCutInRange(win1.output, 2000, 3000)
+    const ext1 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: cut1 })
     await importSplitTools.import_split_commit.execute(
       { novel_id: NOVEL_ID, draft_id: String(ext1.metadata?.draft_id), title: "开始", content: String(ext1.metadata?.chapter_text) },
       toolCtx(),
     )
 
-    // 第二窗：起点在第一章内部，且下一章题仍在 4500 字窗口之外——仍属上一章延续段而非新章起点
     const win2 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     expect(win2.metadata?.boundary_mode).toBe("selectable")
-    expect(win2.output).toContain("当前为上一章延续段")
-    expect(win2.output).not.toContain("本窗口无存档章题")
-    const ext2 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: 400, segments: [100, 200, 300] })
+    expect(win2.output).not.toContain("第二章 继续")
+    expect(win2.output).toContain("当前段起点不在本章标题块")
+    const cut2 = pickCutInRange(win2.output, 2000, 3000)
+    const ext2 = await extractCurrent({ novel_id: NOVEL_ID, end_sentence: cut2 })
     expect(ext2.metadata?.title_hint).toBeNull()
-    expect(ext2.output).toContain("上一章延续段")
     const commit2 = await importSplitTools.import_split_commit.execute(
-      { novel_id: NOVEL_ID, draft_id: String(ext2.metadata?.draft_id), title: "开始", content: String(ext2.metadata?.chapter_text) },
+      { novel_id: NOVEL_ID, draft_id: String(ext2.metadata?.draft_id), title: "雨夜前行", content: String(ext2.metadata?.chapter_text) },
       toolCtx(),
     )
-    expect(commit2.output).toContain("第2章 开始（2）")
+    expect(commit2.output).toContain("第002章 雨夜前行")
     const titles = getDb(projectDir).select({ title: ChapterTable.title }).from(ChapterTable).orderBy(ChapterTable.order).all()
-    expect(titles.map((row) => row.title)).toEqual(["第1章 开始（1）", "第2章 开始（2）"])
+    expect(titles.map((row) => row.title)).toEqual(["第001章 开始", "第002章 雨夜前行"])
   })
 
   test("存档文本哈希：原始字节 content_hash 不同不误判（懒回填），外部改档报 archive_modified", async () => {
@@ -1335,7 +1406,7 @@ describe("ai-split-draft-protocol 新契约", () => {
   })
 
   test("跨书消费草稿被拒绝：会话绑定书籍与草稿所属书籍不一致", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const db = getDb(projectDir)
     db.insert(NovelTable).values({ id: "novel-b", title: "另一本书", genre: "都市", created_at: 1, updated_at: 1, split_mode: "ai" }).run()
     await tagNovelSession("ses_book_b", "novel-b", projectDir)
@@ -1365,7 +1436,7 @@ describe("ai-split-draft-protocol 新契约", () => {
   })
 
   test("并发消费同一游标：仅一个草稿可推进游标，其余明确过期", async () => {
-    await setupAiBook(TEXT_PLAIN)
+    await setupAiBook(TEXT_PLAIN, 0, { forceSplitRange: true, minWords: 5, maxWords: 3000 })
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
     const windowId = String(win.metadata?.window_id)
     const draftA = await extractCurrent({ novel_id: NOVEL_ID, window_id: windowId, end_sentence: 2, segments: [2] })

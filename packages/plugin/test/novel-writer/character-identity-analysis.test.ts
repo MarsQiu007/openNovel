@@ -281,6 +281,7 @@ describe("deduplicate_characters 候选增强与导入收尾对账", () => {
       word_count: 20,
       file_path: archivePath,
       split_cursor: text.length,
+      force_split_range: 0,
       created_at: 1,
       updated_at: 1,
     }).run()

@@ -5,7 +5,7 @@
  * （前文衔接 + 编号句流 + 后文缓冲）；cutter（LLM）只输出组章结论；
  * import_split_extract 对结论做硬校验（章题强边界、句末、引号闭合、单调）并按
  * 原段落 + cutter 分段点重排章文本；cleaner 修复后由 import_split_commit 以修复后
- * 文本落章并推进游标。落章走导入语义：createChapterTx（volume_id null、status
+ * 文本落章并推进游标。落章走导入语义：createChapterTx（volume_id 非空、无卷题归默认「第一卷」、status
  * draft、初始正文直接计字数），不经 write_chapter 的裸写门禁与审批闸门；游标推进
  * 与建章同一事务，重试不重复组章、失败暂停保留游标。
  */
@@ -24,21 +24,15 @@ import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, CharacterTable, RelationshipTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
-import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts, TITLE_SELF_NUMBER } from "./import-split-title.js"
+import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 import { findCharacterPairCandidates } from "../character-identity.js"
 
-/** 句流窗口字数硬上限：目标章上限 3000 字 + 50% 缓冲（design D3）。 */
+/** 默认句流窗口字数基准：区间组章模式下窗口下限 cap，持久化区间 max 更大时自动扩展。 */
 const WINDOW_WORD_CAP = 4500
 /** 后文缓冲字数上限：供 cutter 判断边界后情节走向，不属于本章（design D3）。 */
 const BUFFER_WORD_CAP = 500
-/** 章字数软约束区间（design D1/D3）：提示口径，硬闸门为 HARD 区间。 */
-const SOFT_MIN_WORDS = 2000
-const SOFT_MAX_WORDS = 3000
-/** 章字数硬闸门：软区间 ±500 容差；低于下限仅在后文充足时拒绝（临近结尾允许小章）。 */
-const HARD_MIN_WORDS = 1500
-const HARD_MAX_WORDS = 3500
 
 /** 拆章已有角色名册硬上限（import-continuation-consistency D7）：最多 60 人、约 2000 字。 */
 const ROSTER_MAX_CHARACTERS = 60
@@ -103,6 +97,10 @@ interface SplitContext {
   readonly archive: { readonly word_count: number; readonly archive_text_hash: string | null }
   /** 存档文件 UTF-8 文本的实际 SHA-256（存量书首次读取时懒回填至 archive_text_hash） */
   readonly archiveTextHash: string
+  /** 建书时持久化的拆章参数（novel_archives 行，模型不可篡改） */
+  readonly forceSplitRange: boolean
+  readonly minWords: number
+  readonly maxWords: number
   readonly cursor: number
   readonly text: string
   readonly prefix: number[]
@@ -191,13 +189,34 @@ function buildSentenceUnits(text: string): SplitUnit[] {
   return units
 }
 
+function usesOriginalChapters(context: SplitContext): boolean {
+  return !context.forceSplitRange && context.units.some((unit) => unit.heading && !unit.volumeHeading)
+}
+
 /**
- * 窗口构建（window 与 extract 共用，保证句号语义完全一致）：
- * 从 startIdx 起累计到字数硬上限，至少 1 句；后文缓冲独立计上限。
+ * 窗口范围构建（window 与 extract 共用保证 window_id 一致）：
+ * 原书真实章模式按全书下一标题行前扩展（不受默认 cap 截断），区间组章模式 cap 不小于 maxWords。
  */
-function locateWindow(prefix: number[], units: SplitUnit[], startIdx: number): WindowRange {
-  let endIdx = startIdx
-  while (endIdx + 1 < units.length && prefix[units[endIdx + 1].end] - prefix[units[startIdx].start] <= WINDOW_WORD_CAP) endIdx++
+function locateWindowForPlan(context: SplitContext, startIdx: number): WindowRange {
+  const units = context.units
+  const prefix = context.prefix
+  let endIdx: number
+  if (usesOriginalChapters(context)) {
+    const titleBlock = chapterTitleBlock(context, context.cursor, startIdx)
+    const nextHeadingIdx = units.findIndex((unit, index) => index >= titleBlock.scanStart && unit.heading)
+    endIdx = nextHeadingIdx !== -1 ? nextHeadingIdx - 1 : units.length - 1
+  } else {
+    const cap = Math.max(WINDOW_WORD_CAP, context.maxWords)
+    const expandToMax = context.maxWords > WINDOW_WORD_CAP
+    endIdx = startIdx
+    // 默认窗口不越过 cap 吞入后续单元（保留超大单元警示语义）；maxWords 超默认窗口时扩展至覆盖 maxWords
+    while (endIdx + 1 < units.length) {
+      const currentWords = prefix[units[endIdx].end] - prefix[units[startIdx].start]
+      const nextWords = prefix[units[endIdx + 1].end] - prefix[units[startIdx].start]
+      if (expandToMax ? currentWords >= context.maxWords : nextWords > cap) break
+      endIdx++
+    }
+  }
   let bufferEndIdx = endIdx
   while (bufferEndIdx + 1 < units.length && prefix[units[bufferEndIdx + 1].end] - prefix[units[endIdx].end] <= BUFFER_WORD_CAP) bufferEndIdx++
   return { startIdx, endIdx, bufferEndIdx }
@@ -248,6 +267,9 @@ async function loadSplitContext(novelIdArg: string, directory: string | null | u
     novelId,
     archive: { word_count: archive.word_count, archive_text_hash: archive.archive_text_hash ?? actualHash },
     archiveTextHash: actualHash,
+    forceSplitRange: archive.force_split_range === 1,
+    minWords: archive.split_min_words,
+    maxWords: archive.split_max_words,
     cursor: archive.split_cursor,
     text,
     prefix: buildWordPrefix(text),
@@ -346,22 +368,34 @@ function chapterTitleBlock(context: SplitContext, cursor: number, startIdx: numb
       scanIdx++
     }
   }
-  return { bookStart, headingUnits, chapterHeadingUnit }
+  const scanStart = (bookStart !== null ? bookStart.titleIdx : startIdx) + headingUnits.length
+  return { bookStart, headingUnits, chapterHeadingUnit, scanStart }
 }
 
-interface BoundaryDecision {
-  readonly mode: "forced" | "selectable"
+interface BoundaryDecisionBase {
   readonly titleBlock: ReturnType<typeof chapterTitleBlock>
-  /** 窗口起点是否为本章标题块（false 表示上一超长章的章中延续段） */
+  /** 窗口起点是否为本章标题块（false 表示章中起点段） */
   readonly startsAtHeading: boolean
-  /** 强制章末单元下标与相对窗口句号（selectable 时为 null） */
-  readonly forcedEndIdx: number | null
-  readonly forcedEndSentence: number | null
-  /** 窗口内下一个标题行（属于下一章起点）的相对句号与累计字数 */
-  readonly nextHeadingSentence: number | null
-  readonly nextHeadingWords: number | null
+  readonly chapterNameHint: string | null
+  readonly requireAiTitle: boolean
   readonly hints: ReadonlyArray<string>
 }
+
+type BoundaryDecision =
+  | (BoundaryDecisionBase & {
+      readonly mode: "forced"
+      readonly skipCutter: true
+      readonly forcedEndSentence: number
+      readonly minWords: null
+      readonly maxWords: null
+    })
+  | (BoundaryDecisionBase & {
+      readonly mode: "selectable"
+      readonly skipCutter: false
+      readonly forcedEndSentence: null
+      readonly minWords: number
+      readonly maxWords: number
+    })
 
 const sha256Hex = (value: string): string => createHash("sha256").update(value, "utf8").digest("hex")
 
@@ -369,100 +403,58 @@ const windowIdOf = (novelId: string, archiveTextHash: string, cursor: number, wi
   sha256Hex(JSON.stringify([novelId, archiveTextHash, cursor, windowStart, windowEnd]))
 
 /**
- * 共享边界求解器（design D1）：窗口提示与 extract 校验唯一事实源。
- * 章首窗口在下一章题满足字数硬上限时为 forced（短章豁免仅属原书完整章节）；
- * 章中延续段不占用下一章章题，收束于下一章题前时按上一章同名续章编排。
+ * 共享边界求解器：窗口提示与 extract 校验唯一事实源。
+ * 模式由持久化 forceSplitRange 与存档标题决定（原书真实章 forced 跳过 cutter，否则区间组章 selectable）。
  */
 function resolveChapterBoundary(context: SplitContext, range: WindowRange): BoundaryDecision {
   const titleBlock = chapterTitleBlock(context, context.cursor, range.startIdx)
   const startsAtHeading = context.units[range.startIdx].heading || titleBlock.bookStart !== null
-  let scanStart = range.startIdx + 1
-  while (scanStart <= range.endIdx && context.units[scanStart].heading) scanStart++
-  if (titleBlock.bookStart !== null) scanStart = titleBlock.bookStart.scanStart
+  const chapterHeadingUnit = titleBlock.chapterHeadingUnit
+  const headingMatch = chapterHeadingUnit !== undefined ? matchHeadingLine(chapterHeadingUnit.headingTitle) : null
+  const isPrologue = headingMatch !== null && headingMatch.kind === "chapter" && headingMatch.special === "prologue"
+  const rawNameHint = chapterHeadingUnit !== undefined ? parseChapterName(chapterHeadingUnit.headingTitle) : ""
+  const chapterNameHint = rawNameHint.length > 0 ? rawNameHint : null
 
-  const nextHeadingIdx = context.units.findIndex((unit, index) => index >= scanStart && index <= range.endIdx && unit.heading)
-  const chapterStart = context.units[range.startIdx].start
-  const nextHeadingWords =
-    nextHeadingIdx === -1
-      ? null
-      : context.prefix[context.units[nextHeadingIdx - 1].end] - context.prefix[chapterStart]
-  const nextHeadingSentence = nextHeadingIdx === -1 ? null : nextHeadingIdx - range.startIdx + 1
-  const withinHardCap = nextHeadingIdx !== -1 && nextHeadingWords !== null && nextHeadingWords <= HARD_MAX_WORDS
-
-  if (startsAtHeading) {
-    if (withinHardCap && nextHeadingWords !== null) {
-      const shortHint =
-        nextHeadingWords < HARD_MIN_WORDS
-          ? `下一章题行前约 ${nextHeadingWords} 字，属原书完整短章，不受硬下限 ${HARD_MIN_WORDS} 限制。`
-          : `约 ${nextHeadingWords} 字。`
-      return {
-        mode: "forced",
-        titleBlock,
-        startsAtHeading,
-        forcedEndIdx: nextHeadingIdx - 1,
-        forcedEndSentence: nextHeadingIdx - range.startIdx,
-        nextHeadingSentence,
-        nextHeadingWords,
-        hints: [
-          `本章起于原书标题块，章末由系统强制确定为下一章题行前一句（句号 ${nextHeadingIdx - range.startIdx}，${shortHint}cutter 只需输出章题与章内分段，无需输出 endSentence。`,
-        ],
-      }
-    }
-    const yieldHint =
-      nextHeadingSentence !== null && nextHeadingWords !== null
-        ? [`提示：下一章题行（句号 ${nextHeadingSentence}）距窗口起点约 ${nextHeadingWords} 字，超出单章硬上限 ${HARD_MAX_WORDS}——强边界让位于字数闸门：本区域需分多次收章，章末句按字数区间自选，章题行仍归下一章起点。`]
-        : []
-    return {
-      mode: "selectable",
-      titleBlock,
-      startsAtHeading,
-      forcedEndIdx: null,
-      forcedEndSentence: null,
-      nextHeadingSentence,
-      nextHeadingWords,
-      hints: yieldHint,
-    }
-  }
-
-  // 窗口内无下一章标题行：章首起点（含无章题书新章）由 cutter 依叙事拟名；
-  // 超长章跨多窗口时起点仍在上一章内部，保持 startsAtHeading=false 并提示沿用上一章同名续章
-  if (nextHeadingIdx === -1) {
-    return {
-      mode: "selectable",
-      titleBlock,
-      startsAtHeading,
-      forcedEndIdx: null,
-      forcedEndSentence: null,
-      nextHeadingSentence,
-      nextHeadingWords,
-      hints: startsAtHeading ? [] : ["当前为上一章延续段（非原书新章起点），章题请沿用上一章名字；请在字数硬区间内选择章末句。"],
-    }
-  }
-
-  // 章中延续段：上一章因超长在章中收章后的剩余部分，且窗口内出现下一章标题行
-  if (withinHardCap) {
+  if (usesOriginalChapters(context)) {
+    const windowWordCount = context.prefix[context.units[range.endIdx].end] - context.prefix[context.units[range.startIdx].start]
     return {
       mode: "forced",
+      skipCutter: true,
       titleBlock,
       startsAtHeading,
-      forcedEndIdx: nextHeadingIdx - 1,
-      forcedEndSentence: nextHeadingIdx - range.startIdx,
-      nextHeadingSentence,
-      nextHeadingWords,
+      forcedEndSentence: range.endIdx - range.startIdx + 1,
+      minWords: null,
+      maxWords: null,
+      chapterNameHint: isPrologue ? null : chapterNameHint,
+      requireAiTitle: !isPrologue && chapterNameHint === null,
       hints: [
-        `当前为上一章延续段（非原书新章起点），章末由系统强制确定为下一章题行前一句（句号 ${nextHeadingIdx - range.startIdx}）；本章沿用上一章章题（同名续章），窗口内下一章题行留给下一章，cutter 无需输出 endSentence。`,
+        `原书真实章模式（跳过 cutter 组章器）：章末由系统锁定为下一卷/章题行前一句或全书末尾（区间约 ${windowWordCount} 字），不设字数硬门；无需调用 cutter、无需传 end_sentence。`,
       ],
     }
   }
+
+  const windowLen = range.endIdx - range.startIdx + 1
+  const rangeHints = [
+    `区间组章模式：硬字数区间 [${context.minWords}, ${context.maxWords}] 字（仅切至全书末尾的末章可低于下限，任何章不得超上限）；请选择 endSentence（1-${windowLen} 的合法句末句号）并给出 4-12 字内容名。`,
+    !startsAtHeading
+      ? "当前段起点不在本章标题块（区间切分的中段或延续段）：本章 title 请按本段情节拟新名字，勿采用窗口中部出现的后续章题作为标题。"
+      : chapterNameHint !== null
+        ? `起点原书章题名字参考：「${chapterNameHint}」（落章时执行器自动优先采用原书名字）。`
+        : isPrologue
+          ? "起点为序章类标题块：落章命名由执行器统一编排。"
+          : "起点章题为纯序号或无名：请按本章正文拟 4-12 字内容名。",
+  ]
   return {
     mode: "selectable",
+    skipCutter: false,
     titleBlock,
     startsAtHeading,
-    forcedEndIdx: null,
     forcedEndSentence: null,
-    nextHeadingSentence,
-    nextHeadingWords,
-    hints: ["当前为上一章延续段（非原书新章起点），章题请沿用上一章名字；请在字数硬区间内选择章末句。"],
+    minWords: context.minWords,
+    maxWords: context.maxWords,
+    chapterNameHint,
+    requireAiTitle: chapterNameHint === null && !isPrologue,
+    hints: rangeHints,
   }
 }
 
@@ -479,74 +471,36 @@ function findGoverningVolumeTitle(context: SplitContext, cursor: number): string
   return governing
 }
 
-/** 窗口起点是否为本章标题块起点（与 resolveChapterBoundary 的 startsAtHeading 同一判定）。 */
-function decisionStartsAtHeading(context: SplitContext, startIdx: number): boolean {
-  return context.units[startIdx]?.heading === true || bookStartTitleBlock(context.units, context.cursor) !== null
-}
-
-/** 校验名字部分并统一合成「第N章 名字」：N 为全书连续数字章序；与上一章同名（同一叙事单元连续章）时统一编号（1）（2）…，上一章未编号时回溯归一其章题。 */
-function composeNumberedTitle(
-  name: string,
-  nextNumber: number,
-  previous: { readonly order: number; readonly title: string } | null,
-): { readonly title: string; readonly previousTitle: string | null } {
-  if (previous === null || parseChapterName(previous.title) !== name)
-    return { title: "第" + nextNumber + "章 " + name, previousTitle: null }
-  const suffix = TITLE_SELF_NUMBER.exec(previous.title)
-  if (suffix !== null)
-    return { title: "第" + nextNumber + "章 " + name + "（" + (Number(suffix[1]) + 1) + "）", previousTitle: null }
-  const previousNumber = chapterTitleNumber(previous.title) ?? previous.order
-  return { title: "第" + nextNumber + "章 " + name + "（2）", previousTitle: "第" + previousNumber + "章 " + name + "（1）" }
-}
-
-/** 名字部分硬校验：非空（纯序号拒绝）且不超过 30 字。 */
+/** 名字部分硬校验：非空（纯序号与占位词拒绝）且不超过 30 字。 */
 function requireChapterName(rawTitle: string): string {
   const name = parseChapterName(rawTitle)
-  if (name.length === 0)
-    throw toolFailure("content_rejected", "章题只有序号没有名字：请为本章拟 4-12 字的名字部分（「第N章」序号与同名编号由执行器统一编排），如「雨夜初醒」。")
+  if (name.length === 0 || name === "未命名" || name === "无名")
+    throw toolFailure("content_rejected", "本章无可用原书名字或名字无效：请给出 4-12 字贴内容的名字（不带序号，勿用「未命名」占位）。")
   if (name.length > 30)
     throw toolFailure("content_rejected", "章题名字部分约 " + name.length + " 字超过 30 字上限：请压缩为 4-12 字的简洁名字。")
   return name
 }
 
-/**
- * 拟题书章题统一编排（design D3）：cutter 只给名字，序号与同名编号由执行器统一编排。
- */
-function composeImportTitle(
-  rawTitle: string,
-  nextNumber: number,
-  previous: { readonly order: number; readonly title: string } | null,
-): { readonly title: string; readonly previousTitle: string | null } {
-  return composeNumberedTitle(requireChapterName(rawTitle), nextNumber, previous)
-}
-
-/** 存档章题行是否纯序号（裸数字行或「第N章」无名字）：需要 cutter 拟名后合成。 */
+/** 存档章题行是否纯序号（裸数字行或「第N章」无名字）。 */
 function isPureOrdinalHeading(line: string): boolean {
   return BARE_NUMBER_HEADING.test(line) || parseChapterName(line).length === 0
 }
 
-/**
- * 存档章题落章标题（design D3）：序号一律按全书连续章序以阿拉伯数字重排（原文序号不保留，
- * 章序必须连贯）；名字取存档章题的名字部分，纯序号章题（裸数字/第N章）取 cutter 拟名，
- * cutter 未拟名（仍只给序号）时拒绝；序章/楔子/番外/尾声等特殊章题原样保留，不占数字章序。
- */
-function composeFromArchiveHeading(
-  headingLine: string,
-  cutterTitle: string,
-  nextNumber: number,
-  previous: { readonly order: number; readonly title: string } | null,
-): { readonly title: string; readonly previousTitle: string | null } {
-  const match = matchHeadingLine(headingLine)
-  if (match !== null && match.kind === "chapter" && match.special !== null)
-    return { title: headingLine, previousTitle: null }
-  const archived = parseChapterName(headingLine)
-  if (archived.length > 0) return composeNumberedTitle(archived, nextNumber, previous)
-  const name = parseChapterName(cutterTitle)
-  if (name.length === 0)
-    throw toolFailure("content_rejected", "存档章题为纯序号（" + headingLine + "）：title 请拟 4-12 字名字部分，执行器将按全书连续章序合成「第N章 名字」。")
-  if (name.length > 30)
-    throw toolFailure("content_rejected", "章题名字部分约 " + name.length + " 字超过 30 字上限：请压缩为 4-12 字的简洁名字。")
-  return composeNumberedTitle(name, nextNumber, previous)
+/** 区间内全部标题行相对 baseOffset 的排除范围（extract 与 commit 回退基准共用，保证正文切片严格一致）。 */
+function headingExclusionOffsets(units: readonly SplitUnit[], startIdx: number, endIdx: number, baseOffset: number) {
+  return units
+    .slice(startIdx, endIdx + 1)
+    .filter((unit) => unit.heading)
+    .map((unit) => ({ start: unit.start - baseOffset, end: unit.end - baseOffset }))
+}
+
+/** 唯一落章标题合成：首章序章固定「第000章 序」，其余「第NNN章 名字」三位补零连续序号；有原名用原名，无原名用 AI 名字。 */
+function composeSplitTitle(archivedHeadingLine: string | undefined, aiTitle: string, nextNumber: number, isFirstChapter: boolean): string {
+  const match = archivedHeadingLine !== undefined ? matchHeadingLine(archivedHeadingLine) : null
+  if (isFirstChapter && match !== null && match.kind === "chapter" && match.special === "prologue") return "第000章 序"
+  const archivedName = archivedHeadingLine !== undefined ? parseChapterName(archivedHeadingLine) : ""
+  const name = archivedName.length > 0 ? archivedName : requireChapterName(aiTitle)
+  return "第" + String(nextNumber).padStart(3, "0") + "章 " + name
 }
 
 /** 前文衔接：游标前最多 2 个句流单元的原文（design D3）。 */
@@ -631,7 +585,7 @@ function titleRepairResult(novelId: string, dryRun: boolean, plan: ReturnType<ty
 export const importSplitTools = {
   import_split_window: defineTool({
     description:
-      "AI 拆章第一步：从原文存档的拆章游标处组一个句流窗口（前文衔接 + 编号句流 + 后文缓冲），返回绑定存档版本与游标的 window_id，并由系统判定 forced（强制章末）或 selectable（cutter 选章末）。仅支持以 AI 拆章方式导入的书。",
+      "AI 拆章第一步：按建书持久化参数与存档标题决定原书真实章模式（章末系统锁定、skip_cutter=true、直接提取草稿无需 cutter）或区间组章模式（返回句流窗口供 cutter 按 [min,max] 区间选切点，skip_cutter=false）。尾部纯空标题自动推进游标返回 exhausted。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
     }),
@@ -647,7 +601,19 @@ export const importSplitTools = {
       }
       if (context.units[startIdx].start !== context.cursor)
         throw toolFailure("gate_blocked", "拆章游标与句流单元不对齐（存档文本可能被外部修改），无法继续组章；请重新以 AI 拆章方式导入。", { code: "cursor_misaligned" })
-      const range = locateWindow(context.prefix, context.units, startIdx)
+      if (!context.units.slice(startIdx).some((unit) => !unit.heading)) {
+        getDb(ctx.directory)
+          .update(NovelArchiveTable)
+          .set({ split_cursor: context.text.length, updated_at: Date.now() })
+          .where(and(eq(NovelArchiveTable.novel_id, context.novelId), eq(NovelArchiveTable.split_cursor, context.cursor)))
+          .run()
+        return {
+          title: "import_split_window",
+          output: `游标后仅剩空标题尾，拆章游标已推进至全书末尾。\nexhausted: true\narchive_word_count: ${context.archive.word_count}`,
+          metadata: { novel_id: context.novelId, exhausted: true, archive_word_count: context.archive.word_count },
+        }
+      }
+      const range = locateWindowForPlan(context, startIdx)
       const decision = resolveChapterBoundary(context, range)
       const windowId = windowIdOf(
         context.novelId,
@@ -660,6 +626,48 @@ export const importSplitTools = {
       const remaining = context.prefix[context.text.length] - context.prefix[context.units[range.endIdx].end]
       const nextUnit = range.endIdx + 1 < context.units.length ? context.units[range.endIdx + 1] : undefined
       const nextUnitWordCount = nextUnit === undefined ? 0 : context.prefix[nextUnit.end] - context.prefix[nextUnit.start]
+      const bookStartHint = decision.titleBlock.bookStart
+      if (decision.skipCutter) {
+        const quoteDiagnosis = diagnoseQuotes(context.text)
+        const chapterHintLine = decision.titleBlock.chapterHeadingUnit?.headingTitle
+        return {
+          title: "import_split_window",
+          output: [
+            "boundary_mode: forced（原书真实章模式，跳过 cutter 组章器）",
+            ...decision.hints,
+            ...decision.titleBlock.headingUnits
+              .filter((unit) => unit.volumeHeading)
+              .map((unit) => "【卷题】" + unit.headingTitle + "（分卷信号：本章归属该卷，卷题行不进入正文）"),
+            ...(bookStartHint !== null
+              ? ["全书开头元信息块（句号 1-" + bookStartHint.titleIdx + "）并入第一章：本章章题参考「" + (chapterHintLine ?? context.units[bookStartHint.titleIdx].headingTitle) + "」，标题块行不进入本章正文、不构成内部强边界。"]
+              : []),
+            decision.chapterNameHint !== null
+              ? `原书名字参考：${decision.chapterNameHint}`
+              : decision.requireAiTitle
+                ? "本章无原书名字：cleaner 需产出 4-12 字 chapter_name 内容名。"
+                : "本章标题由执行器统一编排。",
+            `本章区间约 ${windowWordCount} 字（句流 ${range.endIdx - range.startIdx + 1} 句，正文不含标题块）。`,
+            `window_id=${windowId}`,
+            `archive_word_count: ${context.archive.word_count}；remaining_word_count: ${remaining}；exhausted: false`,
+            ...(quoteDiagnosis !== null ? ["⚠ " + quoteDiagnosis] : []),
+          ].join("\n"),
+          metadata: {
+            novel_id: context.novelId,
+            window_id: windowId,
+            boundary_mode: decision.mode,
+            skip_cutter: true,
+            split_mode_kind: "original_chapter",
+            require_ai_title: decision.requireAiTitle,
+            chapter_name_hint: decision.chapterNameHint,
+            window_cursor: context.cursor,
+            sentence_count: range.endIdx - range.startIdx + 1,
+            window_word_count: windowWordCount,
+            archive_word_count: context.archive.word_count,
+            remaining_word_count: remaining,
+            exhausted: false,
+          },
+        }
+      }
       const previousChapter = getDb(ctx.directory)
         .select({ order: ChapterTable.order, title: ChapterTable.title })
         .from(ChapterTable)
@@ -667,8 +675,7 @@ export const importSplitTools = {
         .all()
         .reduce<{ order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
       const lines: string[] = ["【前文衔接】", recentText(context.text, context.units, startIdx)]
-      lines.push("上一章章题：" + (previousChapter === null ? "无（全书第一章）" : previousChapter.title + "（同一叙事单元的连续章请沿用此名字）"))
-      const bookStartHint = decision.titleBlock.bookStart
+      lines.push("上一章章题：" + (previousChapter === null ? "无（全书第一章）" : previousChapter.title))
       if (bookStartHint !== null)
         lines.push("全书开头元信息块（句号 1-" + bookStartHint.titleIdx + "）并入第一章：本章章题取「" + context.units[bookStartHint.titleIdx].headingTitle + "」，该标题行不构成本章强边界。")
       lines.push(...decision.hints)
@@ -694,9 +701,9 @@ export const importSplitTools = {
         "",
         remaining === 0
           ? "提示：窗口已覆盖到全书末尾。"
-          : remaining < SOFT_MIN_WORDS
-            ? "提示：窗口仅约 " + windowWordCount + " 字，低于目标下限 " + SOFT_MIN_WORDS + "；后文仅剩约 " + remaining + " 字，可能临近全书结尾。"
-            : "提示：窗口仅约 " + windowWordCount + " 字，低于目标下限 " + SOFT_MIN_WORDS + "；后文仍有约 " + remaining + " 字，请继续组章。",
+          : remaining < decision.minWords
+            ? "提示：窗口仅约 " + windowWordCount + " 字，低于区间下限 " + decision.minWords + "；后文仅剩约 " + remaining + " 字，可切至全书末尾收尾。"
+            : "提示：窗口仅约 " + windowWordCount + " 字，低于区间下限 " + decision.minWords + "；后文仍有约 " + remaining + " 字，请在 [" + decision.minWords + ", " + decision.maxWords + "] 内选切点。",
       )
       if (remaining > 0 && nextUnitWordCount > WINDOW_WORD_CAP) {
         lines.push("⚠ 存档警示：窗口后的剩余内容包含超大句流单元（约 " + nextUnitWordCount + " 字），可能是句末标点缺失或残留噪声；这不是全书末尾，需继续组章或先修复原文。")
@@ -720,6 +727,10 @@ export const importSplitTools = {
           novel_id: context.novelId,
           window_id: windowId,
           boundary_mode: decision.mode,
+          skip_cutter: false,
+          split_mode_kind: "range",
+          require_ai_title: decision.requireAiTitle,
+          chapter_name_hint: decision.chapterNameHint,
           window_cursor: context.cursor,
           sentence_count: range.endIdx - range.startIdx + 1,
           window_word_count: windowWordCount,
@@ -733,7 +744,7 @@ export const importSplitTools = {
 
   import_split_extract: defineTool({
     description:
-      "AI 拆章第二步：凭 import_split_window 返回的 window_id，对 cutter 的组章结论做硬校验并生成持久草稿 draft_id。forced 模式由系统唯一确定章末（无需也不采用 end_sentence）；selectable 模式须传 end_sentence。",
+      "AI 拆章第二步：凭 import_split_window 返回的 window_id 生成持久草稿 draft_id。原书真实章模式（skip_cutter=true）由系统锁定章末（无需 end_sentence/segments）；区间组章模式须传 cutter 选择的 end_sentence 与 segments 并按建书区间 [min,max] 硬校验字数。",
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
       window_id: Schema.String.annotate({ description: "import_split_window 返回的窗口句柄" }),
@@ -744,7 +755,7 @@ export const importSplitTools = {
       const context = await loadSplitContext(args.novel_id ?? "", ctx.directory, ctx.sessionID)
       const cursor = context.cursor
       const startIdx = alignedStartIdx(context, cursor)
-      const range = locateWindow(context.prefix, context.units, startIdx)
+      const range = locateWindowForPlan(context, startIdx)
       const expectedWindowId = windowIdOf(
         context.novelId,
         context.archiveTextHash,
@@ -757,19 +768,18 @@ export const importSplitTools = {
 
       const decision = resolveChapterBoundary(context, range)
       const windowLen = range.endIdx - range.startIdx + 1
-      const forcedEndSentence = decision.mode === "forced" ? decision.forcedEndSentence : null
-      if (decision.mode === "forced" && forcedEndSentence === null)
-        throw toolFailure("gate_blocked", "强制边界缺少章末句号，请重新执行 import_split_window。", { code: "boundary_invariant" })
-      const endSentence =
-        forcedEndSentence ??
-        (args.end_sentence === undefined
-          ? (() => {
-              throw toolFailure("param_error", "当前窗口为 selectable 模式（无唯一强制章末），必须传入 cutter 选择的 end_sentence（1-" + windowLen + "）。")
-            })()
-          : requireInt(args.end_sentence, "end_sentence", 1, windowLen))
+      let endSentence: number
+      if (decision.skipCutter) {
+        endSentence = decision.forcedEndSentence
+      } else {
+        if (args.end_sentence === undefined)
+          throw toolFailure("param_error", "当前窗口为区间组章模式（需 cutter 选切点），必须传入 end_sentence（1-" + windowLen + "）。")
+        endSentence = requireInt(args.end_sentence, "end_sentence", 1, windowLen)
+      }
+      const segments = args.segments ?? []
       let previousSegment = 0
-      for (const segment of args.segments ?? []) {
-        const value = requireInt(segment, "segments 项", 2, endSentence)
+      for (const segment of segments) {
+        const value = requireInt(segment, "segments 项", decision.skipCutter ? 1 : 2, endSentence)
         if (value <= previousSegment)
           throw toolFailure("param_error", "segments 须严格递增：" + value + " 不大于前值 " + previousSegment)
         previousSegment = value
@@ -790,38 +800,37 @@ export const importSplitTools = {
         throw toolFailure("content_rejected", "章末句硬校验失败：末字符不是句末标点且非行尾完整行，不得在句中收章。")
       const quoteWarning = quoteOpenWarning(context.text, chapterStart, chapterEnd)
       const rawSlice = context.text.slice(chapterStart, chapterEnd)
-      const cutOffsets = (args.segments ?? []).map((segment) => context.units[range.startIdx + segment - 1].start - chapterStart)
+      const endUnitIdx = range.startIdx + endSentence - 1
+      const cutOffsets = segments.map((segment) => context.units[range.startIdx + segment - 1].start - chapterStart)
       const titleBlock = decision.titleBlock
-      const excludedRanges = titleBlock.headingUnits.map((unit) => ({ start: unit.start - chapterStart, end: unit.end - chapterStart }))
+      const excludedRanges = headingExclusionOffsets(context.units, range.startIdx, endUnitIdx, chapterStart)
       const paragraphs = buildParagraphs(rawSlice, cutOffsets, excludedRanges)
       const chapterText = paragraphs.join("\n\n")
       const rawWordCount = countWords(chapterText)
       if (rawWordCount === 0)
         throw toolFailure("content_rejected", "切出的章文本为空，无法组章。")
       const afterChapter = context.prefix[context.text.length] - context.prefix[chapterEnd]
-      if (rawWordCount > HARD_MAX_WORDS)
-        throw toolFailure(
-          "content_rejected",
-          "章字数约 " + rawWordCount + " 超出硬上限 " + HARD_MAX_WORDS + "：请重选更早的章末句（更小的 end_sentence），把超出部分留给下一章。",
-        )
-      // 强制边界（原书完整短章或超长章延续段收束于下一章题前）豁免短章下限；selectable 临近结尾允许小章
-      if (rawWordCount < HARD_MIN_WORDS && afterChapter >= HARD_MIN_WORDS && decision.mode !== "forced")
-        throw toolFailure(
-          "content_rejected",
-          "章字数约 " + rawWordCount + " 低于硬下限 " + HARD_MIN_WORDS + " 且后文仍有约 " + afterChapter + " 字：请重选更晚的章末句（更大的 end_sentence）。",
-        )
-      const softHint =
-        rawWordCount < SOFT_MIN_WORDS
-          ? "章字数约 " + rawWordCount + "，低于软约束下限 " + SOFT_MIN_WORDS + "。"
-          : rawWordCount > SOFT_MAX_WORDS
-            ? "章字数约 " + rawWordCount + "，超出软约束上限 " + SOFT_MAX_WORDS + "：叙事完整性优先。"
-            : "章字数约 " + rawWordCount + "，在软约束区间内。"
+      if (!decision.skipCutter) {
+        if (rawWordCount > decision.maxWords)
+          throw toolFailure(
+            "content_rejected",
+            "章字数约 " + rawWordCount + " 超出区间上限 " + decision.maxWords + "（区间 [" + decision.minWords + ", " + decision.maxWords + "]）：请重选更早的章末句（更小的 end_sentence）。",
+          )
+        if (rawWordCount < decision.minWords && afterChapter > 0)
+          throw toolFailure(
+            "content_rejected",
+            "章字数约 " + rawWordCount + " 低于区间下限 " + decision.minWords + " 且非全书末章（后文仍有约 " + afterChapter + " 字）：请重选更晚的章末句或切至全书末尾收尾。",
+          )
+      }
+      const softHint = decision.skipCutter
+        ? "原书真实章模式：按原书章题边界收束（不设字数硬门）。"
+        : rawWordCount < decision.minWords
+          ? "本章字数约 " + rawWordCount + "（末章小尾低于区间下限 " + decision.minWords + " 已豁免）。"
+          : "章字数约 " + rawWordCount + "，在区间 [" + decision.minWords + ", " + decision.maxWords + "] 内。"
       const startUnit = context.units[range.startIdx]
       const chapterHeadingUnit = titleBlock.chapterHeadingUnit
-      // 章中延续段不采用窗口内下一章的章题，由 cutter 沿用上一章名字编排同名续章
       const titleHint = decision.startsAtHeading ? (chapterHeadingUnit?.headingTitle ?? null) : null
       const governingVolumeTitle = findGoverningVolumeTitle(context, cursor)
-      const segments = args.segments ?? []
       const sourceHash = sha256Hex(chapterText)
       const draftId = sha256Hex(
         JSON.stringify([context.novelId, context.archiveTextHash, cursor, chapterEnd, segments, sourceHash]),
@@ -854,18 +863,16 @@ export const importSplitTools = {
       return {
         title: "import_split_extract",
         output: [
-          "已生成组章草稿 draft_id=" + draftId + "（目标书籍 novel_id=" + context.novelId + "）：约 " + rawWordCount + " 字、" + paragraphs.length + " 段（边界模式 " + decision.mode + "）。",
+          "已生成组章草稿 draft_id=" + draftId + "（目标书籍 novel_id=" + context.novelId + "）：约 " + rawWordCount + " 字、" + paragraphs.length + " 段（模式 " + (decision.skipCutter ? "原书真实章" : "区间组章") + "）。",
           softHint,
           ...(quoteWarning !== null ? [quoteWarning] : []),
           ...(startUnit.volumeHeading ? ["本窗口以卷题「" + startUnit.headingTitle + "」开篇：卷由执行器自动创建并归属本章，卷题行不进入章正文。"] : []),
-          titleHint !== null
-            ? isPureOrdinalHeading(titleHint)
-              ? "存档章题（title_hint）：" + titleHint + "（纯序号章题：title 拟 4-12 字名字部分，执行器将按全书连续章序合成「第N章 名字」）。"
-              : "存档章题（title_hint）：" + titleHint
-            : decision.startsAtHeading
-              ? "本窗口无存档章题，章题由 cutter 拟定（只传 4-12 字名字部分，「第N章」序号与同名编号由执行器统一编排）。"
-              : "本窗口为上一章延续段：commit 的 title 请沿用上一章名字（执行器自动编排同名续章序号）。",
-          "下一步：将章节全文交给 cleaner 单读修复（错字/噪声/段落，保留段落结构），修复后仅以 draft_id、title、content 调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%，超限自动按存档无标题正文回退并记录待补清洗。",
+          decision.requireAiTitle
+            ? "本章无原书名字：cleaner 必须产出 4-12 字贴内容名字作为 chapter_name，commit 的 title 传该 chapter_name。"
+            : titleHint !== null
+              ? "存档章题（title_hint）：" + titleHint + "（落章时系统优先采用原书名字/序章固定题，commit 的 title 传 cleaner 的 chapter_name 即可）。"
+              : "本章标题由执行器按连续数字章序统一编排。",
+          "下一步：将章节全文交给 cleaner 单读修复并产出 chapter_name（错字/噪声/段落，保留段落结构），随后以 draft_id、title（cleaner 的 chapter_name）、content 调用 import_split_commit 落章；commit 校验修复后字数偏差不超过 10%，超限自动按存档无标题正文回退并记录待补清洗。",
           ...(rosterText ? [rosterText] : []),
         ].join("\n"),
         metadata: {
@@ -873,6 +880,9 @@ export const importSplitTools = {
           draft_id: draftId,
           window_id: expectedWindowId,
           boundary_mode: decision.mode,
+          skip_cutter: decision.skipCutter,
+          require_ai_title: decision.requireAiTitle,
+          chapter_name_hint: decision.chapterNameHint,
           window_cursor: cursor,
           end_offset: chapterEnd,
           raw_word_count: rawWordCount,
@@ -891,7 +901,7 @@ export const importSplitTools = {
     args: Schema.Struct({
       novel_id: Schema.optional(Schema.String.annotate({ description: "小说 ID；绑定会话可不传，单书自动解析" })),
       draft_id: Schema.String.annotate({ description: "import_split_extract 返回的草稿句柄" }),
-      title: Schema.String.annotate({ description: "章题：存档章题书以存档章题为准；拟题书或超长章延续段只传 4-12 字名字部分，序号与同名（k）编号由执行器统一编排" }),
+      title: Schema.String.annotate({ description: "名字建议：传 cleaner 的 chapter_name；原书有名字时系统强制用原名、序章固定「第000章 序」，补零连续序号由系统统一编排" }),
       content: Schema.String.annotate({ description: "cleaner 修复后的章正文（保留 extract 返回的段落结构）" }),
       chapter_memory: Schema.optional(chapterMemorySchema).annotate({
         description: "cleaner 同次阅读产出的本章派生记忆（摘要/关键事件/主轴/章末角色状态/档案与文风线索），随落章同事务写入",
@@ -920,12 +930,9 @@ export const importSplitTools = {
 
       const slice = context.text.slice(draft.window_cursor, draft.end_offset)
       const startIdx = context.units.findIndex((unit) => unit.start === draft.window_cursor)
+      const endIdx = context.units.findIndex((unit) => unit.end === draft.end_offset)
       const titleBlock = chapterTitleBlock(context, draft.window_cursor, startIdx)
-      const sourceParagraphs = buildParagraphs(
-        slice,
-        [],
-        titleBlock.headingUnits.map((unit) => ({ start: unit.start - draft.window_cursor, end: unit.end - draft.window_cursor })),
-      )
+      const sourceParagraphs = buildParagraphs(slice, [], headingExclusionOffsets(context.units, startIdx, endIdx, draft.window_cursor))
       const cleanedParagraphs = stripCleanerTitleArtifacts(
         rawContent.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0),
         sourceParagraphs,
@@ -1006,7 +1013,6 @@ export const importSplitTools = {
             created_at: now,
           })
         : null
-      const chapterHeadingUnit = decisionStartsAtHeading(context, startIdx) ? titleBlock.chapterHeadingUnit : undefined
       const governingVolumeTitle = findGoverningVolumeTitle(context, draft.window_cursor)
 
       let memorySaved = false
@@ -1034,27 +1040,18 @@ export const importSplitTools = {
           .from(ChapterTable)
           .where(eq(ChapterTable.novel_id, context.novelId))
           .all()
-        const previous = existing.reduce<{ id: string; order: number; title: string } | null>((max, row) => (row.order > (max?.order ?? 0) ? row : max), null)
-        const nextOrder = (previous?.order ?? 0) + 1
+        const nextOrder = existing.reduce((max, row) => Math.max(max, row.order), 0) + 1
         const nextNumber = existing.reduce((max, row) => Math.max(max, chapterTitleNumber(row.title) ?? 0), 0) + 1
-        const composed =
-          chapterHeadingUnit !== undefined
-            ? composeFromArchiveHeading(chapterHeadingUnit.headingTitle, title, nextNumber, previous)
-            : composeImportTitle(title, nextNumber, previous)
+        const chapterHeadingUnit = titleBlock.chapterHeadingUnit
+        const finalTitle = composeSplitTitle(chapterHeadingUnit?.headingTitle, title, nextNumber, existing.length === 0)
+        const effectiveVolumeTitle = governingVolumeTitle !== null && governingVolumeTitle.trim().length > 0 ? governingVolumeTitle : "第一卷"
         const volumeId =
-          governingVolumeTitle === null
-            ? null
-            : (tx
-                .select({ id: VolumeTable.id })
-                .from(VolumeTable)
-                .where(and(eq(VolumeTable.novel_id, context.novelId), eq(VolumeTable.title, governingVolumeTitle)))
-                .all()[0]?.id ?? createVolumeTx(tx, context.novelId, governingVolumeTitle))
-        if (composed.previousTitle !== null && previous !== null)
-          tx.update(ChapterTable)
-            .set({ title: composed.previousTitle, updated_at: now })
-            .where(eq(ChapterTable.id, previous.id))
-            .run()
-        const id = createChapterTx(tx, context.novelId, composed.title, nextOrder, volumeId, content, splitCleaningPending)
+          tx
+            .select({ id: VolumeTable.id })
+            .from(VolumeTable)
+            .where(and(eq(VolumeTable.novel_id, context.novelId), eq(VolumeTable.title, effectiveVolumeTitle)))
+            .all()[0]?.id ?? createVolumeTx(tx, context.novelId, effectiveVolumeTitle)
+        const id = createChapterTx(tx, context.novelId, finalTitle, nextOrder, volumeId, content, splitCleaningPending)
         const memory = args.chapter_memory === undefined ? null : normalizeChapterMemory(args.chapter_memory, content)
         if (memory !== null) {
           persistChapterMemoryTx(tx, {
@@ -1083,7 +1080,7 @@ export const importSplitTools = {
             ),
           )
           .run()
-        return { id, title: composed.title, renumbered: composed.previousTitle !== null, volumeId, volumeTitle: governingVolumeTitle }
+        return { id, title: finalTitle, volumeId, volumeTitle: effectiveVolumeTitle }
       })
       await scanReferences(db, context.novelId, "chapter", chapter.id, "content", content)
       const [row] = db
@@ -1098,9 +1095,7 @@ export const importSplitTools = {
       return {
         title: "import_split_commit",
         output: [
-          "第 " + (row?.order ?? "?") + " 章已创建（draft）：" + chapter.title + "，约 " + wordCount + " 字" +
-            (chapter.volumeTitle !== null ? "，归属卷「" + chapter.volumeTitle + "」" : "") + "。" +
-            (chapter.renumbered ? "上一章与本章同名，已统一编号为（1）（2）。" : ""),
+          "第 " + (row?.order ?? "?") + " 章已创建（draft）：" + chapter.title + "，约 " + wordCount + " 字，归属卷「" + chapter.volumeTitle + "」。",
           "拆章游标推进至 " + draft.end_offset + "，剩余约 " + remaining + " 字" + (remaining === 0 ? "，全书组章完成。" : "。"),
           ...(quoteWarning !== null ? [quoteWarning] : []),
           ...(fallbackWarning !== null ? [fallbackWarning] : []),
@@ -1122,7 +1117,6 @@ export const importSplitTools = {
       }
     },
   }),
-
 
   save_chapter_memory: defineTool({
     description:

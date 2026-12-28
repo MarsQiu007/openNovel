@@ -15,7 +15,8 @@ describe("director AI 拆章编排指令（任务 4.5）", () => {
     expect(prompt).toContain("## AI 拆章（工作队列）")
     expect(prompt).toContain("共 N+1")
     expect(prompt).toContain("archive_word_count")
-    expect(prompt).toContain("除以 2500")
+    expect(prompt).not.toContain("除以 2500")
+    expect(prompt).toContain("skip_cutter")
   })
 
   test("逐章五步闭环：组章 → 清洗 → 设定入库 → 落章 → 技法入库", () => {

@@ -326,6 +326,9 @@ describe("9.2 拆章角色名册与同指归并", () => {
       word_count: countWords(text),
       file_path: archivePath,
       split_cursor: 0,
+      force_split_range: 1,
+      split_min_words: 2000,
+      split_max_words: 3000,
       created_at: 1,
       updated_at: 1,
     }).run()

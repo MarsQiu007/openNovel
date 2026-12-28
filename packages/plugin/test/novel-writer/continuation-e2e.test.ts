@@ -79,6 +79,7 @@ beforeEach(() => {
     word_count: countWords(sourceText),
     file_path: ARCHIVE_PATH,
     split_cursor: 0,
+    force_split_range: 0,
   }).run()
   db.insert(CharacterTable).values([
     { id: "char-shen", novel_id: NOVEL_ID, name: "沈青梧", role: "主角", description: "佩剑的独行剑客" },

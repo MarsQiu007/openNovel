@@ -45,6 +45,7 @@ beforeEach(() => {
       word_count: countWords(TEXT),
       file_path: ARCHIVE_PATH,
       split_cursor: 0,
+      force_split_range: 0,
       created_at: 1,
       updated_at: 1,
     })
@@ -114,6 +115,7 @@ describe("导入落章与整理落库派生记忆", () => {
     const ctx = createToolContext(projectDir)
     const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, ctx)
     const winMeta = win.metadata as Record<string, unknown>
+    expect(win.metadata?.skip_cutter).toBe(true)
     const extracted = await importSplitTools.import_split_extract.execute(
       { novel_id: NOVEL_ID, window_id: String(winMeta.window_id), end_sentence: 2, segments: [2] },
       ctx,

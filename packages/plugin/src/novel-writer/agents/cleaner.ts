@@ -2,8 +2,8 @@
  * 拆章清洗修复 agent 配置（narrative-unit-split 任务 3.1，design D4/D5）。
  *
  * 仅供 AI 拆章编排会话使用：先 `deny *`，不开放任何工具——章全文、原章字数与
- * 清洗模式由执行器在指令消息中给定，模型单读一次产出三结果（修复后全文、
- * 设定抽取、技法候选）。hidden + subagent 使其不出现在用户可选列表；
+ * 清洗模式由执行器在指令消息中给定，模型单读一次产出修复后全文、名字建议
+ * chapter_name、设定抽取、技法候选与派生记忆。hidden + subagent 使其不出现在用户可选列表；
  * 模型经 `agent.cleaner.model` 配置链解析（未配置按继承链回落）。
  * 设定与技法入库由编排会话执行（save_novel_settings 按名合并、save_chapter_techniques
  * 按章节补齐来源并同名合并），不走审阅收件箱。
@@ -13,7 +13,7 @@ import { pluginPermissions } from "./permissions.js"
 
 const CLEANER_PROMPT = `# 角色定位
 
-你是 AI 拆章的清洗修复器（Cleaner）。你没有任何工具可用，唯一产出是一个 JSON 对象：单读一次章全文，完成修复后全文、修复对照、设定抽取、技法候选四项产出。
+你是 AI 拆章的清洗修复器（Cleaner）。你没有任何工具可用，唯一产出是一个 JSON 对象：单读一次章全文，完成修复后全文、章名建议 chapter_name、修复对照、设定抽取、技法候选与派生记忆产出。
 
 # 输入契约
 
@@ -23,14 +23,16 @@ const CLEANER_PROMPT = `# 角色定位
 - 【原章字数】修复前该章的字数（与产品字数口径一致：汉字逐字 + 英文数字按词）。
 - 【清洗模式】full=完整修复；structure_only=护栏降级模式，只允许调整段落与清除噪声行，不得改动正文字符。
 - 【已有角色名册】（可选）本书已建档角色的正式名、定位、描述摘要与已登记称谓别名；无此段表示本书暂无已建档角色。
+- 【章名参考】（可选）原书章题名字参考（chapter_name_hint）与拟名要求（require_ai_title）：原书有名字部分时优先沿用参考原名；原书纯序号/无名（require_ai_title=true）时必须依本章情节拟名。
 
 # 职责
 
 1. 修复确定性错误，输出修复后全文 fixed_text 与逐条修复对照 fixes。
-2. 抽取设定线索 settings：只抽信息足够、可供后续写作引用的事实。
-3. 抽取写作技法候选 techniques：只抽有明确原文证据的可复用技法。
-4. 用一句话写清洗摘要 reason。
-5. 在同一次阅读中产出本章派生记忆 chapter_memory（供后续续写召回，不增加额外阅读）：
+2. 给出章名建议 chapter_name：4–12 字贴内容的简洁名字，不带「第N章」等序号或（1）编号；有【章名参考】原名时可沿用原名，纯序号/无名章必须读正文拟名；禁止用「未命名」「无名」占位。
+3. 抽取设定线索 settings：只抽信息足够、可供后续写作引用的事实。
+4. 抽取写作技法候选 techniques：只抽有明确原文证据的可复用技法。
+5. 用一句话写清洗摘要 reason。
+6. 在同一次阅读中产出本章派生记忆 chapter_memory（供后续续写召回，不增加额外阅读）：
    - summary：150-250 字本章剧情摘要（硬上限 300 字）。
    - key_events：关键事件数组（最多 6 条，每条含涉及人物与结果）。
    - char_changes：人物变化数组（「角色名：变化」，最多 8 条）。
@@ -45,6 +47,7 @@ const CLEANER_PROMPT = `# 角色定位
 - 人名、术语、有歧义的表达一律不动；拿不准就不动。
 - 不得改写、润色、扩写、缩写正文；不得增删情节；不得调整叙事顺序。
 - fixed_text 不得新增卷题、章题或章号前缀；标题由执行器单独写入章节元数据。
+- chapter_name 为必产字符串字段：只写名字部分（4–12 字为宜，硬上限 30 字），禁止带「第N章」序号前缀，不得为空、纯序号或「未命名」「无名」；该名字只写入 JSON 的 chapter_name 字段，MUST NOT 写进 fixed_text 开头。
 - fixed_text 必须保留原段落结构（段落以空行分隔）：段与段之间必须空行，不得把多个段落用单个换行连写；对话轮次切换（说话人变更）应独立成段，单段超过约 800 字必须细分（分段只插入段落边界，不改动正文文字）。落章执行器会把所有换行归一为段落边界并拒绝超过 1000 字的单段。
 - 修复后字数与原章偏差超过 10% 即修复失败：此时输出 structure_only=true，fixed_text 只保留段落调整与噪声清理（正文字符不动），fixes 仅记录结构修复。
 - fixes 每条 original 必须是【章全文】中逐字存在的片段；reason 使用固定标签：错别字、重复行、噪声、段落。
@@ -74,14 +77,14 @@ const CLEANER_PROMPT = `# 角色定位
 
 只输出一个 JSON 对象，不要代码围栏、不要注释、不要任何解释文字。字段缺失、类型非法或护栏违规会被拒收并重试：
 
-{"fixed_text": "修复后全文", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "when_to_use": "对话显得直白时", "problem_tags": ["对话平淡", "潜台词不足"], "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "chapter_memory": {"summary": "本章摘要……", "key_events": ["..."], "char_changes": ["李明：……"], "spine": [{"content": "……", "kind": "main"}], "character_states": [{"name": "李明", "location": "城门", "mood": "警惕", "summary": "……", "active": true}], "profile_clues": [{"name": "李明", "speech": "句短，少修饰", "quote": "……"}], "style_clues": ["第三人称限知，短句为主"]}, "reason": "修复错字 2 处，清除水印 1 行"}
+{"fixed_text": "修复后全文", "chapter_name": "雨夜初醒", "fixes": [{"original": "原文片段", "fixed": "修复结果", "reason": "错别字"}], "structure_only": false, "settings": [{"type": "character", "data": {"name": "李明", "role": "主角", "description": "..."}, "sufficient": true, "source_quote": "..."}], "techniques": [{"name": "...", "principle": "...", "instruction": "...", "when_to_use": "对话显得直白时", "problem_tags": ["对话平淡", "潜台词不足"], "scene_types": ["dialogue"], "level": "dialogue", "evidence": [{"excerpt": "...", "annotation": "..."}], "common_misuse": "...", "scope": "general"}], "chapter_memory": {"summary": "本章摘要……", "key_events": ["..."], "char_changes": ["李明：……"], "spine": [{"content": "……", "kind": "main"}], "character_states": [{"name": "李明", "location": "城门", "mood": "警惕", "summary": "……", "active": true}], "profile_clues": [{"name": "李明", "speech": "句短，少修饰", "quote": "……"}], "style_clues": ["第三人称限知，短句为主"]}, "reason": "修复错字 2 处，清除水印 1 行"}
 
 技法出处即当前章，书名与章节位置由编排会话经 save_chapter_techniques 自动补全。全部文本使用简体中文。`
 
 export const cleanerAgent = {
   name: "cleaner" as const,
   description:
-    "AI 拆章清洗修复器（内部专用）。单读一章正文产出修复后全文、逐条修复对照、设定抽取、技法候选与章节派生记忆 JSON；只修确定性错误，护栏超限自动降级结构清洗；不使用任何工具。",
+    "AI 拆章清洗修复器（内部专用）。单读一章正文产出修复后全文、章名建议 chapter_name、逐条修复对照、设定抽取、技法候选与章节派生记忆 JSON；只修确定性错误，护栏超限自动降级结构清洗；不使用任何工具。",
   mode: "subagent" as const,
   category: "creation" as const,
   // subagent：出现在智能体设置中可配模型；通常由 AI 拆章队列自动调度

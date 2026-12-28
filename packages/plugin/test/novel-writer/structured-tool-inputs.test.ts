@@ -448,7 +448,7 @@ describe("章节技法批量入库（save_chapter_techniques）", () => {
     mkdirSync(join(projectDir, ".opennovel", "sources"), { recursive: true })
     writeFileSync(join(projectDir, archivePath), archiveText, "utf8")
     const hash = createHash("sha256").update(archiveText, "utf8").digest("hex")
-    db.insert(NovelArchiveTable).values({ id: "arc-1", novel_id: NOVEL_ID, content_hash: hash, archive_text_hash: hash, encoding: "utf-8", word_count: 100, file_path: archivePath, split_cursor: archiveText.length, created_at: 1, updated_at: 1 }).run()
+    db.insert(NovelArchiveTable).values({ id: "arc-1", novel_id: NOVEL_ID, content_hash: hash, archive_text_hash: hash, encoding: "utf-8", word_count: 100, file_path: archivePath, split_cursor: archiveText.length, force_split_range: 0, created_at: 1, updated_at: 1 }).run()
     db.insert(NovelSplitDraftTable).values({
       id: "draft-1",
       novel_id: NOVEL_ID,

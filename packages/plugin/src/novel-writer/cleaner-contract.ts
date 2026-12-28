@@ -8,6 +8,7 @@
  */
 import { countWords } from "@opennovel-ai/schema/schema"
 import { normalizeChapterMemory, type ChapterMemory } from "./chapter-memory.js"
+import { parseChapterName } from "./tools/import-split-title.js"
 
 /** 修复后章字数与原章偏差硬上限（design D4）：超限拒绝本次修复，降级结构清洗。 */
 export const CLEAN_WORD_DEVIATION = 0.1
@@ -58,6 +59,8 @@ export interface CleanerOutput {
   readonly techniques: readonly CleanerTechnique[]
   /** 单章派生记忆：缺失或非法时为 null（不阻塞清洗落章，留待升级补建） */
   readonly chapterMemory: ChapterMemory | null
+  /** 名字部分（已剥序号）；缺失/空白/占位词且未强制要求时为 null */
+  readonly chapterName: string | null
   readonly reason: string
 }
 
@@ -68,6 +71,8 @@ export interface CleanerParseInput {
   readonly chapterText: string
   /** 清洗模式：编排降级重跑时传 structure_only */
   readonly mode: "full" | "structure_only"
+  /** 原书无名字（require_ai_title）时置 true：强制要求有效 chapter_name */
+  readonly requireTitle?: boolean
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -186,5 +191,22 @@ export function parseCleanerOutput(raw: string, input: CleanerParseInput): Clean
   })
   const reason = parsed.reason === undefined ? "" : requireString(parsed.reason, "reason", true)
   const chapterMemory = normalizeChapterMemory(parsed.chapter_memory, fixedText)
-  return { fixedText, fixes, structureOnly, settings, techniques, chapterMemory, reason }
+  const chapterName = parseChapterNameField(parsed.chapter_name, input.requireTitle === true)
+  return { fixedText, fixes, structureOnly, settings, techniques, chapterMemory, chapterName, reason }
+}
+
+function parseChapterNameField(value: unknown, requireTitle: boolean): string | null {
+  if (value === undefined || value === null) {
+    if (requireTitle) throw new Error("chapter_name 缺失或为空：请给出 4-12 字贴内容的名字（不带序号）")
+    return null
+  }
+  if (typeof value !== "string") throw new Error("chapter_name 必须是字符串")
+  const name = parseChapterName(value)
+  if (name.length === 0 || name === "未命名" || name === "无名") {
+    if (requireTitle) throw new Error("chapter_name 无效（空、纯序号或占位词「未命名」「无名」）：请给出 4-12 字贴内容的名字")
+    return null
+  }
+  if (name.length > 30)
+    throw new Error("chapter_name 名字部分约 " + name.length + " 字超过 30 字上限：请压缩为 4-12 字的简洁名字")
+  return name
 }
