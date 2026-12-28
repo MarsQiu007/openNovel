@@ -83,6 +83,7 @@ export default function NovelImportWizard() {
   const [splitRange, setSplitRange] = createSignal(DEFAULT_SPLIT_RANGE)
   /** 拆章方式（narrative-unit-split）：fast=脚本拆章（现状） | ai=AI 逐章组章 */
   const [splitMode, setSplitMode] = createSignal<"fast" | "ai">("fast")
+  const [forceSplitRange, setForceSplitRange] = createSignal(false)
   const [preview, setPreview] = createSignal<NovelImportPreview | null>(null)
   const [title, setTitle] = createSignal("")
   const [report, setReport] = createSignal<NovelImportReport | null>(null)
@@ -125,6 +126,7 @@ export default function NovelImportWizard() {
       setFallbackFixedLength(false)
       setSplitRange(DEFAULT_SPLIT_RANGE)
       setSplitMode("fast")
+      setForceSplitRange(false)
     } catch {
       showToast({ variant: "error", title: language.t("common.requestFailed") })
     }
@@ -133,7 +135,7 @@ export default function NovelImportWizard() {
   async function parse() {
     const current = file()
     if (!current || analyzeImport.isPending) return
-    if (fallbackFixedLength() && !isValidSplitRange(splitRange())) {
+    if ((fallbackFixedLength() || (splitMode() === "ai" && forceSplitRange())) && !isValidSplitRange(splitRange())) {
       showToast({ variant: "error", title: language.t("novel.import.splitRangeInvalid") })
       return
     }
@@ -143,6 +145,7 @@ export default function NovelImportWizard() {
       fallbackFixedLength: fallbackFixedLength(),
       splitRange: splitRange(),
       splitMode: splitMode(),
+      forceSplitRange: forceSplitRange(),
     })
     try {
       const result = await analyzeImport.mutateAsync(sourceInput)
@@ -170,6 +173,7 @@ export default function NovelImportWizard() {
       fallbackFixedLength: fallbackFixedLength(),
       splitRange: splitRange(),
       splitMode: splitMode(),
+      forceSplitRange: forceSplitRange(),
     })
     try {
       const result = await applyImport.mutateAsync({
@@ -239,7 +243,13 @@ export default function NovelImportWizard() {
         novel,
         bindSession,
         novelID: novelId,
-        prompt: buildAiSplitPrompt({ novelID: novelId, title: bookTitle, estimatedChapters }),
+        prompt: buildAiSplitPrompt({
+          novelID: novelId,
+          title: bookTitle,
+          estimatedChapters,
+          forceSplitRange: forceSplitRange(),
+          splitRange: splitRange(),
+        }),
       })
       setAiSplitSessionID(sessionID)
       setAiSplitState("running")
@@ -252,6 +262,50 @@ export default function NovelImportWizard() {
     } finally {
       setTidyPending(false)
     }
+  }
+
+  function renderForceSplitControls() {
+    return (
+      <div class="flex flex-col gap-2">
+        <Switch
+          checked={forceSplitRange()}
+          onChange={(checked: boolean) => {
+            setForceSplitRange(checked)
+            if (preview() !== null) void parse()
+          }}
+        >
+          {language.t("novel.import.forceSplitRange")}
+        </Switch>
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-v2-text-text-muted">{language.t("novel.import.splitRangeLabel")}</span>
+          <TextInputV2
+            type="number"
+            numeric
+            class="w-24"
+            aria-label={language.t("novel.import.splitRangeLabel")}
+            value={String(splitRange().min)}
+            disabled={!forceSplitRange()}
+            onInput={(e) => setSplitRange({ ...splitRange(), min: Number(e.currentTarget.value) })}
+            onBlur={() => {
+              if (forceSplitRange() && preview() !== null) void parse()
+            }}
+          />
+          <span class="text-xs text-v2-text-text-muted">—</span>
+          <TextInputV2
+            type="number"
+            numeric
+            class="w-24"
+            aria-label={language.t("novel.import.splitRangeLabel")}
+            value={String(splitRange().max)}
+            disabled={!forceSplitRange()}
+            onInput={(e) => setSplitRange({ ...splitRange(), max: Number(e.currentTarget.value) })}
+            onBlur={() => {
+              if (forceSplitRange() && preview() !== null) void parse()
+            }}
+          />
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -344,7 +398,10 @@ export default function NovelImportWizard() {
               </select>
             </FieldV2>
             <Show when={splitMode() === "ai"}>
-              <p class="text-xs text-v2-text-text-muted">{language.t("novel.import.splitModeHint")}</p>
+              <div class="flex flex-col gap-3 p-3 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-02">
+                <p class="text-xs text-v2-text-text-muted">{language.t("novel.import.chapterFirstHint")}</p>
+                {renderForceSplitControls()}
+              </div>
             </Show>
           </div>
         </Show>
@@ -403,12 +460,14 @@ export default function NovelImportWizard() {
               </div>
             </Show>
 
-            {/* AI 拆章估算卡片：章数/调用量/token 量级，非最终章数 */}
+            {/* AI 拆章估算卡片：章数/调用量/token 量级，非最终章数；附强制字数范围开关 */}
             <Show when={isAi()}>
-              <div class="flex flex-col gap-2 p-4 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-02">
+              <div class="flex flex-col gap-3 p-4 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-02">
                 <div class="text-sm font-medium text-v2-text-text-base">
                   {language.t("novel.import.aiEstimate.title")}
                 </div>
+                <p class="text-xs text-v2-text-text-muted">{language.t("novel.import.chapterFirstHint")}</p>
+                {renderForceSplitControls()}
                 <div class="flex items-center justify-between text-sm">
                   <span class="text-v2-text-text-muted">{language.t("novel.import.aiEstimate.chapters")}</span>
                   <span class="text-v2-text-text-base">{preview()?.aiEstimate?.estimatedChapters ?? 0}</span>

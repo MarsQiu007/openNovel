@@ -1414,6 +1414,8 @@ export const dict = {
   "novel.import.splitMode.fast": "Fast split (script)",
   "novel.import.splitMode.ai": "AI split",
   "novel.import.splitModeHint": "AI split: archives the original book, skips script splitting at import, and lets AI form chapters by narrative unit, auto-clean and store settings.",
+  "novel.import.forceSplitRange": "Force split by word count range",
+  "novel.import.chapterFirstHint": "By default splits by original chapter titles (AI names untitled chapters). Check above to force splitting by word count range.",
   "novel.import.aiEstimate.title": "AI split estimate",
   "novel.import.aiEstimate.chapters": "Estimated chapters",
   "novel.import.aiEstimate.llmCalls": "Estimated LLM calls",

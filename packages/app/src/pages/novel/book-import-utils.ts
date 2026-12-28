@@ -24,19 +24,24 @@ export function importFilenameToTitle(filename: string): string {
  * 持久化推进、断点续跑、挂起恢复；各阶段产出走既有审阅/入库闭环
  * （错别字建议只汇报、设定候选进审阅收件箱、技法 unverified 入库）。
  */
-/** AI 拆章建队指令（narrative-unit-split）：director 按预估章数建 N+1 队列并逐章组章推进。 */
+/** AI 拆章建队指令（ai-split-title-first）：director 按预估参考章数建 N+1 队列，路线按建书持久化参数由系统分流。 */
 export function buildAiSplitPrompt(input: {
   novelID: string
   title: string
   estimatedChapters: number
+  forceSplitRange?: boolean
+  splitRange?: { min: number; max: number }
 }) {
+  const rangeDesc = input.forceSplitRange
+    ? `强制按字数范围拆章（[${input.splitRange?.min ?? 2000}, ${input.splitRange?.max ?? 3000}] 字硬区间生效）`
+    : "优先按原书真实章题拆分（原书无原书章题时由系统按区间组章兜底）"
   return [
     `小说 ID：${input.novelID}`,
     "",
     `《${input.title}》以 AI 拆章方式导入完成（整书原文已存档，当前无正文章节），请执行 AI 拆章编排（工作队列流程）：`,
-    `1. 用 list_chapters 核对该书当前无正文章节；按预估章数 ${input.estimatedChapters} 声明「AI 组章」单元，收尾「简介与汇总」单元一个，调用 workrun(action="create", goal=?, items=[...]) 建队；`,
-    "2. 逐章推进：claim 领取单元 → 用拆章工具从存档游标处取句流窗口并 dispatch @cutter 组章（章末句/章题/章内分段点）→ 执行器校验落章并推进游标 → dispatch @cleaner 单读全章产出修复后全文、设定与技法 → 修复后文本直写该章、设定自动入库合并、技法按学习口径入库 → complete_item 并 progress 记录（含修复对照与设定入库轨迹）；",
-    "3. 只有拆章工具明确返回游标耗尽（remaining_word_count=0 / exhausted=true）时才可把剩余单元跳过；预估不足时由收尾单元继续组章至游标到底，再生成书籍简介（update_novel）与全书汇总（预估/实际章数偏差、修复对照统计、设定入库与合并清单），最后 finish。",
+    `1. 用 list_chapters 核对该书当前无正文章节；预估参考章数约 ${input.estimatedChapters}（仅作建队工作跟踪参考，路线由系统按建书参数决定）；按预估章数声明「AI 组章」单元（约 ${input.estimatedChapters} 个）与收尾「简介与汇总」单元一个，共 N+1，调用 workrun(action="create", goal=?, items=[...]) 建队；`,
+    `2. 拆章路线已由建书参数固定（${rangeDesc}），MUST NOT 自行切换：逐章 claim 后先调 import_split_window 取窗并按 skip_cutter 分流——skip_cutter=true（原书真实章模式）禁止 dispatch @cutter，直接 import_split_extract（只传 window_id）→ dispatch @cleaner 单读清洗并产出 chapter_name；skip_cutter=false（区间组章模式）dispatch @cutter 按窗口 [min, max] 区间选 end_sentence → import_split_extract（window_id、end_sentence、segments）→ dispatch @cleaner 单读清洗并产出 chapter_name；随后设定经 save_novel_settings 先自动入库合并，再调 import_split_commit（title 传 cleaner 的 chapter_name，content 传 fixed_text，执行器优先用原书名、统一补零连续章号并归卷）落章推进游标，技法按学习口径入库，complete_item 并 progress 记录；`,
+    "3. 只有拆章工具明确返回游标耗尽（remaining_word_count=0 / exhausted=true）时才可把剩余单元跳过；预估不足时由收尾单元继续组章至游标到底，再调 import_split_finalize 落库书籍简介与类型并输出全书汇总（预估/实际章数偏差、修复对照统计、设定入库与合并清单），最后 finish。",
     "",
     "约束：",
     "- 单章组章/清洗失败最多重试 2 次，连续 5 章失败暂停队列并提示检查 cutter/cleaner 模型配置；MUST NOT 静默改用脚本拆分；",

@@ -1376,6 +1376,8 @@ export const dict = {
   "novel.import.splitMode.fast": "快速拆章（腳本）",
   "novel.import.splitMode.ai": "AI 拆章",
   "novel.import.splitModeHint": "AI 拆章：存檔原書，匯入不做腳本拆章，由 AI 按敘事單元逐章組章、自動清洗並入庫設定。",
+  "novel.import.forceSplitRange": "強制按字數範圍拆章",
+  "novel.import.chapterFirstHint": "預設優先按原書章題分章（無章節名由 AI 擬定），勾選後可按字數範圍強制切分。",
   "novel.import.aiEstimate.title": "AI 拆章預估",
   "novel.import.aiEstimate.chapters": "預估章節數",
   "novel.import.aiEstimate.llmCalls": "預估 LLM 呼叫次數",

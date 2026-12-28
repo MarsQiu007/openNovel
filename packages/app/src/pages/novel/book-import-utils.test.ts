@@ -78,6 +78,19 @@ describe("buildAiSplitPrompt", () => {
     expect(prompt).toContain("@cleaner")
   })
 
+  test("路线按 forceSplitRange 说明且不含固定 2500 折算，按 skip_cutter 分流", () => {
+    const plain = buildAiSplitPrompt({ novelID: "nv-1", title: "测试书", estimatedChapters: 12, forceSplitRange: false })
+    expect(plain).not.toContain("2500")
+    expect(plain).toContain("优先按原书真实章题拆分")
+    expect(plain).toContain("skip_cutter=true")
+    expect(plain).toContain("chapter_name")
+
+    const forced = buildAiSplitPrompt({ novelID: "nv-1", title: "测试书", estimatedChapters: 12, forceSplitRange: true, splitRange: { min: 1800, max: 2800 } })
+    expect(forced).toContain("强制按字数范围拆章")
+    expect(forced).toContain("1800")
+    expect(forced).toContain("2800")
+  })
+
   test("约束覆盖失败暂停、清洗护栏与设定自动入库", () => {
     const prompt = buildAiSplitPrompt({ novelID: "nv-1", title: "测试书", estimatedChapters: 3 })
     expect(prompt).toContain("MUST NOT 静默改用脚本拆分")

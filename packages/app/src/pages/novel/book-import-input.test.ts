@@ -4,9 +4,9 @@ import { DEFAULT_SPLIT_RANGE, canConfirmImport, importSourceInput, isValidSplitR
 const file = { name: "book.txt", dataUrl: "data:text/plain;base64,dGV4dA==" }
 
 describe("书籍导入解析输入", () => {
-  test("analyze 携带兜底分章开关与字数范围", () => {
+  test("analyze 携带兜底分章开关与字数范围，fast 模式不携带 forceSplitRange", () => {
     expect(
-      importSourceInput(file, { cleanEnabled: true, encoding: "auto", fallbackFixedLength: true, splitRange: { min: 2000, max: 3000 } }),
+      importSourceInput(file, { cleanEnabled: true, encoding: "auto", fallbackFixedLength: true, splitRange: { min: 2000, max: 3000 }, forceSplitRange: true }),
     ).toEqual({
       dataUrl: file.dataUrl,
       filename: file.name,
@@ -18,7 +18,7 @@ describe("书籍导入解析输入", () => {
 
   test("显式编码覆盖 auto 编码", () => {
     expect(
-      importSourceInput(file, { cleanEnabled: false, encoding: "gb18030", fallbackFixedLength: false, splitRange: DEFAULT_SPLIT_RANGE }),
+      importSourceInput(file, { cleanEnabled: false, encoding: "gb18030", fallbackFixedLength: false, splitRange: DEFAULT_SPLIT_RANGE, forceSplitRange: false }),
     ).toEqual({
       dataUrl: file.dataUrl,
       filename: file.name,
@@ -27,6 +27,20 @@ describe("书籍导入解析输入", () => {
       fallbackFixedLength: false,
       splitRange: DEFAULT_SPLIT_RANGE,
     })
+  })
+
+  test("AI 拆章按勾选状态携带 forceSplitRange 与 splitRange", () => {
+    const base = { cleanEnabled: true, encoding: "auto" as const, fallbackFixedLength: false, splitRange: { min: 1500, max: 2600 } }
+    expect(importSourceInput(file, { ...base, splitMode: "ai", forceSplitRange: true })).toEqual({
+      dataUrl: file.dataUrl,
+      filename: file.name,
+      cleanEnabled: true,
+      fallbackFixedLength: false,
+      splitRange: { min: 1500, max: 2600 },
+      splitMode: "ai",
+      forceSplitRange: true,
+    })
+    expect(importSourceInput(file, { ...base, splitMode: "ai", forceSplitRange: false }).forceSplitRange).toBe(false)
   })
 })
 

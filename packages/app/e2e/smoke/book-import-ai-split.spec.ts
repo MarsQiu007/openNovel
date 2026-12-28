@@ -54,6 +54,25 @@ const boundNovel = {
   updatedAt: Date.now(),
 }
 
+function bodyRecord(raw: string | null): Record<string, unknown> {
+  if (raw === null) return {}
+  const parsed: unknown = JSON.parse(raw)
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {}
+  const record: Record<string, unknown> = {}
+  for (const key of Object.keys(parsed)) {
+    const value: unknown = Reflect.get(parsed, key)
+    record[key] = value
+  }
+  return record
+}
+
+function splitRangeRecord(value: unknown): { min: number; max: number } {
+  if (typeof value !== "object" || value === null) return { min: 2000, max: 3000 }
+  const min: unknown = Reflect.get(value, "min")
+  const max: unknown = Reflect.get(value, "max")
+  return { min: typeof min === "number" ? min : 2000, max: typeof max === "number" ? max : 3000 }
+}
+
 async function setupImportAiSplitPage(
   page: Page,
   listPage: (cursor: string | null, limit: number) => { data: unknown[]; cursor: Record<string, unknown> },
@@ -62,6 +81,8 @@ async function setupImportAiSplitPage(
     createCount: 0,
     bindCount: 0,
     prompts: [] as Array<{ sessionID: string; text: string }>,
+    analyzeBodies: [] as Array<Record<string, unknown>>,
+    applyBodies: [] as Array<Record<string, unknown>>,
   }
 
   await mockOpenNovelServer(page, {
@@ -104,12 +125,24 @@ async function setupImportAiSplitPage(
       body: JSON.stringify(body),
     })
   })
-  await page.route(/\/api\/novel\/import\/analyze(\?|$)/, async (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(aiPreview) }),
-  )
-  await page.route(/\/api\/novel\/import\/apply(\?|$)/, async (route) =>
-    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(aiReport) }),
-  )
+  await page.route(/\/api\/novel\/import\/analyze(\?|$)/, async (route) => {
+    const body = bodyRecord(route.request().postData())
+    state.analyzeBodies.push(body)
+    const range = splitRangeRecord(body.splitRange)
+    const preview =
+      body.forceSplitRange === true
+        ? {
+            ...aiPreview,
+            previewToken: `tok_force_${range.min}_${range.max}`,
+            aiEstimate: { estimatedChapters: 8, llmCalls: 18, tokenEstimate: 80000 },
+          }
+        : aiPreview
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(preview) })
+  })
+  await page.route(/\/api\/novel\/import\/apply(\?|$)/, async (route) => {
+    state.applyBodies.push(bodyRecord(route.request().postData()))
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(aiReport) })
+  })
   await page.route(/\/api\/novel\/[^/]+\/bind(\?|$)/, async (route) => {
     state.bindCount++
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(boundNovel) })
@@ -205,4 +238,69 @@ test("分页后续页非空缺 next 时报告页保留错误原因且不建会�
   expect(state.bindCount).toBe(1)
   expect(state.prompts).toHaveLength(1)
   expect(state.prompts[0]?.text).toContain("AI 拆章编排")
+})
+
+test("AI 拆章强制按字数范围复选框：默认未勾选禁用输入，勾选与改范围重分析后 apply 携带新参数", async ({ page }) => {
+  const state = await setupImportAiSplitPage(page, () => ({
+    data: [],
+    cursor: { previous: null, next: null },
+  }))
+
+  await page.goto(`/${base64Encode(directory)}/novel/import`)
+  await page.setInputFiles('input[type="file"]', {
+    name: `${BOOK_TITLE}.txt`,
+    mimeType: "text/plain",
+    buffer: Buffer.from("第一章 起点\n\n正文内容。"),
+  })
+  await page.locator('select:has(option[value="ai"])').selectOption("ai")
+
+  const forceInput = page.getByLabel("强制按字数范围拆章")
+  const forceLabel = page.locator('label[data-slot="switch-label"]', { hasText: "强制按字数范围拆章" })
+  const rangeInputs = page.locator('input[type="number"]')
+  await expect(forceLabel).toBeVisible()
+  await expect(forceInput).not.toBeChecked()
+  await expect(page.getByText("每章字数", { exact: true })).toBeVisible()
+  await expect(rangeInputs).toHaveCount(2)
+  await expect(rangeInputs.nth(0)).toBeDisabled()
+  await expect(rangeInputs.nth(1)).toBeDisabled()
+
+  await page.getByRole("button", { name: "开始解析" }).click()
+  const confirmButton = page.getByRole("button", { name: "确认导入" })
+  await expect(confirmButton).toBeVisible()
+
+  await expect(forceLabel).toBeVisible()
+  await expect(forceInput).not.toBeChecked()
+  await expect(rangeInputs.nth(0)).toBeDisabled()
+  await expect(rangeInputs.nth(1)).toBeDisabled()
+  await expect(page.getByText("第一章 起点", { exact: true })).toHaveCount(0)
+  expect(state.analyzeBodies).toHaveLength(1)
+  expect(state.analyzeBodies[0]?.splitMode).toBe("ai")
+  expect(state.analyzeBodies[0]?.forceSplitRange).toBe(false)
+  expect(state.analyzeBodies[0]?.splitRange).toEqual({ min: 2000, max: 3000 })
+
+  await forceLabel.click()
+  await expect(forceInput).toBeChecked()
+  await expect(rangeInputs.nth(0)).toBeEnabled()
+  await expect(rangeInputs.nth(1)).toBeEnabled()
+  await expect.poll(() => state.analyzeBodies.length).toBe(2)
+  expect(state.analyzeBodies[1]?.forceSplitRange).toBe(true)
+  expect(state.analyzeBodies[1]?.splitRange).toEqual({ min: 2000, max: 3000 })
+  await expect(confirmButton).toBeEnabled()
+
+  await rangeInputs.nth(0).fill("1800")
+  await rangeInputs.nth(0).blur()
+  await expect.poll(() => state.analyzeBodies.length).toBe(3)
+  expect(state.analyzeBodies[2]?.forceSplitRange).toBe(true)
+  expect(state.analyzeBodies[2]?.splitRange).toEqual({ min: 1800, max: 3000 })
+  await expect(confirmButton).toBeEnabled()
+
+  await confirmButton.click()
+  await expect(page).toHaveURL(new RegExp(`/novel/${NOVEL_ID}/session/.+`))
+  expect(state.applyBodies).toHaveLength(1)
+  expect(state.applyBodies[0]?.splitMode).toBe("ai")
+  expect(state.applyBodies[0]?.forceSplitRange).toBe(true)
+  expect(state.applyBodies[0]?.splitRange).toEqual({ min: 1800, max: 3000 })
+  expect(state.applyBodies[0]?.previewToken).toBe("tok_force_1800_3000")
+  expect(state.prompts[0]?.text).toContain("强制按字数范围拆章")
+  expect(state.prompts[0]?.text).toContain("1800")
 })
