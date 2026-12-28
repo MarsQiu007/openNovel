@@ -1657,14 +1657,16 @@ export const NovelImportAnalyzeInput = Schema.Struct({
   encoding: optional(NovelImportEncoding),
   /** 未识别到章节边界时按目标字数范围边界感知分章（默认 false：如实报未识别，不静默误切） */
   fallbackFixedLength: optional(Schema.Boolean),
-  /** 兜底分章目标字数范围（仅 fallbackFixedLength 开启时生效，缺省 2000–3000；min 须小于 max） */
+  /** 目标字数范围（fast 兜底分章与 AI 强制字数范围使用，缺省 2000–3000；min 须小于 max） */
   splitRange: optional(NovelImportSplitRange),
   /** 拆章方式（缺省 fast）：ai 时导入不做脚本拆章，仅输出预估 */
   splitMode: optional(NovelSplitMode),
+  /** AI 拆章强制按 splitRange 字数范围切分（仅 splitMode=ai 生效，缺省 false 按原书章题优先） */
+  forceSplitRange: optional(Schema.Boolean),
 }).annotate({ identifier: "Novel.NovelImportAnalyzeInput" })
 export interface NovelImportAnalyzeInput extends Schema.Schema.Type<typeof NovelImportAnalyzeInput> {}
 
-/** AI 拆章预估：章节按目标字数折算，非最终章数（最终章数由 LLM 组章决定） */
+/** AI 拆章预估：原书有章题且未强制字数时取检测章块数，否则按目标字数中值折算；实际由游标耗尽控制 */
 export const NovelImportAiEstimate = Schema.Struct({
   estimatedChapters: NonNegativeInt,
   llmCalls: NonNegativeInt,
@@ -1701,6 +1703,8 @@ export const NovelImportApplyInput = Schema.Struct({
   splitRange: optional(NovelImportSplitRange),
   /** 须与 analyze 一致：token 校验包含该解析参数 */
   splitMode: optional(NovelSplitMode),
+  /** 须与 analyze 一致：token 校验包含该解析参数（AI 拆章强制字数范围） */
+  forceSplitRange: optional(Schema.Boolean),
 }).annotate({ identifier: "Novel.NovelImportApplyInput" })
 export interface NovelImportApplyInput extends Schema.Schema.Type<typeof NovelImportApplyInput> {}
 

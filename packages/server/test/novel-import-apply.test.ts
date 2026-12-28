@@ -22,6 +22,7 @@ import {
   ChapterVersionTable,
 } from "@opennovel-ai/novel-store"
 import { createEmbeddedRoutes } from "../src/routes"
+import { countWords } from "@opennovel-ai/schema/schema"
 
 let tempDir: string
 let handler: { handler: (request: Request) => Promise<Response>; dispose: () => Promise<void> }
@@ -383,7 +384,7 @@ describe("novel.import AI 拆章（narrative-unit-split）", () => {
     expect((preview.volumes as unknown[]).length).toBe(0)
     const estimate = preview.aiEstimate as Record<string, number>
     expect(estimate.estimatedChapters).toBeGreaterThanOrEqual(1)
-    expect(estimate.llmCalls).toBe(estimate.estimatedChapters * 2 + 1)
+    expect(estimate.llmCalls).toBe(estimate.estimatedChapters * 2 + 2)
     expect(estimate.tokenEstimate).toBeGreaterThan(0)
     expect(typeof preview.previewToken).toBe("string")
   })
@@ -417,6 +418,9 @@ describe("novel.import AI 拆章（narrative-unit-split）", () => {
       encoding: "utf-8",
       file_path: `.opennovel/sources/${novelId}.txt`,
       split_cursor: 0,
+      force_split_range: 0,
+      split_min_words: 2000,
+      split_max_words: 3000,
     })
     expect(archive?.word_count).toBeGreaterThan(0)
     expect(archive?.content_hash).toBeTypeOf("string")
@@ -442,6 +446,165 @@ describe("novel.import AI 拆章（narrative-unit-split）", () => {
     const error = await readJson(res)
     expect((error.data as Record<string, unknown>).reason).toBe("preview-expired")
     expect(getDb(tempDir).select().from(NovelTable).where(eq(NovelTable.title, "漂移书")).all().length).toBe(0)
+  })
+})
+
+function numProp(obj: unknown, key: string): number {
+  if (typeof obj !== "object" || obj === null) throw new Error(`对象不存在：${key}`)
+  const value: unknown = Reflect.get(obj, key)
+  if (typeof value !== "number") throw new Error(`字段 ${key} 不是 number`)
+  return value
+}
+
+function objProp(obj: unknown, key: string): object {
+  if (typeof obj !== "object" || obj === null) throw new Error(`对象不存在：${key}`)
+  const value: unknown = Reflect.get(obj, key)
+  if (typeof value !== "object" || value === null) throw new Error(`字段 ${key} 不是对象`)
+  return value
+}
+
+describe("novel.import AI 拆章范围与章题预估（ai-split-title-first）", () => {
+  const HEADED_TEXT = [
+    "序章",
+    "序章正文内容。",
+    "第一章 起",
+    "第一章正文内容。",
+    "",
+    "第二章",
+    "第二章正文内容。",
+    "",
+    "第三章 终",
+    "第三章正文内容。",
+  ].join("\n")
+
+  test("analyze 未强制且有原书章题按真实章块数预估（含序章）", async () => {
+    const preview = await analyze({
+      dataUrl: toDataUrl(HEADED_TEXT),
+      filename: "headed.txt",
+      cleanEnabled: false,
+      splitMode: "ai",
+    })
+    const estimate = objProp(preview, "aiEstimate")
+    expect(numProp(estimate, "estimatedChapters")).toBe(4)
+    expect(numProp(estimate, "llmCalls")).toBe(6)
+    expect(numProp(estimate, "tokenEstimate")).toBe(4 * 6000 + 8000)
+    expect(Array.isArray(preview.volumes)).toBe(true)
+  })
+
+  test("analyze 相邻同文重复标题行去重计入预估章块数", async () => {
+    const text = ["１", "    １", "正文内容第一句。", "２", "夜行正文。", "第三章 名字", "收尾正文。"].join("\n")
+    const preview = await analyze({ dataUrl: toDataUrl(text), filename: "dedup.txt", cleanEnabled: false, splitMode: "ai" })
+    expect(numProp(objProp(preview, "aiEstimate"), "estimatedChapters")).toBe(3)
+  })
+
+  test("analyze 强制区间或原书无章题时按 splitRange 中值折算", async () => {
+    const forced = await analyze({
+      dataUrl: toDataUrl(HEADED_TEXT),
+      filename: "forced.txt",
+      cleanEnabled: false,
+      splitMode: "ai",
+      forceSplitRange: true,
+      splitRange: { min: 1000, max: 3000 },
+    })
+    const forcedEst = objProp(forced, "aiEstimate")
+    const expectedForced = Math.max(1, Math.round(countWords(HEADED_TEXT) / 2000))
+    expect(numProp(forcedEst, "estimatedChapters")).toBe(expectedForced)
+    expect(numProp(forcedEst, "llmCalls")).toBe(expectedForced * 2 + 2)
+    expect(numProp(forcedEst, "tokenEstimate")).toBe(expectedForced * 9500 + 8000)
+
+    const plainText = "完全没有标题的散文正文，用来验证兜底区间预估口径。".repeat(300)
+    const plain = await analyze({
+      dataUrl: toDataUrl(plainText),
+      filename: "plain-ai.txt",
+      cleanEnabled: false,
+      splitMode: "ai",
+      splitRange: { min: 1000, max: 3000 },
+    })
+    const plainEst = objProp(plain, "aiEstimate")
+    const expectedPlain = Math.max(1, Math.round(countWords(plainText) / 2000))
+    expect(numProp(plainEst, "estimatedChapters")).toBe(expectedPlain)
+    expect(numProp(plainEst, "tokenEstimate")).toBe(expectedPlain * 9500 + 8000)
+  })
+
+  test("apply AI 建书将强制开关与范围三参数写入存档行", async () => {
+    for (const item of [
+      { title: "强制关存档书", force: false, min: 1800, max: 3200, col: 0 },
+      { title: "强制开存档书", force: true, min: 1500, max: 3500, col: 1 },
+    ]) {
+      const preview = await analyze({
+        dataUrl: toDataUrl(HEADED_TEXT),
+        filename: "params.txt",
+        cleanEnabled: false,
+        splitMode: "ai",
+        forceSplitRange: item.force,
+        splitRange: { min: item.min, max: item.max },
+      })
+      const res = await post("/api/novel/import/apply", {
+        previewToken: preview.previewToken,
+        title: item.title,
+        dataUrl: toDataUrl(HEADED_TEXT),
+        filename: "params.txt",
+        cleanEnabled: false,
+        splitMode: "ai",
+        forceSplitRange: item.force,
+        splitRange: { min: item.min, max: item.max },
+      })
+      expect(res.status).toBe(200)
+      const report = await readJson(res)
+      const novelId = String(Reflect.get(report, "novelId"))
+      const archive = getDb(tempDir).select().from(NovelArchiveTable).where(eq(NovelArchiveTable.novel_id, novelId)).get()
+      expect(archive).toMatchObject({ force_split_range: item.col, split_min_words: item.min, split_max_words: item.max })
+    }
+  })
+
+  test("forceSplitRange 或 splitRange 漂移报 preview-expired 且不建书", async () => {
+    const preview = await analyze({
+      dataUrl: toDataUrl(HEADED_TEXT),
+      filename: "drift-ai.txt",
+      cleanEnabled: false,
+      splitMode: "ai",
+      forceSplitRange: false,
+      splitRange: { min: 2000, max: 3000 },
+    })
+    for (const bad of [
+      { title: "强制开关漂移书", force: true, range: { min: 2000, max: 3000 } },
+      { title: "字数范围漂移书", force: false, range: { min: 2000, max: 3500 } },
+    ]) {
+      const res = await post("/api/novel/import/apply", {
+        previewToken: preview.previewToken,
+        title: bad.title,
+        dataUrl: toDataUrl(HEADED_TEXT),
+        filename: "drift-ai.txt",
+        cleanEnabled: false,
+        splitMode: "ai",
+        forceSplitRange: bad.force,
+        splitRange: bad.range,
+      })
+      expect(res.status).toBe(400)
+      expect(JSON.stringify(await readJson(res))).toContain("preview-expired")
+      expect(getDb(tempDir).select().from(NovelTable).where(eq(NovelTable.title, bad.title)).all()).toHaveLength(0)
+    }
+  })
+
+  test("fast 模式忽略 forceSplitRange 参数（不进 token 约束也不改拆章方式）", async () => {
+    const preview = await analyze({
+      dataUrl: toDataUrl(MANUSCRIPT),
+      filename: "fast-force.txt",
+      cleanEnabled: false,
+      forceSplitRange: true,
+    })
+    const res = await post("/api/novel/import/apply", {
+      previewToken: preview.previewToken,
+      title: "快速不受强制开关影响书",
+      dataUrl: toDataUrl(MANUSCRIPT),
+      filename: "fast-force.txt",
+      cleanEnabled: false,
+      forceSplitRange: false,
+    })
+    expect(res.status).toBe(200)
+    const report = await readJson(res)
+    expect(Reflect.get(report, "splitMode")).toBe("fast")
+    expect(Reflect.get(report, "chapterCount")).toBe(3)
   })
 })
 

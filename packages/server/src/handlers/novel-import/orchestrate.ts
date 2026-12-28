@@ -4,7 +4,7 @@
  * analyze：dataUrl → 解码 →（可选清洗）→ 拆卷拆章 → 预览 + previewToken。
  * apply：重解码重解析并校验 previewToken 一致性 → 单事务建书（书/卷/章 + 初始正文）。
  * previewToken 为不透明串（base64url JSON）：解析器版本 + 原文哈希 + 解析参数
- * （清洗开关、生效编码、兜底分章开关与字数范围、拆章方式）；analyze 不落盘任何原文或中间件。
+ * （清洗开关、生效编码、兜底分章开关与字数范围、拆章方式、AI 强制范围开关）；analyze 不落盘任何原文或中间件。
  *
  * AI 拆章（narrative-unit-split）：analyze 仅输出预估（不创建章节）；apply 单事务建书
  * （书 + 原文存档文件 + 存档元数据，无卷章），章节由 AI 拆章队列逐章产出。
@@ -37,7 +37,7 @@ import { decodeDataUrlBytes, decodeWithEncoding, detectAndDecode } from "./encod
 import { DEFAULT_SPLIT_RANGE, parseStructure, splitByRange, type ParsedVolume } from "./structure"
 import { cleanText, emptyCleanSummary, type CleanSummary } from "./clean"
 
-const PARSER_VERSION = "book-import-v3"
+const PARSER_VERSION = "book-import-v4"
 
 /** 导入建书的默认题材（契约无题材字段，沿用既有题材表首项；建书后可再改）。 */
 const IMPORT_DEFAULT_GENRE = "玄幻"
@@ -52,6 +52,7 @@ interface ImportSource {
   fallbackFixedLength: boolean
   splitRange: { min: number; max: number }
   splitMode: NovelSplitMode
+  forceSplitRange: boolean
 }
 
 interface PreviewTokenPayload {
@@ -62,6 +63,7 @@ interface PreviewTokenPayload {
   fixed: boolean
   range: { min: number; max: number }
   mode: NovelSplitMode
+  force: boolean
 }
 
 function importError(message: string, reason: ImportFailureReason) {
@@ -98,13 +100,13 @@ function prepareSource(input: {
   fallbackFixedLength?: boolean | undefined
   splitRange?: { min: number; max: number } | undefined
   splitMode?: NovelSplitMode | undefined
+  forceSplitRange?: boolean | undefined
 }): { source: ImportSource } | { error: NovelImportError } {
   const decodedBytes = decodeBytes(input.dataUrl)
   if ("error" in decodedBytes) return decodedBytes
   const decoded = decodeSource(decodedBytes.bytes, input.encoding)
   if (decoded === null) return { error: importError("编码识别失败，请显式指定编码后重试", "encoding-failed") }
   const splitMode = input.splitMode ?? "fast"
-  // AI 拆章不做脚本分章，兜底开关与字数范围仅快速拆章生效；默认值仍进 source 供 token 一致性校验
   const splitRange = input.splitRange ?? DEFAULT_SPLIT_RANGE
   if (splitRange.min >= splitRange.max) return { error: importError("字数范围无效：下限须小于上限", "invalid-text") }
   return {
@@ -116,19 +118,29 @@ function prepareSource(input: {
       fallbackFixedLength: input.fallbackFixedLength ?? false,
       splitRange,
       splitMode,
+      forceSplitRange: splitMode === "ai" ? (input.forceSplitRange ?? false) : false,
     },
   }
 }
 
-/** AI 拆章预估：章节按目标字数中值折算，非最终章数（最终章数由 LLM 组章决定）。 */
-function aiEstimate(cleanedText: string): NovelImportAiEstimate {
-  const targetMid = (DEFAULT_SPLIT_RANGE.min + DEFAULT_SPLIT_RANGE.max) / 2
-  const estimatedChapters = Math.max(1, Math.round(countWords(cleanedText) / targetMid))
-  // 每章两次 LLM 调用（组章边界窗口 + 清洗全章读改），收尾一次（简介 + 汇总）
-  const llmCalls = estimatedChapters * 2 + 1
-  // 量级估算：组章窗口约 4.5k 输入、清洗全章读改约 5k 出入，收尾固定量级
-  const tokenEstimate = estimatedChapters * 9500 + 4000
-  return { estimatedChapters, llmCalls, tokenEstimate }
+/** AI 拆章预估：原书真实章模式取存档同源文本检测章块数，区间组章模式按 splitRange 中值折算。 */
+function aiEstimate(source: ImportSource): NovelImportAiEstimate {
+  const chapterCount = parseStructure(source.text).chapterHeadingCount
+  if (!source.forceSplitRange && chapterCount > 0) {
+    // 原书真实章模式跳过 cutter，每章约 1 次清洗主调用，收尾按 2 次量级估
+    return {
+      estimatedChapters: chapterCount,
+      llmCalls: chapterCount + 2,
+      tokenEstimate: chapterCount * 6000 + 8000,
+    }
+  }
+  const targetMid = (source.splitRange.min + source.splitRange.max) / 2
+  const estimatedChapters = Math.max(1, Math.round(countWords(source.text) / targetMid))
+  return {
+    estimatedChapters,
+    llmCalls: estimatedChapters * 2 + 2,
+    tokenEstimate: estimatedChapters * 9500 + 8000,
+  }
 }
 
 function cleanForParse(source: ImportSource): { text: string; summary: CleanSummary } {
@@ -156,6 +168,7 @@ function buildPreviewToken(source: ImportSource): string {
     fixed: source.fallbackFixedLength,
     range: source.splitRange,
     mode: source.splitMode,
+    force: source.forceSplitRange,
   }
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")
 }
@@ -167,6 +180,7 @@ function parsePreviewToken(token: string): PreviewTokenPayload | null {
     const candidate = parsed as Partial<PreviewTokenPayload>
     if (typeof candidate.v !== "string" || typeof candidate.hash !== "string") return null
     if (typeof candidate.clean !== "boolean" || typeof candidate.fixed !== "boolean") return null
+    if (typeof candidate.force !== "boolean") return null
     if (typeof candidate.enc !== "string") return null
     if (typeof candidate.range !== "object" || candidate.range === null) return null
     if (typeof candidate.range.min !== "number" || typeof candidate.range.max !== "number") return null
@@ -179,6 +193,7 @@ function parsePreviewToken(token: string): PreviewTokenPayload | null {
       fixed: candidate.fixed,
       range: { min: candidate.range.min, max: candidate.range.max },
       mode: candidate.mode,
+      force: candidate.force,
     }
   } catch {
     return null
@@ -195,6 +210,7 @@ function validateToken(token: PreviewTokenPayload | null, source: ImportSource):
     token.fixed !== source.fallbackFixedLength ||
     token.enc !== source.encoding ||
     token.mode !== source.splitMode ||
+    token.force !== source.forceSplitRange ||
     token.range.min !== source.splitRange.min ||
     token.range.max !== source.splitRange.max
   ) {
@@ -225,7 +241,7 @@ export function analyzeImport(directory: string, input: NovelImportAnalyzeInput)
         cleanSummary: cleaned.summary,
         previewToken: buildPreviewToken(source),
         splitMode: "ai",
-        aiEstimate: aiEstimate(cleaned.text),
+        aiEstimate: aiEstimate(source),
       }
       return preview
     }
@@ -293,6 +309,9 @@ export function applyImport(directory: string, input: NovelImportApplyInput) {
               encoding: source.encoding,
               word_count: countWords(source.text),
               file_path: archiveRelativePath,
+              force_split_range: source.forceSplitRange ? 1 : 0,
+              split_min_words: source.splitRange.min,
+              split_max_words: source.splitRange.max,
               created_at: now,
               updated_at: now,
             })

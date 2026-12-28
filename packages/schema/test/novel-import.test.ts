@@ -50,6 +50,29 @@ describe("NovelImportAnalyzeInput", () => {
     expect(decoded.splitRange).toEqual({ min: 2000, max: 3000 })
   })
 
+  test("forceSplitRange 在 Analyze 与 Apply 输入中的缺省与布尔往返", () => {
+    const plain = Schema.decodeUnknownSync(NovelImportAnalyzeInput)(analyzeSample)
+    expect(plain.forceSplitRange).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(plain, "forceSplitRange")).toBe(false)
+
+    for (const value of [true, false]) {
+      const input = { ...analyzeSample, splitMode: "ai", forceSplitRange: value }
+      const codec = Schema.toCodecJson(NovelImportAnalyzeInput)
+      const decoded = Schema.decodeUnknownSync(codec)(input)
+      expect(decoded.forceSplitRange).toBe(value)
+      expect(Schema.encodeUnknownSync(codec)(decoded)).toMatchObject({ forceSplitRange: value })
+
+      const applyCodec = Schema.toCodecJson(NovelImportApplyInput)
+      const applyDecoded = Schema.decodeUnknownSync(applyCodec)({
+        ...input,
+        previewToken: "tok",
+        title: "书名",
+      })
+      expect(applyDecoded.forceSplitRange).toBe(value)
+      expect(Schema.encodeUnknownSync(applyCodec)(applyDecoded)).toMatchObject({ forceSplitRange: value })
+    }
+  })
+
   test("字数范围越界拒绝", () => {
     expect(() =>
       Schema.decodeUnknownSync(NovelImportAnalyzeInput)({
