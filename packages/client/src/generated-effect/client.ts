@@ -2067,6 +2067,7 @@ type Endpoint18_88Input = {
   readonly fallbackFixedLength?: Endpoint18_88Request["payload"]["fallbackFixedLength"]
   readonly splitRange?: Endpoint18_88Request["payload"]["splitRange"]
   readonly splitMode?: Endpoint18_88Request["payload"]["splitMode"]
+  readonly forceSplitRange?: Endpoint18_88Request["payload"]["forceSplitRange"]
 }
 const Endpoint18_88 = (raw: RawClient["server.novel"]) => (input: Endpoint18_88Input) =>
   raw["novel.import.analyze"]({
@@ -2079,6 +2080,7 @@ const Endpoint18_88 = (raw: RawClient["server.novel"]) => (input: Endpoint18_88I
       fallbackFixedLength: input["fallbackFixedLength"],
       splitRange: input["splitRange"],
       splitMode: input["splitMode"],
+      forceSplitRange: input["forceSplitRange"],
     },
   }).pipe(Effect.mapError(mapClientError))
 
@@ -2094,6 +2096,7 @@ type Endpoint18_89Input = {
   readonly fallbackFixedLength?: Endpoint18_89Request["payload"]["fallbackFixedLength"]
   readonly splitRange?: Endpoint18_89Request["payload"]["splitRange"]
   readonly splitMode?: Endpoint18_89Request["payload"]["splitMode"]
+  readonly forceSplitRange?: Endpoint18_89Request["payload"]["forceSplitRange"]
 }
 const Endpoint18_89 = (raw: RawClient["server.novel"]) => (input: Endpoint18_89Input) =>
   raw["novel.import.apply"]({
@@ -2108,6 +2111,7 @@ const Endpoint18_89 = (raw: RawClient["server.novel"]) => (input: Endpoint18_89I
       fallbackFixedLength: input["fallbackFixedLength"],
       splitRange: input["splitRange"],
       splitMode: input["splitMode"],
+      forceSplitRange: input["forceSplitRange"],
     },
   }).pipe(Effect.mapError(mapClientError))
 

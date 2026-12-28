@@ -6467,6 +6467,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["dataUrl"]
   readonly filename: {
     readonly dataUrl: string
@@ -6476,6 +6477,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["filename"]
   readonly cleanEnabled: {
     readonly dataUrl: string
@@ -6485,6 +6487,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["cleanEnabled"]
   readonly encoding?: {
     readonly dataUrl: string
@@ -6494,6 +6497,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["encoding"]
   readonly fallbackFixedLength?: {
     readonly dataUrl: string
@@ -6503,6 +6507,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["fallbackFixedLength"]
   readonly splitRange?: {
     readonly dataUrl: string
@@ -6512,6 +6517,7 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["splitRange"]
   readonly splitMode?: {
     readonly dataUrl: string
@@ -6521,7 +6527,18 @@ export type ServerNovelAnalyzeImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["splitMode"]
+  readonly forceSplitRange?: {
+    readonly dataUrl: string
+    readonly filename: string
+    readonly cleanEnabled: boolean
+    readonly encoding?: "utf-8" | "utf-16le" | "utf-16be" | "gb18030" | "big5"
+    readonly fallbackFixedLength?: boolean
+    readonly splitRange?: { readonly min: number; readonly max: number }
+    readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
+  }["forceSplitRange"]
 }
 
 export type ServerNovelAnalyzeImportOutput = {
@@ -6572,6 +6589,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["previewToken"]
   readonly title: {
     readonly previewToken: string
@@ -6583,6 +6601,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["title"]
   readonly dataUrl: {
     readonly previewToken: string
@@ -6594,6 +6613,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["dataUrl"]
   readonly filename: {
     readonly previewToken: string
@@ -6605,6 +6625,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["filename"]
   readonly cleanEnabled: {
     readonly previewToken: string
@@ -6616,6 +6637,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["cleanEnabled"]
   readonly encoding?: {
     readonly previewToken: string
@@ -6627,6 +6649,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["encoding"]
   readonly fallbackFixedLength?: {
     readonly previewToken: string
@@ -6638,6 +6661,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["fallbackFixedLength"]
   readonly splitRange?: {
     readonly previewToken: string
@@ -6649,6 +6673,7 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["splitRange"]
   readonly splitMode?: {
     readonly previewToken: string
@@ -6660,7 +6685,20 @@ export type ServerNovelApplyImportInput = {
     readonly fallbackFixedLength?: boolean
     readonly splitRange?: { readonly min: number; readonly max: number }
     readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
   }["splitMode"]
+  readonly forceSplitRange?: {
+    readonly previewToken: string
+    readonly title: string
+    readonly dataUrl: string
+    readonly filename: string
+    readonly cleanEnabled: boolean
+    readonly encoding?: "utf-8" | "utf-16le" | "utf-16be" | "gb18030" | "big5"
+    readonly fallbackFixedLength?: boolean
+    readonly splitRange?: { readonly min: number; readonly max: number }
+    readonly splitMode?: "fast" | "ai"
+    readonly forceSplitRange?: boolean
+  }["forceSplitRange"]
 }
 
 export type ServerNovelApplyImportOutput = {
