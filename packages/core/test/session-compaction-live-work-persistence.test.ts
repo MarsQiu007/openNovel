@@ -27,7 +27,7 @@ describe("durable compaction live work", () => {
         .insert(ProjectTable)
         .values({
           id: projectID,
-          worktree: AbsolutePath.make("C:\\work"),
+          worktree: AbsolutePath.make(process.platform === "win32" ? "C:\\work" : "/work"),
           sandboxes: [],
           time_created: 1,
           time_updated: 1,
@@ -39,7 +39,7 @@ describe("durable compaction live work", () => {
           id: sessionID,
           project_id: projectID,
           slug: "work",
-          directory: "C:\\work",
+          directory: process.platform === "win32" ? "C:\\work" : "/work",
           title: "work",
           version: "test",
           time_created: 1,
