@@ -280,9 +280,19 @@ const layer = Layer.effect(
           return yield* restore(Deferred.await(item.deferred)).pipe(
             EffectRuntime.catchTag("PermissionV2.DeclinedError", (error) => EffectRuntime.die(error)),
             EffectRuntime.ensuring(
-              EffectRuntime.sync(() => {
-                pending.delete(item.request.id)
-              }),
+              EffectRuntime.uninterruptible(
+                EffectRuntime.gen(function* () {
+                  // 正常回复已在 reply 中删除并发布事件；这里只撤回被中断/取消的等待。
+                  if (!pending.delete(item.request.id)) return
+                  yield* events
+                    .publish(Event.Replied, {
+                      sessionID: item.request.sessionID,
+                      requestID: item.request.id,
+                      reply: "reject",
+                    })
+                    .pipe(EffectRuntime.catch(() => EffectRuntime.void))
+                }),
+              ),
             ),
           )
         }),

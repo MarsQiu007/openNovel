@@ -353,6 +353,59 @@ describe("PermissionV2", () => {
     }),
   )
 
+  it.effect("interrupting a pending assertion withdraws it and later requests remain replyable", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const events = yield* EventV2.Service
+      const replied = yield* Deferred.make<(typeof PermissionV2.Event.Replied.Type)["data"]>()
+      const unsubscribe = yield* events.listen((event) => {
+        if (event.type !== PermissionV2.Event.Replied.type) return Effect.void
+        const data = Schema.decodeUnknownSync(PermissionV2.Event.Replied.data)(event.data)
+        if (data.requestID !== request.id) return Effect.void
+        return Deferred.succeed(replied, data).pipe(Effect.asVoid)
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* service.list()).toEqual([])
+      expect(yield* Deferred.await(replied)).toMatchObject({
+        sessionID: request.sessionID,
+        requestID: request.id,
+        reply: "reject",
+      })
+
+      const next = yield* service.ask(assertion({ id: PermissionV2.ID.create("per_next") }))
+      expect(next.effect).toBe("ask")
+      expect((yield* service.list()).map((item) => item.id)).toEqual([next.id])
+      yield* service.reply({ requestID: next.id, reply: "once" })
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("a normal reply emits one replied event and the cleanup does not duplicate it", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const events = yield* EventV2.Service
+      let count = 0
+      const unsubscribe = yield* events.listen((event) => {
+        if (event.type !== PermissionV2.Event.Replied.type) return Effect.void
+        const data = Schema.decodeUnknownSync(PermissionV2.Event.Replied.data)(event.data)
+        if (data.requestID === request.id) count++
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+
+      expect(count).toBe(1)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("exact plugin authorization ignores wildcard allow", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
