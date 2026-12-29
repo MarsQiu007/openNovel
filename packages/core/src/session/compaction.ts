@@ -25,7 +25,8 @@ import { compute, estimateText, resolveTrigger } from "./watermark-core"
 const DEFAULT_BUFFER = 20_000
 const DEFAULT_KEEP_TOKENS = 8_000
 const TOOL_OUTPUT_MAX_CHARS = 2_000
-const SUMMARY_OUTPUT_TOKENS = 4_096
+const SUMMARY_OUTPUT_TOKENS = 16_384
+const MIN_SUMMARY_OUTPUT_TOKENS = 4_096
 /** 设计决策 7：摘要请求自身被 provider 判上下文溢出时，按此阶梯逐级缩减输入（相对首次被拒请求的估算）。 */
 const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35] as const
 /** 与缩减阶梯对齐的工具内容裁剪层级：逐级收紧工具输出截断，整段丢弃仅作最后手段。 */
@@ -67,6 +68,9 @@ Rules:
 
 /** 结构校验用章节标题：回复至少命中一个才视为符合模板（### 子章节不算）。 */
 const TEMPLATE_HEADINGS = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("## "))
+/** 待摘要历史之后必须再给一次最终输出要求；否则始终推理模型常停在分析段、不产出正文。 */
+const SUMMARY_COMPLETION_CUE =
+  "Now return the complete anchored summary. Output the required Markdown section headings as your final answer text. Do not continue the conversation and do not stop at analysis."
 
 type Entry = {
   readonly seq: number
@@ -216,6 +220,7 @@ export const buildPrompt = (input: { readonly previousSummary?: string; readonly
       : "Create a new anchored summary from the conversation history.",
     SUMMARY_TEMPLATE,
     ...input.context,
+    SUMMARY_COMPLETION_CUE,
   ].join("\n\n")
 
 /** 摘要引擎（纯 LLM 执行，无事件副作用）：压缩计划 + 有界摘要。前台 compactAfterOverflow 与
@@ -295,7 +300,13 @@ export const engine = (dependencies: {
       return undefined
     const selected = select(input.entries, config.tokens)
     if (!selected || (selected.head.length === 0 && previousSummary?.type !== "compaction")) return undefined
-    const summaryOutput = Math.min(output || SUMMARY_OUTPUT_TOKENS, SUMMARY_OUTPUT_TOKENS)
+    // 始终推理的模型把思考 token 也计入 maxTokens；长历史下思考 + 完整摘要可超过 4,096。
+    // 输出预算随窗口放宽（至多 16,384，且不超过窗口四分之一），其余窗口留给摘要输入。
+    const summaryOutput = Math.min(
+      output || SUMMARY_OUTPUT_TOKENS,
+      SUMMARY_OUTPUT_TOKENS,
+      Math.max(MIN_SUMMARY_OUTPUT_TOKENS, Math.floor(context / 4)),
+    )
     const promptFor = (head: readonly string[]) =>
       buildPrompt({
         previousSummary: previousSummary?.type === "compaction" ? previousSummary.summary : undefined,

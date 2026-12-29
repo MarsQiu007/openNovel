@@ -17,6 +17,16 @@
 
 - [x] 4.1 在 `packages/core` 运行 `bun test test/session-compaction.test.ts test/session-watermark.test.ts test/session-runner.test.ts`、`bun typecheck`，并对改动文件运行 `bun run lint --`，确认全部通过。
 
+## 5. 摘要输出预算覆盖推理 token
+
+- [x] 5.1 在 `packages/core/src/session/compaction.ts` 将摘要输出预算改为 `min(outputLimit || 16,384, 16,384, max(4,096, floor(context / 4)))`，并继续用 `context - summaryOutput` 作为摘要输入预算；在 `packages/core/test/session-compaction.test.ts` 覆盖 1M 窗口预算 16,384（输入预算 1,032,192）与 50k/8k 窗口保持 4,096，运行 `bun test test/session-compaction.test.ts` 通过。
+- [x] 5.2 在 `packages/core` 运行 `bun test test/session-compaction*.test.ts test/session-watermark.test.ts`、`bun typecheck`，并对 `packages/core/src/session/compaction.ts`、`packages/core/test/session-compaction.test.ts` 运行 `bun run lint --`，确认通过。
+
+## 6. 摘要历史之后追加最终输出指令
+
+- [x] 6.1 在 `packages/core/src/session/compaction.ts` 的 `buildPrompt` 末尾（全部待摘要历史之后）追加 `SUMMARY_COMPLETION_CUE`，并在 `packages/core/test/session-compaction.test.ts` 断言 cue 位于历史之后；用 40.5 万 token 真实摘要输入对照验证：仅扩预算到 16,384 仍只返回 reasoning 后 `finish=stop`，追加收尾指令后返回 9,551 字符摘要（completion 10,396，含 6,003 思考），运行 `bun test test/session-compaction.test.ts` 通过。
+- [x] 6.2 在 `packages/core` 运行 `bun test test/session-compaction.test.ts test/session-watermark.test.ts test/session-runner.test.ts`、`bun typecheck` 与改动文件 `bun run lint --`，确认全部通过（21 / 21、103 / 103）。
+
 ## Implementation Commits
 
 - `6fa5860bf9` `fix(core): 防止输出上限压零压缩阈值并补正空摘要`

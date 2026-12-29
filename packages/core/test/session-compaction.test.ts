@@ -74,6 +74,40 @@ test("输出上限等于窗口时小水位不会触发自动压缩", () => {
   expect(compaction.shouldAutoCompact(input)).toBe(false)
 })
 
+test("大窗口摘要输出预算为推理 token 留出空间并扣减输入预算", () => {
+  const wideModel = Model.make({
+    id: "wide",
+    provider: "fake",
+    route: OpenAIChat.route.with({ limits: { context: 1_048_576, output: 1_048_576 } }),
+  })
+  const entries = Array.from({ length: 40 }, (_, index) => entry(index + 1, `work item ${index + 1} `.repeat(120)))
+  const compaction = makeSummarizer([]).compaction
+  const wideInput = {
+    ...ladderInput(entries),
+    model: wideModel,
+    request: LLM.request({ model: wideModel, messages: [Message.user("kickoff")], tools: [] }),
+  }
+  const planned = compaction.plan(wideInput)
+
+  expect(planned?.summaryOutput).toBe(16_384)
+  expect(planned?.trigger).toBe(524_288)
+  expect(planned?.selected.head.length).toBeGreaterThan(0)
+  expect(compaction.plan(ladderInput(entries))?.summaryOutput).toBe(4_096)
+
+  const smallWindow = Model.make({
+    id: "small-window",
+    provider: "fake",
+    route: OpenAIChat.route.with({ limits: { context: 8_192, output: 8_192 } }),
+  })
+  expect(
+    compaction.plan({
+      ...wideInput,
+      model: smallWindow,
+      request: LLM.request({ model: smallWindow, messages: [Message.user("kickoff")], tools: [] }),
+    })?.summaryOutput,
+  ).toBe(4_096)
+})
+
 test("compaction prompt preserves detailed work state and relevant files", () => {
   const prompt = SessionCompaction.buildPrompt({ context: ["conversation history"] })
 
@@ -81,6 +115,16 @@ test("compaction prompt preserves detailed work state and relevant files", () =>
   expect(prompt).toContain("### Active")
   expect(prompt).toContain("### Blocked")
   expect(prompt).toContain("## Relevant Files")
+})
+
+test("compaction prompt puts the final-output cue after the history", () => {
+  const prompt = SessionCompaction.buildPrompt({ context: ["[User]: tail of the history"] })
+  const historyIndex = prompt.indexOf("[User]: tail of the history")
+  const cueIndex = prompt.indexOf("Now return the complete anchored summary")
+
+  expect(historyIndex).toBeGreaterThan(-1)
+  expect(cueIndex).toBeGreaterThan(historyIndex)
+  expect(prompt.slice(cueIndex)).toContain("do not stop at analysis")
 })
 
 test("compaction describes tool media without embedding base64", () => {
