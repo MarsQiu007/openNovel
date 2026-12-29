@@ -20,7 +20,7 @@ import { SessionEvent } from "./event"
 import { SessionMessage } from "./message"
 import { SessionSchema } from "./schema"
 import { Token } from "../util/token"
-import { compute, estimateText, resolveBuffer } from "./watermark-core"
+import { compute, estimateText, resolveTrigger } from "./watermark-core"
 
 const DEFAULT_BUFFER = 20_000
 const DEFAULT_KEEP_TOKENS = 8_000
@@ -323,7 +323,7 @@ export const engine = (dependencies: {
             .join("\n\n")
     const summaryPrompt = shrunkHead === undefined ? rawPrompt : promptFor([shrunkHead])
     if (Math.max(Token.estimate(summaryPrompt), estimateText(summaryPrompt)) > budget) return undefined
-    const trigger = context - Math.max(output, resolveBuffer(config.buffer, context))
+    const trigger = resolveTrigger(context, output, config.buffer)
     return {
       previousSummary,
       selected: shrunkHead === undefined ? selected : { ...selected, head: [shrunkHead] },
@@ -385,13 +385,12 @@ export const engine = (dependencies: {
     return trimmed.split("\n").some((line) => TEMPLATE_HEADINGS.includes(line.trim()))
   }
 
-  // 结构缺失（含 nudge 后仍不符合）最多一次提醒；空摘要直接失败
+  // 结构缺失或空正文最多一次提醒；补正后仍无可用摘要才进入失败终态
   const attempt = (input: Input, request: ReturnType<typeof LLM.request>): Effect.Effect<Reply> =>
     Effect.gen(function* () {
       const reply = yield* streamReply(request)
       if (reply.tag !== "text") return reply
       if (filled(reply.text)) return reply
-      if (!reply.text.trim()) return { tag: "empty" as const }
       const nudged = LLM.request({
         model: input.model,
         messages: [...request.messages, Message.user(NUDGE)],
@@ -400,7 +399,8 @@ export const engine = (dependencies: {
       })
       const retry = yield* streamReply(nudged)
       if (retry.tag !== "text") return retry
-      return filled(retry.text) ? retry : ({ tag: "invalid" } as const)
+      if (filled(retry.text)) return retry
+      return retry.text.trim() ? ({ tag: "invalid" } as const) : ({ tag: "empty" } as const)
     })
 
   /** llm 实测 usage → 压缩记账形状：缺失分量按 0 计，避免可选值污染聚合。 */
@@ -550,7 +550,7 @@ export const make = (dependencies: Dependencies) => {
     const context = input.model.route.defaults.limits?.context
     if (context === undefined || context <= 0) return false
     const output = input.request.generation?.maxTokens ?? input.model.route.defaults.limits?.output ?? 0
-    return currentTotal(input, context, output) > context - Math.max(output, resolveBuffer(config.buffer, context))
+    return currentTotal(input, context, output) > resolveTrigger(context, output, config.buffer)
   }
 
   /** 自动压缩前置（纯函数）：阈值命中且本次压缩确有可执行计划才入队，避免为注定失败的操作排队。 */

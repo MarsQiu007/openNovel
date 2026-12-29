@@ -322,17 +322,17 @@ describe("SessionWorkRun", () => {
     Effect.gen(function* () {
       yield* setup
       const workrun = yield* SessionWorkRun.Service
-      expect(yield* workrun.suspendForProviderError(sessionID, "模型服务请求失败")).toBeUndefined()
+      expect(yield* workrun.suspendForFailure(sessionID, "模型服务请求失败")).toBeUndefined()
 
       const run = yield* workrun.create({ sessionID, goal: "g", items: ["a", "b"] })
       yield* workrun.claimNext(run.id)
-      const suspended = yield* workrun.suspendForProviderError(sessionID, "模型服务请求失败，工作队列已安全暂停")
+      const suspended = yield* workrun.suspendForFailure(sessionID, "模型服务请求失败，工作队列已安全暂停")
       expect(suspended?.status).toBe("paused")
       expect(suspended?.progressNote).toBe("模型服务请求失败，工作队列已安全暂停")
       expect(suspended?.items.map((item) => item.status)).toEqual(["in_progress", "pending"])
 
       // 重复结算不覆盖首次失败原因
-      expect(yield* workrun.suspendForProviderError(sessionID, "第二次失败")).toBeUndefined()
+      expect(yield* workrun.suspendForFailure(sessionID, "第二次失败")).toBeUndefined()
       expect((yield* workrun.current(sessionID))?.progressNote).toBe("模型服务请求失败，工作队列已安全暂停")
     }),
   )

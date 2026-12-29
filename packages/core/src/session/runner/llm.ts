@@ -307,6 +307,12 @@ const layer = Layer.effect(
         const outcome = yield* drainQueuedCompactions(session.id)
         // 压缩成功：丢弃旧 request，die 后从压缩投影重建并继续原始 input
         if (outcome === "completed") return yield* Effect.die(continueAfterCompaction(currentStep))
+        // 自动压缩失败：本轮不再发送已判定超界的原始请求，活动队列同步转挂起，避免假死
+        if (outcome === "failed")
+          yield* workrun.suspendForFailure(
+            sessionID,
+            "上下文压缩失败，工作队列已安全暂停（未自动重试）：请检查模型配置后恢复队列，将从当前进度断点续跑",
+          )
         // 失败或无 queued 可执行：本轮不再发送已判定超界的原始请求；原始 durable input 保持可追溯，
         // 留待新的活动或显式唤醒按当时水位重试——每次唤醒只有一次有界操作，失败后无自动死循环
         return { needsContinuation: false, step: currentStep }
@@ -487,7 +493,7 @@ const layer = Layer.effect(
           // provider 失败即终止续跑（含本地工具调用后失败的 needsContinuation=true 分支），
           // 活动队列必须同步转 paused，杜绝停在 active 无人推进的假死状态
           if (publisher.hasProviderError())
-            yield* workrun.suspendForProviderError(
+            yield* workrun.suspendForFailure(
               sessionID,
               overflowFailure
                 ? "上下文压缩后仍超出模型窗口，工作队列已安全暂停：请检查模型上下文配置或精简任务后恢复队列，将从当前进度断点续跑"

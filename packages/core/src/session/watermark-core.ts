@@ -10,6 +10,17 @@ export const resolveBuffer = (buffer: number | string, window: number) => {
   return Math.round(window * share)
 }
 
+/**
+ * 实际安全触发点：窗口减去配置预留与模型输出预留中的较大者。部分模型目录把输出上限
+ * 报成等于甚至大于窗口（如 context === output），直接全量预留会把触发线压成 0；
+ * 输出预留封顶为窗口一半，至少保留一半窗口给输入。
+ */
+export const resolveTrigger = (window: number, output: number | undefined, buffer: number | string) => {
+  const safeWindow = Math.max(0, Math.floor(window))
+  const outputReserve = Math.min(Math.max(0, Math.ceil(output ?? 0)), Math.floor(safeWindow / 2))
+  return Math.max(0, safeWindow - Math.max(resolveBuffer(buffer, safeWindow), outputReserve))
+}
+
 export type Entry = {
   readonly seq: number
   readonly message: SessionMessage.Message
@@ -142,11 +153,7 @@ export const compute = (input: {
   const window = input.window !== undefined && input.window > 0 ? Math.floor(input.window) : undefined
   const total = measured + estimated
   const share = typeof input.buffer === "string" ? Number.parseFloat(input.buffer) / 100 : undefined
-  const trigger =
-    window === undefined
-      ? undefined
-      : // 至少保留模型 output 空间：trigger = window - max(configuredReserve, outputLimit)
-        Math.max(0, window - Math.max(resolveBuffer(input.buffer, window), Math.ceil(input.output ?? 0)))
+  const trigger = window === undefined ? undefined : resolveTrigger(window, input.output, input.buffer)
   const degraded =
     window === undefined
       ? "模型未提供上下文窗口，仅保留溢出恢复"

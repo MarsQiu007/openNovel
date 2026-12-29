@@ -54,6 +54,26 @@ test("auto:false disables threshold trigger and overflow recovery together", () 
   expect(disabled.overflowRecoveryEnabled).toBe(false)
 })
 
+test("输出上限等于窗口时小水位不会触发自动压缩", () => {
+  const wideModel = Model.make({
+    id: "wide",
+    provider: "fake",
+    route: OpenAIChat.route.with({ limits: { context: 1_048_576, output: 1_048_576 } }),
+  })
+  const request = LLM.request({ model: wideModel, messages: [Message.user("继续拆章")], tools: [] })
+  const compaction = makeCompaction(true)
+  const input = {
+    sessionID: SessionSchema.ID.make("ses_wide"),
+    messageID: SessionMessage.ID.make("msg_wide"),
+    entries: [],
+    agent: "director",
+    model: wideModel,
+    request,
+  }
+  expect(compaction.thresholdExceeded(input)).toBe(false)
+  expect(compaction.shouldAutoCompact(input)).toBe(false)
+})
+
 test("compaction prompt preserves detailed work state and relevant files", () => {
   const prompt = SessionCompaction.buildPrompt({ context: ["conversation history"] })
 
@@ -316,14 +336,26 @@ test("nudges once when the reply misses the template, then accepts a corrected s
   expect(ended?.data.text).toBe(SUMMARY_GOOD)
 })
 
-test("empty first reply fails without a nudge", async () => {
+test("empty first reply is nudged once and completes with a valid retry", async () => {
   const entries = Array.from({ length: 24 }, (_, index) => entry(index + 1, `topic ${index + 1} `.repeat(300)))
-  const { compaction, published, requests } = makeSummarizer([Stream.empty])
+  const { compaction, published, requests } = makeSummarizer([Stream.empty, textReply(SUMMARY_GOOD)])
+
+  const outcome = await Effect.runPromise(compaction.compactAfterOverflow(ladderInput(entries)))
+
+  expect(outcome.status).toBe("completed")
+  expect(requests).toHaveLength(2)
+  expect(requests[1].messages).toHaveLength(2)
+  expect(published.some((event) => event.type === "session.next.compaction.failed")).toBe(false)
+})
+
+test("empty reply still fails after the one bounded nudge", async () => {
+  const entries = Array.from({ length: 24 }, (_, index) => entry(index + 1, `topic ${index + 1} `.repeat(300)))
+  const { compaction, published, requests } = makeSummarizer([Stream.empty, Stream.empty])
 
   const outcome = await Effect.runPromise(compaction.compactAfterOverflow(ladderInput(entries)))
 
   expect(outcome.status).toBe("failed")
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(2)
   expect(failedMessage(published)).toBe("摘要为空，已中止压缩")
 })
 

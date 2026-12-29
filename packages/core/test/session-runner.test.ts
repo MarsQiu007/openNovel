@@ -3997,6 +3997,37 @@ describe("SessionRunnerLLM", () => {
     }),
   )
 
+  it.effect("自动压缩失败时活动队列安全挂起且不重放原请求", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      // 先建立一个可摘要的历史尾部，确保长正文触发自动压缩时仍有非空 head
+      responses = [fragmentFixture("text", "text-before-compaction", ["前答".repeat(600)]).completeEvents]
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "前情".repeat(600) }), resume: false })
+      yield* session.resume(sessionID)
+      const workrun = yield* SessionWorkRun.Service
+      const run = yield* workrun.create({ sessionID, goal: "AI 拆章", items: ["第 1 章", "第 2 章"] })
+      yield* workrun.claimNext(run.id)
+      currentModel = compactModel
+      yield* session.prompt({
+        sessionID,
+        prompt: Prompt.make({ text: "正文".repeat(1_000) }),
+        resume: false,
+      })
+      requests.length = 0
+      // 阈值触发的摘要请求两次都返回空正文（首回复 + 一次补正），随后压缩进入失败终态
+      responses = [[], []]
+      yield* session.resume(sessionID)
+
+      expect(requests).toHaveLength(2)
+      expect(JSON.stringify(requests[0]?.messages)).toContain("## Objective")
+      expect(yield* queueInputRows).toHaveLength(0)
+      const suspended = yield* workrun.current(sessionID)
+      expect(suspended?.status).toBe("paused")
+      expect(suspended?.progressNote).toContain("上下文压缩失败")
+    }),
+  )
+
   it.effect("挂起队列守卫放行停机", () =>
     Effect.gen(function* () {
       yield* setup

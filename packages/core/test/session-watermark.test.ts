@@ -187,4 +187,16 @@ describe("SessionWatermark.compute", () => {
     const watermark = compute([entry(1, user("hello"))], 100_000, 20_000)
     expect(watermark.trigger).toEqual({ tokens: 80_000 })
   })
+
+  test("输出上限等于窗口时触发点封顶为窗口一半而非 0", () => {
+    const watermark = SessionWatermark.compute({
+      entries: [entry(1, user("hello"))],
+      agent: "writer",
+      model: current,
+      window: 1_048_576,
+      output: 1_048_576,
+      buffer: 20_000,
+    })
+    expect(watermark.trigger).toEqual({ tokens: 524_288 })
+  })
 })

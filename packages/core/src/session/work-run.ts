@@ -86,7 +86,7 @@ export interface Interface {
   readonly recordProgress: (runID: string, note: string) => Effect.Effect<void, NoActiveRun>
   readonly complete: (runID: string) => Effect.Effect<RunSchema, NoActiveRun | InvalidTransition>
   readonly pause: (sessionID: SessionSchema.ID) => Effect.Effect<RunSchema, NoActiveRun>
-  readonly suspendForProviderError: (sessionID: SessionSchema.ID, note: string) => Effect.Effect<RunSchema | undefined>
+  readonly suspendForFailure: (sessionID: SessionSchema.ID, note: string) => Effect.Effect<RunSchema | undefined>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<RunSchema, NoActiveRun>
   readonly guardDecide: (
     sessionID: SessionSchema.ID,
@@ -494,9 +494,9 @@ const layer = Layer.effect(
           return fromRows(row, yield* selectItems(db, run.id))
         }),
 
-      // provider 失败结算专用：单条 UPDATE 同时落 status 与失败原因，只发一次变更事件；
+      // 失败结算专用：单条 UPDATE 同时落 status 与失败原因，只发一次变更事件；
       // 不复用用户 pause（保留原进度笔记）+ recordProgress（两次写库与两次事件）
-      suspendForProviderError: (sessionID, note) =>
+      suspendForFailure: (sessionID, note) =>
         Effect.gen(function* () {
           const run = yield* current(sessionID)
           if (run === undefined || run.status !== "active") return undefined
