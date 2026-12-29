@@ -17,6 +17,10 @@
 
 - [x] 4.1 在 `packages/core` 运行 `bun test test/session-compaction.test.ts test/session-watermark.test.ts test/session-runner.test.ts`、`bun typecheck`，并对改动文件运行 `bun run lint --`，确认全部通过。
 
+## Implementation Commits
+
+- `6fa5860bf9` `fix(core): 防止输出上限压零压缩阈值并补正空摘要`
+
 ## Workflow follow-up
 
 - 用户人工重跑拆章并确认不再提前触发压缩、队列可推进后，执行受影响的完整包回归。
