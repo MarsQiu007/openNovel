@@ -30,6 +30,7 @@
 ## Implementation Commits
 
 - `6fa5860bf9` `fix(core): 防止输出上限压零压缩阈值并补正空摘要`
+- `fd7dd10f9b` `fix(core): 摘要提示词补收尾指令并为推理留出输出预算`
 
 ## Workflow follow-up
 
