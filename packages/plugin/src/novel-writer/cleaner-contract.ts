@@ -8,7 +8,7 @@
  */
 import { countWords } from "@opennovel-ai/schema/schema"
 import { normalizeChapterMemory, type ChapterMemory } from "./chapter-memory.js"
-import { parseChapterName } from "./tools/import-split-title.js"
+import { normalizeChapterName } from "./tools/import-split-title.js"
 
 /** 修复后章字数与原章偏差硬上限（design D4）：超限拒绝本次修复，降级结构清洗。 */
 export const CLEAN_WORD_DEVIATION = 0.1
@@ -201,8 +201,9 @@ function parseChapterNameField(value: unknown, requireTitle: boolean): string | 
     return null
   }
   if (typeof value !== "string") throw new Error("chapter_name 必须是字符串")
-  const name = parseChapterName(value)
-  if (name.length === 0 || name === "未命名" || name === "无名") {
+  const name = normalizeChapterName(value)
+  const compact = name.replace(/\s+/g, "")
+  if (name.length === 0 || compact === "未命名" || compact === "无名") {
     if (requireTitle) throw new Error("chapter_name 无效（空、纯序号或占位词「未命名」「无名」）：请给出 4-12 字贴内容的名字")
     return null
   }

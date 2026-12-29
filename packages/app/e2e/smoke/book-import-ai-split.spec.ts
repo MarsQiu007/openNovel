@@ -76,6 +76,7 @@ function splitRangeRecord(value: unknown): { min: number; max: number } {
 async function setupImportAiSplitPage(
   page: Page,
   listPage: (cursor: string | null, limit: number) => { data: unknown[]; cursor: Record<string, unknown> },
+  hooks?: { beforeAnalyzeRespond?: (callIndex: number) => Promise<void> },
 ) {
   const state = {
     createCount: 0,
@@ -128,6 +129,7 @@ async function setupImportAiSplitPage(
   await page.route(/\/api\/novel\/import\/analyze(\?|$)/, async (route) => {
     const body = bodyRecord(route.request().postData())
     state.analyzeBodies.push(body)
+    if (hooks?.beforeAnalyzeRespond) await hooks.beforeAnalyzeRespond(state.analyzeBodies.length)
     const range = splitRangeRecord(body.splitRange)
     const preview =
       body.forceSplitRange === true
@@ -303,4 +305,72 @@ test("AI 拆章强制按字数范围复选框：默认未勾选禁用输入，�
   expect(state.applyBodies[0]?.previewToken).toBe("tok_force_1800_3000")
   expect(state.prompts[0]?.text).toContain("强制按字数范围拆章")
   expect(state.prompts[0]?.text).toContain("1800")
+})
+
+test("强制范围重分析期间控件禁用防参数漂移，返回文件页改参数不自动抢跑解析", async ({ page }) => {
+  let releaseSecond: () => void = () => {}
+  let markSecondStarted: () => void = () => {}
+  const secondStarted = new Promise<void>((resolve) => {
+    markSecondStarted = resolve
+  })
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve
+  })
+  const state = await setupImportAiSplitPage(
+    page,
+    () => ({ data: [], cursor: { previous: null, next: null } }),
+    {
+      beforeAnalyzeRespond: async (callIndex) => {
+        if (callIndex !== 2) return
+        markSecondStarted()
+        await secondGate
+      },
+    },
+  )
+
+  await page.goto(`/${base64Encode(directory)}/novel/import`)
+  await page.setInputFiles('input[type="file"]', {
+    name: `${BOOK_TITLE}.txt`,
+    mimeType: "text/plain",
+    buffer: Buffer.from("第一章 起点\n\n正文内容。"),
+  })
+  await page.locator('select:has(option[value="ai"])').selectOption("ai")
+  await page.getByRole("button", { name: "开始解析" }).click()
+  const confirmButton = page.getByRole("button", { name: "确认导入" })
+  await expect(confirmButton).toBeVisible()
+  expect(state.analyzeBodies).toHaveLength(1)
+
+  const forceInput = page.getByLabel("强制按字数范围拆章")
+  const forceLabel = page.locator('label[data-slot="switch-label"]', { hasText: "强制按字数范围拆章" })
+  const rangeInputs = page.locator('input[type="number"]')
+
+  await forceLabel.click()
+  await secondStarted
+  await expect(forceInput).toBeChecked()
+  await expect(forceInput).toBeDisabled()
+  await expect(rangeInputs.nth(0)).toBeDisabled()
+  await expect(rangeInputs.nth(1)).toBeDisabled()
+  await expect(confirmButton).toBeDisabled()
+
+  releaseSecond()
+  await expect(confirmButton).toBeEnabled()
+  await expect(forceInput).toBeEnabled()
+  await expect(rangeInputs.nth(0)).toBeEnabled()
+  expect(state.analyzeBodies).toHaveLength(2)
+
+  await page.getByRole("button", { name: "返回", exact: true }).click()
+  await expect(page.getByRole("button", { name: "开始解析" })).toBeVisible()
+  await rangeInputs.nth(0).fill("1600")
+  await rangeInputs.nth(0).blur()
+  await forceLabel.click()
+  await expect(forceInput).not.toBeChecked()
+  await page.waitForTimeout(200)
+  expect(state.analyzeBodies).toHaveLength(2)
+  await expect(page.getByRole("button", { name: "开始解析" })).toBeVisible()
+
+  await page.getByRole("button", { name: "开始解析" }).click()
+  await expect(confirmButton).toBeVisible()
+  expect(state.analyzeBodies).toHaveLength(3)
+  expect(state.analyzeBodies[2]?.forceSplitRange).toBe(false)
+  expect(state.analyzeBodies[2]?.splitRange).toEqual({ min: 1600, max: 3000 })
 })

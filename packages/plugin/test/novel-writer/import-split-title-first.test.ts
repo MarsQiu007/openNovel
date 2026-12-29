@@ -22,8 +22,12 @@ import {
   VolumeTable,
 } from "../../src/novel-writer/session-store.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
+import { createChapterTools } from "../../src/novel-writer/tools/chapter.js"
+import { normalizeChapterName } from "../../src/novel-writer/tools/import-split-title.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
 import { createToolContext } from "./runtime-assembly-helpers.js"
+
+const chapterTools = createChapterTools({ session: { get: async () => undefined } })
 
 const NOVEL_ID = "novel-title-first"
 
@@ -336,7 +340,7 @@ function pickCutBeforeHeading(windowOutput: string, headingLine: string): number
 }
 
 describe("ai-split-title-first 区间组章模式", () => {
-  test("强制跨章合并剔除中间标题行，字数偏差回退的 sourceParagraphs 与 chapter_text 严格一致", async () => {
+  test("强制跨章合并剔除中间标题行，无 segments 时回退正文与 chapter_text 逐字一致", async () => {
     const b1 = makeBody("春潮初起", 220)
     const b2 = makeBody("夏雷滚滚", 220)
     const b3 = makeBody("秋叶飘零", 220)
@@ -509,9 +513,174 @@ describe("parseCleanerOutput chapter_name 与 requireTitle 契约", () => {
     }
   })
 
+  test("纯中文数字序号与含空格占位词按 requireTitle 规则处理，前缀序号与内嵌空白被清洗", () => {
+    for (const bad of ["一", "十二", "Chapter 1", "未 命名", "无 名"]) {
+      expect(() =>
+        parseCleanerOutput(JSON.stringify({ ...base, chapter_name: bad }), { ...input, requireTitle: true }),
+      ).toThrow(/chapter_name/)
+      expect(parseCleanerOutput(JSON.stringify({ ...base, chapter_name: bad }), input).chapterName).toBeNull()
+    }
+    expect(parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "1. 雨夜来客" }), { ...input, requireTitle: true }).chapterName).toBe("雨夜来客")
+    expect(parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "12、雨夜来客" }), { ...input, requireTitle: true }).chapterName).toBe("雨夜来客")
+    expect(parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "雨夜\n来客" }), { ...input, requireTitle: true }).chapterName).toBe("雨夜 来客")
+    expect(parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "Chapter 1 风起" }), { ...input, requireTitle: true }).chapterName).toBe("风起")
+  })
+
   test("chapter_name 超 30 字或非字符串时拒绝", () => {
     expect(() => parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "长".repeat(31) }), input)).toThrow("30 字上限")
     expect(() => parseCleanerOutput(JSON.stringify({ ...base, chapter_name: "长".repeat(31) }), { ...input, requireTitle: true })).toThrow("30 字上限")
     expect(() => parseCleanerOutput(JSON.stringify({ ...base, chapter_name: 123 }), input)).toThrow("chapter_name 必须是字符串")
+  })
+})
+
+describe("章名规范化与提示/落章口径一致（审查收尾修复）", () => {
+  test("normalizeChapterName 剥多形态序号、折叠空白且纯中文序号得空串，不误伤正常名字", () => {
+    expect(normalizeChapterName("Chapter 1 风起")).toBe("风起")
+    expect(normalizeChapterName("chapter 12：雨夜")).toBe("雨夜")
+    expect(normalizeChapterName("Chapter 1")).toBe("")
+    expect(normalizeChapterName("1. 雨夜来客")).toBe("雨夜来客")
+    expect(normalizeChapterName("1.雨夜来客")).toBe("雨夜来客")
+    expect(normalizeChapterName("12、雨夜来客")).toBe("雨夜来客")
+    expect(normalizeChapterName("十二、雨夜来客")).toBe("雨夜来客")
+    expect(normalizeChapterName("12 雨夜来客")).toBe("雨夜来客")
+    expect(normalizeChapterName("一")).toBe("")
+    expect(normalizeChapterName("十二")).toBe("")
+    expect(normalizeChapterName("第12章")).toBe("")
+    expect(normalizeChapterName("１２")).toBe("")
+    expect(normalizeChapterName("雨夜\n来客")).toBe("雨夜 来客")
+    expect(normalizeChapterName("雨夜   来客")).toBe("雨夜 来客")
+    expect(normalizeChapterName("三更灯火")).toBe("三更灯火")
+    expect(normalizeChapterName("千里")).toBe("千里")
+    expect(normalizeChapterName("尾声")).toBe("尾声")
+    expect(normalizeChapterName("番外 南方来信")).toBe("番外 南方来信")
+  })
+
+  test("英文 Chapter N 原名剥序号落章；纯 Chapter N 无名字时提示与落章一致走 AI 名", async () => {
+    const text = [
+      "Chapter 1 风起", "清晨出发。山路难行。",
+      "Chapter 2", "夜雨相逢。灯下长谈。",
+    ].join("\n\n")
+    setupBook(text, { forceSplitRange: false })
+
+    const win1 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win1.metadata?.chapter_name_hint).toBe("风起")
+    expect(win1.metadata?.require_ai_title).toBe(false)
+    const ext1 = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: String(win1.metadata?.window_id) },
+      toolCtx(),
+    )
+    const com1 = await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, draft_id: String(ext1.metadata?.draft_id), title: "模型自报名被忽略", content: String(ext1.metadata?.chapter_text) },
+      toolCtx(),
+    )
+    expect(com1.output).toContain("第001章 风起")
+
+    const win2 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win2.metadata?.chapter_name_hint).toBeNull()
+    expect(win2.metadata?.require_ai_title).toBe(true)
+    const ext2 = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: String(win2.metadata?.window_id) },
+      toolCtx(),
+    )
+    expect(ext2.metadata?.require_ai_title).toBe(true)
+    const com2 = await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, draft_id: String(ext2.metadata?.draft_id), title: " 1. 雨夜\n来客 ", content: String(ext2.metadata?.chapter_text) },
+      toolCtx(),
+    )
+    expect(com2.output).toContain("第002章 雨夜 来客")
+    const titles = getDb(projectDir).select().from(ChapterTable).orderBy(asc(ChapterTable.order)).all().map((r) => r.title)
+    expect(titles).toEqual(["第001章 风起", "第002章 雨夜 来客"])
+  })
+
+  test("commit 对纯中文序号与含空格占位词拒绝且不动游标草稿", async () => {
+    const text = ["第十二章", "夜雨敲窗。灯火摇曳。"].join("\n\n")
+    setupBook(text, { forceSplitRange: false })
+    const ext = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: String((await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())).metadata?.window_id) },
+      toolCtx(),
+    )
+    const draftId = String(ext.metadata?.draft_id)
+    for (const bad of ["一", "十二", "Chapter 1", "未 命名", "无 名"]) {
+      await expectFailure(
+        importSplitTools.import_split_commit.execute(
+          { novel_id: NOVEL_ID, draft_id: draftId, title: bad, content: String(ext.metadata?.chapter_text) },
+          toolCtx(),
+        ),
+        "content_rejected",
+        "名字无效",
+      )
+    }
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toHaveLength(0)
+    expect((await getNovelArchive(NOVEL_ID, projectDir))?.split_cursor).toBe(0)
+  })
+
+  test("带非空 segments 的回退按原书换行保底（无标题、文字与字数一致）且可正常补清洗", async () => {
+    const b1 = "春潮句子。".repeat(60)
+    const b2 = "夏雷句子。".repeat(60)
+    const b3 = "秋叶句子。".repeat(60)
+    const text = ["第一章 春", b1, "第二章 夏", b2, "第三章 秋", b3].join("\n\n")
+    setupBook(text, { forceSplitRange: true, minWords: 200, maxWords: 1500 })
+
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    const endSentence = pickCutBeforeHeading(win.output, "第三章 秋")
+    const ext = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: String(win.metadata?.window_id), end_sentence: endSentence, segments: [20, 40, 60] },
+      toolCtx(),
+    )
+    const chapterText = String(ext.metadata?.chapter_text)
+    const committed = await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, draft_id: String(ext.metadata?.draft_id), title: "春", content: "太短。" },
+      toolCtx(),
+    )
+    expect(committed.metadata?.clean_fallback).toBe(true)
+    const [row] = getDb(projectDir).select().from(ChapterTable).all()
+    if (row === undefined) throw new Error("落章行不存在")
+    expect(row.content).not.toBe(chapterText)
+    expect(row.content.replace(/\s+/g, "")).toBe(chapterText.replace(/\s+/g, ""))
+    expect(row.word_count).toBe(Number(ext.metadata?.raw_word_count))
+    expect(row.content).not.toContain("第一章")
+    expect(row.content).not.toContain("第二章")
+
+    const resolved = await chapterTools.update_chapter.execute(
+      {
+        chapter_id: row.id,
+        resolve_split_cleaning: true,
+        content: row.content.replace(/。/g, "！"),
+      },
+      toolCtx(),
+    )
+    expect(resolved.metadata?.split_cleaning_resolved).toBe(true)
+    expect(getDb(projectDir).select().from(ChapterTable).all()[0]?.split_cleaning_pending).toBeNull()
+  })
+
+  test("尾部纯标题吸收条件更新未命中（changes=0）时不谎报 exhausted，清障后正常耗尽", async () => {
+    const text = ["第一章 有正文", "正文第一句。正文第二句。", "第二章 空标题"].join("\n\n")
+    setupBook(text, { forceSplitRange: false })
+    const win1 = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    const ext1 = await importSplitTools.import_split_extract.execute(
+      { novel_id: NOVEL_ID, window_id: String(win1.metadata?.window_id) },
+      toolCtx(),
+    )
+    await importSplitTools.import_split_commit.execute(
+      { novel_id: NOVEL_ID, draft_id: String(ext1.metadata?.draft_id), title: "有正文", content: String(ext1.metadata?.chapter_text) },
+      toolCtx(),
+    )
+    const beforeCursor = (await getNovelArchive(NOVEL_ID, projectDir))?.split_cursor ?? -1
+    expect(beforeCursor).toBeLessThan(text.length)
+
+    const db = getDb(projectDir)
+    db.$client.exec("CREATE TRIGGER skip_archive_cursor BEFORE UPDATE ON novel_archives BEGIN SELECT RAISE(IGNORE); END")
+    await expectFailure(
+      importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx()),
+      "gate_blocked",
+      "并发推进",
+    )
+    expect((await getNovelArchive(NOVEL_ID, projectDir))?.split_cursor).toBe(beforeCursor)
+    expect(getDb(projectDir).select().from(ChapterTable).all()).toHaveLength(1)
+
+    db.$client.exec("DROP TRIGGER skip_archive_cursor")
+    const recovered = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(recovered.metadata?.exhausted).toBe(true)
+    expect((await getNovelArchive(NOVEL_ID, projectDir))?.split_cursor).toBe(text.length)
   })
 })

@@ -7,6 +7,7 @@
 import { BARE_NUMBER_HEADING, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
 
 const TITLE_ORDINAL_PREFIX = /^\s*第\s*[0-9０-９一二三四五六七八九十百千]+\s*[章回节卷部]\s*[：:、.．\-—·\s]*/
+const SPLIT_ORDINAL_PREFIX = /^(?:第\s*[0-9０-９零一二两三四五六七八九十百千万]+\s*[章回节卷部]|[Cc]hapter\s*[0-9０-９]+|[0-9０-９]+|[零一二两三四五六七八九十百千万]+)(?:\s*[：:、.．\-—·]\s*|\s+|$)/
 export const TITLE_SELF_NUMBER = /[（(]\s*(\d+)\s*[）)]\s*$/
 const CHAPTER_INLINE_PREFIX = /^第\s*([0-9０-９一二两三四五六七八九十百千万]+)\s*章(?:\s+|$)/
 
@@ -15,6 +16,16 @@ export function parseChapterName(title: string): string {
   const trimmed = title.trim()
   if (BARE_NUMBER_HEADING.test(trimmed)) return ""
   return trimmed.replace(TITLE_ORDINAL_PREFIX, "").replace(TITLE_SELF_NUMBER, "").trim()
+}
+
+/** 拆章名字部分清洗：剥第N章/Chapter N/数字/中文数字序号前缀与尾编号、折叠内嵌空白；纯序号或纯空白得空串。 */
+export function normalizeChapterName(value: string): string {
+  return value
+    .trim()
+    .replace(SPLIT_ORDINAL_PREFIX, "")
+    .replace(TITLE_SELF_NUMBER, "")
+    .replace(/\s+/g, " ")
+    .trim()
 }
 
 /** 数字章序：特殊章题无编号时返回 null。 */

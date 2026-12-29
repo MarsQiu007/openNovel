@@ -269,9 +269,11 @@ export default function NovelImportWizard() {
       <div class="flex flex-col gap-2">
         <Switch
           checked={forceSplitRange()}
+          disabled={analyzeImport.isPending}
           onChange={(checked: boolean) => {
             setForceSplitRange(checked)
-            if (preview() !== null) void parse()
+            // 仅预览页自动重分析；Step 0 改参数只更新本地状态，由用户点「开始解析」触发
+            if (step() === 1 && preview() !== null) void parse()
           }}
         >
           {language.t("novel.import.forceSplitRange")}
@@ -284,10 +286,10 @@ export default function NovelImportWizard() {
             class="w-24"
             aria-label={language.t("novel.import.splitRangeLabel")}
             value={String(splitRange().min)}
-            disabled={!forceSplitRange()}
+            disabled={!forceSplitRange() || analyzeImport.isPending}
             onInput={(e) => setSplitRange({ ...splitRange(), min: Number(e.currentTarget.value) })}
             onBlur={() => {
-              if (forceSplitRange() && preview() !== null) void parse()
+              if (step() === 1 && forceSplitRange() && preview() !== null) void parse()
             }}
           />
           <span class="text-xs text-v2-text-text-muted">—</span>
@@ -297,10 +299,10 @@ export default function NovelImportWizard() {
             class="w-24"
             aria-label={language.t("novel.import.splitRangeLabel")}
             value={String(splitRange().max)}
-            disabled={!forceSplitRange()}
+            disabled={!forceSplitRange() || analyzeImport.isPending}
             onInput={(e) => setSplitRange({ ...splitRange(), max: Number(e.currentTarget.value) })}
             onBlur={() => {
-              if (forceSplitRange() && preview() !== null) void parse()
+              if (step() === 1 && forceSplitRange() && preview() !== null) void parse()
             }}
           />
         </div>

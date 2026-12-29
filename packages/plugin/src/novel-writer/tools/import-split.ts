@@ -16,7 +16,7 @@ import { Schema } from "effect"
 import { and, desc, eq, lt, ne } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
-import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
+import { type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
 import { parseCharacterAliases, parseCharacterProfile } from "@opennovel-ai/novel-store"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } from "../chapter-memory.js"
@@ -24,7 +24,7 @@ import { scanReferences } from "../state-commit.js"
 import { defineTool } from "../../v2/effect/tool.js"
 import { toolFailure } from "../../v2/effect/tool-failure.js"
 import { BOOK_BASELINE_ENTITY, BOOK_BASELINE_FIELD, ChapterTable, ChapterVersionTable, CharacterTable, RelationshipTable, computeFingerprint, createChapterTx, createVolumeTx, enqueueManualEditSync, getDb, getNovelArchive, getNovelForSession, NovelArchiveTable, NovelSplitDraftTable, NovelTable, type Tx, VolumeTable, withTransaction } from "../session-store.js"
-import { chapterTitleNumber, parseChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts } from "./import-split-title.js"
+import { chapterTitleNumber, normalizeChapterName, planChapterTitleRepairs, stripCleanerTitleArtifacts } from "./import-split-title.js"
 import { isNovelGenre, NOVEL_GENRES } from "./novel.js"
 import { projectDirFromCtx, resolveNovelId } from "./shared.js"
 import { findCharacterPairCandidates } from "../character-identity.js"
@@ -412,7 +412,7 @@ function resolveChapterBoundary(context: SplitContext, range: WindowRange): Boun
   const chapterHeadingUnit = titleBlock.chapterHeadingUnit
   const headingMatch = chapterHeadingUnit !== undefined ? matchHeadingLine(chapterHeadingUnit.headingTitle) : null
   const isPrologue = headingMatch !== null && headingMatch.kind === "chapter" && headingMatch.special === "prologue"
-  const rawNameHint = chapterHeadingUnit !== undefined ? parseChapterName(chapterHeadingUnit.headingTitle) : ""
+  const rawNameHint = chapterHeadingUnit !== undefined ? normalizeChapterName(chapterHeadingUnit.headingTitle) : ""
   const chapterNameHint = rawNameHint.length > 0 ? rawNameHint : null
 
   if (usesOriginalChapters(context)) {
@@ -471,22 +471,18 @@ function findGoverningVolumeTitle(context: SplitContext, cursor: number): string
   return governing
 }
 
-/** 名字部分硬校验：非空（纯序号与占位词拒绝）且不超过 30 字。 */
+/** 名字部分硬校验：剥序号并归一空白后非空（纯序号与占位词拒绝）且不超过 30 字。 */
 function requireChapterName(rawTitle: string): string {
-  const name = parseChapterName(rawTitle)
-  if (name.length === 0 || name === "未命名" || name === "无名")
+  const name = normalizeChapterName(rawTitle)
+  const compact = name.replace(/\s+/g, "")
+  if (name.length === 0 || compact === "未命名" || compact === "无名")
     throw toolFailure("content_rejected", "本章无可用原书名字或名字无效：请给出 4-12 字贴内容的名字（不带序号，勿用「未命名」占位）。")
   if (name.length > 30)
     throw toolFailure("content_rejected", "章题名字部分约 " + name.length + " 字超过 30 字上限：请压缩为 4-12 字的简洁名字。")
   return name
 }
 
-/** 存档章题行是否纯序号（裸数字行或「第N章」无名字）。 */
-function isPureOrdinalHeading(line: string): boolean {
-  return BARE_NUMBER_HEADING.test(line) || parseChapterName(line).length === 0
-}
-
-/** 区间内全部标题行相对 baseOffset 的排除范围（extract 与 commit 回退基准共用，保证正文切片严格一致）。 */
+/** 区间内全部标题行相对 baseOffset 的排除范围（extract 与 commit 回退基准共用，保证两侧剔除相同标题行）。 */
 function headingExclusionOffsets(units: readonly SplitUnit[], startIdx: number, endIdx: number, baseOffset: number) {
   return units
     .slice(startIdx, endIdx + 1)
@@ -498,7 +494,7 @@ function headingExclusionOffsets(units: readonly SplitUnit[], startIdx: number, 
 function composeSplitTitle(archivedHeadingLine: string | undefined, aiTitle: string, nextNumber: number, isFirstChapter: boolean): string {
   const match = archivedHeadingLine !== undefined ? matchHeadingLine(archivedHeadingLine) : null
   if (isFirstChapter && match !== null && match.kind === "chapter" && match.special === "prologue") return "第000章 序"
-  const archivedName = archivedHeadingLine !== undefined ? parseChapterName(archivedHeadingLine) : ""
+  const archivedName = archivedHeadingLine !== undefined ? normalizeChapterName(archivedHeadingLine) : ""
   const name = archivedName.length > 0 ? archivedName : requireChapterName(aiTitle)
   return "第" + String(nextNumber).padStart(3, "0") + "章 " + name
 }
@@ -602,11 +598,14 @@ export const importSplitTools = {
       if (context.units[startIdx].start !== context.cursor)
         throw toolFailure("gate_blocked", "拆章游标与句流单元不对齐（存档文本可能被外部修改），无法继续组章；请重新以 AI 拆章方式导入。", { code: "cursor_misaligned" })
       if (!context.units.slice(startIdx).some((unit) => !unit.heading)) {
-        getDb(ctx.directory)
+        const absorbed: unknown = getDb(ctx.directory)
           .update(NovelArchiveTable)
           .set({ split_cursor: context.text.length, updated_at: Date.now() })
           .where(and(eq(NovelArchiveTable.novel_id, context.novelId), eq(NovelArchiveTable.split_cursor, context.cursor)))
           .run()
+        // 条件更新未命中（游标被并发推进）时不得谎报全书耗尽，避免编排方据此 skip 剩余章节
+        if (typeof absorbed === "object" && absorbed !== null && "changes" in absorbed && Number(absorbed.changes) !== 1)
+          throw toolFailure("gate_blocked", "拆章游标已并发推进，尾部空标题未重复吸收，请重新执行 import_split_window。", { code: "cursor_advanced" })
         return {
           title: "import_split_window",
           output: `游标后仅剩空标题尾，拆章游标已推进至全书末尾。\nexhausted: true\narchive_word_count: ${context.archive.word_count}`,
@@ -932,6 +931,7 @@ export const importSplitTools = {
       const startIdx = context.units.findIndex((unit) => unit.start === draft.window_cursor)
       const endIdx = context.units.findIndex((unit) => unit.end === draft.end_offset)
       const titleBlock = chapterTitleBlock(context, draft.window_cursor, startIdx)
+      // 保底回退按原书原始换行分段（不套 cutter segments），与 extract 共用标题排除集，保证无标题且文字/字数一致
       const sourceParagraphs = buildParagraphs(slice, [], headingExclusionOffsets(context.units, startIdx, endIdx, draft.window_cursor))
       const cleanedParagraphs = stripCleanerTitleArtifacts(
         rawContent.split(/\n+/).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph.length > 0),
