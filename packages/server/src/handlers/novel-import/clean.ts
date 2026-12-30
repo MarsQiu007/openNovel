@@ -3,12 +3,13 @@
  *
  * 规则顺序：行空白裁剪（trim 前记录段首缩进标记）→ 空行折叠 → 全半角标点归一 →
  * 逐行机械重复清除 → 广告行清除 → 段落重组。去重与广告必须先于重组执行
- * （否则短行被并进前段后特征丢失）；候选标题行与场景分隔线不合并也不被并入，
+ * （否则短行被并进前段后特征丢失）；候选标题行（与结构解析同源的序列感知判定，
+ * 含序号空白与接续章号的句读标点章题）与场景分隔线不合并也不被并入，
  * 防章题在章题识别前被并入正文。重组依据段落信号：段首缩进与空行为首要判据，
  * 句末标点与右引号为辅助判据；仅当信号占比落在有效区间才启用「段内句间聚合」，
  * 避免把无信号书并成一段、或把诗歌/剧本等逐行版式误判。纯函数无 IO。
  */
-import { looksLikeHeadingLine } from "./structure"
+import { makeHeadingLineMatcher } from "@opennovel-ai/novel-store/heading"
 
 export interface CleanSummary {
   whitespaceTrimmed: number
@@ -71,8 +72,13 @@ function joinParagraphLines(previous: string, line: string): string {
 }
 
 /** 合并决策：标题行与场景分隔线双向保护；缩进新段；右引号对话段保护；句内断行合并；段内句间聚合受护栏控制。 */
-function shouldMerge(previous: CleanLine, line: CleanLine, sentenceGapMergeEnabled: boolean): boolean {
-  if (looksLikeHeadingLine(previous.text) || looksLikeHeadingLine(line.text)) return false
+function shouldMerge(
+  previous: CleanLine,
+  line: CleanLine,
+  sentenceGapMergeEnabled: boolean,
+  headingLines: WeakSet<CleanLine>,
+): boolean {
+  if (headingLines.has(previous) || headingLines.has(line)) return false
   if (SCENE_BREAK.test(previous.text) || SCENE_BREAK.test(line.text)) return false
   if (line.indented) return false
   if (RIGHT_QUOTE_ENDING.test(previous.text)) return false
@@ -145,6 +151,13 @@ export function cleanText(raw: string): { text: string; summary: CleanSummary } 
     return true
   })
 
+  // 标题保护与结构解析同源：按规范化后的行序做序列感知判定，带标点章题不会被并进正文
+  const matchHeadingLine = makeHeadingLineMatcher()
+  const headingLines = new WeakSet<CleanLine>()
+  for (const line of withoutAds) {
+    if (line.text.length > 0 && matchHeadingLine(line.text) !== null) headingLines.add(line)
+  }
+
   // 段落信号统计（合并前）：缩进占比与空行占比任一落在有效区间，即启用段内句间聚合
   const contentCount = withoutAds.filter((line) => line.text.length > 0).length
   const indentedCount = withoutAds.filter((line) => line.text.length > 0 && line.indented).length
@@ -156,7 +169,12 @@ export function cleanText(raw: string): { text: string; summary: CleanSummary } 
   const merged: CleanLine[] = []
   for (const line of withoutAds) {
     const previous = merged[merged.length - 1]
-    if (previous === undefined || previous.text === "" || line.text === "" || !shouldMerge(previous, line, sentenceGapMergeEnabled)) {
+    if (
+      previous === undefined ||
+      previous.text === "" ||
+      line.text === "" ||
+      !shouldMerge(previous, line, sentenceGapMergeEnabled, headingLines)
+    ) {
       merged.push(line)
       continue
     }

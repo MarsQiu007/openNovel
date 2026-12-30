@@ -37,7 +37,7 @@ import { decodeDataUrlBytes, decodeWithEncoding, detectAndDecode } from "./encod
 import { DEFAULT_SPLIT_RANGE, parseStructure, splitByRange, type ParsedVolume } from "./structure"
 import { cleanText, emptyCleanSummary, type CleanSummary } from "./clean"
 
-const PARSER_VERSION = "book-import-v4"
+const PARSER_VERSION = "book-import-v5"
 
 /** 导入建书的默认题材（契约无题材字段，沿用既有题材表首项；建书后可再改）。 */
 const IMPORT_DEFAULT_GENRE = "玄幻"

@@ -426,6 +426,50 @@ describe("import_split_extract", () => {
     expect(headingLine ?? "").toContain("【章题】")
   })
 
+  test("序号带空白与逗号的章题按章号接续识别并保留原书名字落章", async () => {
+    const punctuated = [
+      "第 10 章 前一章",
+      "前一章正文。",
+      "第 11 章 你好，再见",
+      "第十一章正文。",
+      "第 12 章 下一章",
+      "第十二章正文。",
+    ].join("\n\n")
+    await setupAiBook(punctuated)
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win.metadata?.skip_cutter).toBe(true)
+    expect(win.metadata?.boundary_mode).toBe("forced")
+
+    const first = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(first.metadata?.title_hint).toBe("第 10 章 前一章")
+    expect(Number(first.metadata?.end_offset)).toBe(punctuated.indexOf("第 11 章 你好，再见"))
+    const firstCommit = await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        draft_id: String(first.metadata?.draft_id),
+        title: "模型自报名",
+        content: String(first.metadata?.chapter_text),
+      },
+      toolCtx(),
+    )
+    expect(firstCommit.output).toContain("第001章 前一章")
+
+    const second = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(second.metadata?.title_hint).toBe("第 11 章 你好，再见")
+    expect(second.metadata?.chapter_name_hint).toBe("你好，再见")
+    expect(String(second.metadata?.chapter_text)).not.toContain("第 11 章")
+    const secondCommit = await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        draft_id: String(second.metadata?.draft_id),
+        title: "模型自报名",
+        content: String(second.metadata?.chapter_text),
+      },
+      toolCtx(),
+    )
+    expect(secondCommit.output).toContain("第002章 你好，再见")
+  })
+
   test("引号未闭合处收章容错放行并给出定位警告", async () => {
     const text = "他说：“今天来。明天走。"
     await setupAiBook(text)
@@ -1206,6 +1250,18 @@ describe("repair_split_title_blocks", () => {
     expect(result.metadata?.skipped_count).toBe(1)
     expect(getDb(projectDir).select().from(ChapterTable).all()).toEqual(before)
     expect(getDb(projectDir).select().from(ChapterVersionTable).all()).toHaveLength(0)
+  })
+
+  test("带空白序号与标点的原书章题残留按章名匹配整行移除", async () => {
+    await setupAiBook(TEXT_PLAIN)
+    insertRepairChapter("chapter-punctuated", "第2章 你好，再见", "第 11 章 你好，再见\n\n正文。", 1)
+    const result = await importSplitTools.repair_split_title_blocks.execute(
+      { novel_id: NOVEL_ID, confirm: true },
+      toolCtx(),
+    )
+    expect(result.metadata?.candidate_count).toBe(1)
+    const row = getDb(projectDir).select().from(ChapterTable).where(eq(ChapterTable.id, "chapter-punctuated")).get()
+    expect(row?.content).toBe("正文。")
   })
 
   test("确认后归档旧正文、更新字数并幂等", async () => {

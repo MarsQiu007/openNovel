@@ -4,7 +4,12 @@
  * 新管线以无标题存档正文为基准识别 cleaner 补写内容；存量修复只接受与当前
  * 章/卷元数据明确对应的开头残留，无法证明归属时保留并报告。
  */
-import { BARE_NUMBER_HEADING, matchHeadingLine, parseChapterNumber } from "@opennovel-ai/novel-store/heading"
+import {
+  BARE_NUMBER_HEADING,
+  matchHeadingCandidate,
+  matchHeadingLine,
+  parseChapterNumber,
+} from "@opennovel-ai/novel-store/heading"
 
 const TITLE_ORDINAL_PREFIX = /^\s*第\s*[0-9０-９一二三四五六七八九十百千]+\s*[章回节卷部]\s*[：:、.．\-—·\s]*/
 const SPLIT_ORDINAL_PREFIX = /^(?:第\s*[0-9０-９零一二两三四五六七八九十百千万]+\s*[章回节卷部]|[Cc]hapter\s*[0-9０-９]+|[0-9０-９]+|[零一二两三四五六七八九十百千万]+)(?:\s*[：:、.．\-—·]\s*|\s+|$)/
@@ -30,7 +35,7 @@ export function normalizeChapterName(value: string): string {
 
 /** 数字章序：特殊章题无编号时返回 null。 */
 export function chapterTitleNumber(title: string): number | null {
-  const match = /^第([0-9０-９一二两三四五六七八九十百千万]+)章/.exec(title.trim())
+  const match = /^第\s*([0-9０-９零一二两三四五六七八九十百千万]+)\s*章/.exec(title.trim())
   return match === null ? null : parseChapterNumber(match[1] ?? "")
 }
 
@@ -48,12 +53,30 @@ export function stripCleanerTitleArtifacts(
   const result = [...paragraphs]
   const sourceFirst = sourceParagraphs[0] ?? ""
   const sourcePrefix = chapterInlinePrefix(sourceFirst)
+  const sourceBody = sourcePrefix === null ? sourceFirst : sourceFirst.slice(sourcePrefix.text.length).trimStart()
   while (result.length > 0) {
     const first = result[0]
     if (first === sourceFirst) break
-    if (matchHeadingLine(first) !== null) {
-      result.shift()
-      continue
+    if (matchHeadingCandidate(first) !== null) {
+      if (matchHeadingLine(first) !== null) {
+        result.shift()
+        continue
+      }
+      // 含标点的候选可能是 cleaner 给原正文补上的行内章号前缀（如「第1章 他推开门。」），
+      // 去掉前缀后与原正文一致时不能整段删除。
+      const prefix = chapterInlinePrefix(first)
+      const inlineBody = prefix === null ? null : first.slice(prefix.text.length).trimStart()
+      const sourceText = sourceFirst.trim()
+      const sourceTextBody = sourceBody.trim()
+      const preservesSource =
+        inlineBody !== null &&
+        (inlineBody === sourceText ||
+          inlineBody === sourceTextBody ||
+          (inlineBody.length > 0 && (sourceText.startsWith(inlineBody) || sourceTextBody.startsWith(inlineBody))))
+      if (!preservesSource) {
+        result.shift()
+        continue
+      }
     }
     const prefix = chapterInlinePrefix(first)
     if (prefix === null || sourcePrefix?.number === prefix.number) break
@@ -116,7 +139,7 @@ export function planChapterTitleRepairs(
     let skipReason: string | null = null
     while (result.length > 0) {
       const first = result[0]
-      const heading = matchHeadingLine(first)
+      const heading = matchHeadingCandidate(first)
       if (heading?.kind === "volume") {
         if (volumeTitle !== null && first === volumeTitle) {
           removed.push(first)
@@ -135,8 +158,12 @@ export function planChapterTitleRepairs(
           result.shift()
           continue
         }
-        skipReason = "开头章题与当前章题或章序不对应"
-        break
+        // 无标点章题维持原有保守跳过；含标点候选可能只是正文行的行内章号前缀（如「第3章 他翻开书。」），
+        // 继续走下方前缀匹配，避免把本可由前缀规则修复的正文误判为不一致标题。
+        if (matchHeadingLine(first) !== null) {
+          skipReason = "开头章题与当前章题或章序不对应"
+          break
+        }
       }
       const prefix = chapterInlinePrefix(first)
       if (prefix !== null) {
@@ -151,6 +178,10 @@ export function planChapterTitleRepairs(
           continue
         }
         skipReason = "开头行内章号与当前章序不对应"
+        break
+      }
+      if (heading?.kind === "chapter") {
+        skipReason = "开头章题与当前章题或章序不对应"
         break
       }
       break

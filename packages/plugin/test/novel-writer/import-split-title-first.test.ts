@@ -23,7 +23,11 @@ import {
 } from "../../src/novel-writer/session-store.js"
 import { importSplitTools } from "../../src/novel-writer/tools/import-split.js"
 import { createChapterTools } from "../../src/novel-writer/tools/chapter.js"
-import { normalizeChapterName } from "../../src/novel-writer/tools/import-split-title.js"
+import {
+  chapterTitleNumber,
+  normalizeChapterName,
+  stripCleanerTitleArtifacts,
+} from "../../src/novel-writer/tools/import-split-title.js"
 import { parseCleanerOutput } from "../../src/novel-writer/cleaner-contract.js"
 import { createToolContext } from "./runtime-assembly-helpers.js"
 
@@ -553,6 +557,20 @@ describe("章名规范化与提示/落章口径一致（审查收尾修复）", 
     expect(normalizeChapterName("千里")).toBe("千里")
     expect(normalizeChapterName("尾声")).toBe("尾声")
     expect(normalizeChapterName("番外 南方来信")).toBe("番外 南方来信")
+  })
+
+  test("带空白序号与标点名字的章题序号/名字解析", () => {
+    expect(chapterTitleNumber("第 11 章 你好，再见")).toBe(11)
+    expect(chapterTitleNumber("第11章 你好，再见")).toBe(11)
+    expect(normalizeChapterName("第 11 章 你好，再见")).toBe("你好，再见")
+  })
+
+  test("带标点章题回声整行移除，行内章号前缀仍只剥前缀", () => {
+    expect(stripCleanerTitleArtifacts(["第 11 章 你好，再见", "正文。"], ["正文。"])).toEqual(["正文。"])
+    expect(stripCleanerTitleArtifacts(["第1章 他推开门。", "屋内一片漆黑。"], ["他推开门。屋内一片漆黑。"])).toEqual([
+      "他推开门。",
+      "屋内一片漆黑。",
+    ])
   })
 
   test("英文 Chapter N 原名剥序号落章；纯 Chapter N 无名字时提示与落章一致走 AI 名", async () => {

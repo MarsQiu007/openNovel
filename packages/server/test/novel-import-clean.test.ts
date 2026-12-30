@@ -38,6 +38,13 @@ describe("cleanText", () => {
     expect(summary.linesMerged).toBe(0)
   })
 
+  test("带空白序号与句读标点的章题行不被清洗合并", () => {
+    const raw = "上一段没有句号的结尾\n第 1 章 你好，再见\n第一章正文。\n第 2 章 学习资料？视频？\n第二章正文。"
+    const { text, summary } = cleanText(raw)
+    expect(text).toBe(raw)
+    expect(summary.linesMerged).toBe(0)
+  })
+
   test("广告行清除", () => {
     const raw = ["第一章 开局", "正文内容。", "最新网址 www.example.com", "请记住本书首发域名", "下一段正文。"].join("\n")
     const { text, summary } = cleanText(raw)

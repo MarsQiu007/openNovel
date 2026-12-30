@@ -3,7 +3,8 @@
  *
  * 纯函数无 IO。章题覆盖「第N章/回/节」「Chapter N」与序章/楔子/前言/尾声/番外，
  * 卷题覆盖「第N卷/部」「卷N」「Volume N」；N 支持阿拉伯数字（含全角）与中文数字。
- * 候选标题行须满足行独占性（去空白 ≤40 字符且不含句读标点），防正文误切。
+ * 候选标题行须满足行独占性（去空白 ≤40 字符）；无句读标点直接命中，含句读标点的
+ * 章题/卷题行按序号接续序列放行，防正文误切。
  */
 import { BARE_NUMBER_HEADING, type HeadingMatch, makeHeadingLineMatcher } from "@opennovel-ai/novel-store/heading"
 export { looksLikeHeadingLine, matchHeading, parseChapterNumber } from "@opennovel-ai/novel-store/heading"

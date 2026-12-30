@@ -62,14 +62,14 @@ export function parseChapterNumber(raw: string): number | null {
   return parseSegment(text)
 }
 
-/** 句读标点：标题行不得包含（正文行必然包含其一的概率极高），「：」因常作章题分隔符放行。 */
+/** 句读标点：无序列上下文的严格标题判定拒绝含这些字符的行；「：」因常作章题分隔符放行。 */
 const PROSE_PUNCTUATION = /[。！？；，、…]/
 const HEADING_MAX_LENGTH = 40
 
 const NUMBER_SOURCE = "([0-9０-９]+|[零一二两三四五六七八九十百千万]+)"
-const CHAPTER_HEADING = new RegExp(`^第${NUMBER_SOURCE}[章回节]\\s*[：:、.．\\-—]?\\s*(.*)$`)
+const CHAPTER_HEADING = new RegExp(`^第\\s*${NUMBER_SOURCE}\\s*[章回节]\\s*[：:、.．\\-—]?\\s*(.*)$`)
 const CHAPTER_HEADING_EN = /^[Cc]hapter\s+([0-9]+)\s*[.、．\-—]?\s*(.*)$/
-const VOLUME_HEADING = new RegExp(`^第${NUMBER_SOURCE}[卷部]\\s*[：:、.．\\-—]?\\s*(.*)$`)
+const VOLUME_HEADING = new RegExp(`^第\\s*${NUMBER_SOURCE}\\s*[卷部]\\s*[：:、.．\\-—]?\\s*(.*)$`)
 const VOLUME_HEADING_BARE = new RegExp(`^卷\\s*${NUMBER_SOURCE}\\s*[：:、.．\\-—]?\\s*(.*)$`)
 const VOLUME_HEADING_EN = /^Volume\s+([0-9]+)\s*[.、．\-—]?\s*(.*)$/i
 /** 裸数字章题行（全角/半角 ≤4 位）：采集文本常见的无「章」字章号，如「１２」。 */
@@ -103,26 +103,40 @@ export function matchHeading(trimmed: string): HeadingMatch | null {
 }
 
 /**
+ * 标题候选行：行独占性（去空白 ≤40 字符）+ 模式命中，允许标题名字内含句读标点。
+ * 不做序号接续判断；调用方须凭章序、章题元数据等上下文消歧。
+ */
+export function matchHeadingCandidate(line: string): HeadingMatch | null {
+  const trimmed = line.trim()
+  if (trimmed.length === 0 || trimmed.length > HEADING_MAX_LENGTH) return null
+  return matchHeading(trimmed)
+}
+
+/**
  * 序列感知的行级标题判定器：按行在文中的先后顺序逐行传入。
- * 无句读标点的行与 matchHeadingLine 同规则并推进已确认章序；含句读标点的行
- * 仅当只含 ？！、命中章题模式且章号接续已确认章序（书首允许第 1 章）时放行——
- * 「第八章 学习资料？视频？」类真题不再被句读排除误杀（排除本为拦截正文行，
- * 但正文行几乎不可能精确接续章号）；。；，、… 仍为硬排除。
+ * 无句读标点的行与 matchHeadingLine 同规则并推进已确认章序/卷序；含句读标点的行
+ * 仅当命中卷题或章题模式、序号可解析且章号/卷号接续已确认序号（书首从 1 起）时放行——
+ * 「第八章 学习资料？视频？」「第 11 章 你好，再见」类真题不再被句读排除误杀
+ * （排除本为拦截正文行，但正文行几乎不可能精确接续章号）；不接续的标点行仍按正文处理。
  */
 export function makeHeadingLineMatcher() {
   let lastChapterNumber: number | null = null
+  let lastVolumeNumber: number | null = null
   return (line: string): HeadingMatch | null => {
     const trimmed = line.trim()
     if (trimmed.length === 0 || trimmed.length > HEADING_MAX_LENGTH) return null
     const match = matchHeading(trimmed)
     if (match === null) return null
     if (PROSE_PUNCTUATION.test(trimmed)) {
-      if (/[。；，、…]/.test(trimmed)) return null
-      if (match.kind !== "chapter" || match.number === null) return null
-      const expected = lastChapterNumber === null ? 1 : lastChapterNumber + 1
+      if (match.number === null) return null
+      const last = match.kind === "chapter" ? lastChapterNumber : lastVolumeNumber
+      const expected = last === null ? 1 : last + 1
       if (match.number !== expected) return null
     }
-    if (match.kind === "chapter" && match.number !== null) lastChapterNumber = match.number
+    if (match.number !== null) {
+      if (match.kind === "chapter") lastChapterNumber = match.number
+      else lastVolumeNumber = match.number
+    }
     return match
   }
 }

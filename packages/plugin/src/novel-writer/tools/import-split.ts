@@ -16,7 +16,7 @@ import { Schema } from "effect"
 import { and, desc, eq, lt, ne } from "drizzle-orm"
 import { countWords } from "@opennovel-ai/schema/schema"
 import { buildWordPrefix, findOpenQuotes, QUOTE_MAX_OPEN_CHARS, QUOTE_PAIRS, SENTENCE_CUT_CHARS, splitSentenceSpans, STRAIGHT_QUOTES } from "@opennovel-ai/novel-store/text-split"
-import { type HeadingMatch, makeHeadingLineMatcher, matchHeadingLine } from "@opennovel-ai/novel-store/heading"
+import { type HeadingMatch, makeHeadingLineMatcher, matchHeadingCandidate } from "@opennovel-ai/novel-store/heading"
 import { parseCharacterAliases, parseCharacterProfile } from "@opennovel-ai/novel-store"
 import { CLEAN_MAX_PARAGRAPH_WORDS, CLEAN_WORD_DEVIATION } from "../cleaner-contract.js"
 import { chapterMemorySchema, normalizeChapterMemory, persistChapterMemoryTx } from "../chapter-memory.js"
@@ -410,7 +410,7 @@ function resolveChapterBoundary(context: SplitContext, range: WindowRange): Boun
   const titleBlock = chapterTitleBlock(context, context.cursor, range.startIdx)
   const startsAtHeading = context.units[range.startIdx].heading || titleBlock.bookStart !== null
   const chapterHeadingUnit = titleBlock.chapterHeadingUnit
-  const headingMatch = chapterHeadingUnit !== undefined ? matchHeadingLine(chapterHeadingUnit.headingTitle) : null
+  const headingMatch = chapterHeadingUnit !== undefined ? matchHeadingCandidate(chapterHeadingUnit.headingTitle) : null
   const isPrologue = headingMatch !== null && headingMatch.kind === "chapter" && headingMatch.special === "prologue"
   const rawNameHint = chapterHeadingUnit !== undefined ? normalizeChapterName(chapterHeadingUnit.headingTitle) : ""
   const chapterNameHint = rawNameHint.length > 0 ? rawNameHint : null
@@ -492,7 +492,7 @@ function headingExclusionOffsets(units: readonly SplitUnit[], startIdx: number, 
 
 /** 唯一落章标题合成：首章序章固定「第000章 序」，其余「第NNN章 名字」三位补零连续序号；有原名用原名，无原名用 AI 名字。 */
 function composeSplitTitle(archivedHeadingLine: string | undefined, aiTitle: string, nextNumber: number, isFirstChapter: boolean): string {
-  const match = archivedHeadingLine !== undefined ? matchHeadingLine(archivedHeadingLine) : null
+  const match = archivedHeadingLine !== undefined ? matchHeadingCandidate(archivedHeadingLine) : null
   if (isFirstChapter && match !== null && match.kind === "chapter" && match.special === "prologue") return "第000章 序"
   const archivedName = archivedHeadingLine !== undefined ? normalizeChapterName(archivedHeadingLine) : ""
   const name = archivedName.length > 0 ? archivedName : requireChapterName(aiTitle)

@@ -72,6 +72,15 @@ describe("matchHeading / looksLikeHeadingLine", () => {
     expect(match).toMatchObject({ kind: "chapter", number: 12 })
   })
 
+  test("序号空白与标题标点不影响模式命中", () => {
+    expect(matchHeading("第 11 章 你好，再见")).toMatchObject({
+      kind: "chapter",
+      number: 11,
+      title: "第 11 章 你好，再见",
+    })
+    expect(matchHeading("第 2 卷 风起，云涌")).toMatchObject({ kind: "volume", number: 2 })
+  })
+
   test("行独占性防线：含句读标点的行不是标题", () => {
     expect(looksLikeHeadingLine("他说第三章的内容很有意思。")).toBe(false)
     expect(looksLikeHeadingLine("第三章，他开始行动")).toBe(false)
@@ -98,6 +107,47 @@ describe("parseStructure", () => {
     expect(result.volumes[0]!.chapters[0]!.content).toBe("正文一的内容。")
     expect(result.volumes[0]!.chapters[1]!.content).toBe("正文二的内容。")
     expect(result.issues).toEqual([])
+  })
+
+  test("带空白序号与逗号标题按序识别并保留原文标题", () => {
+    const text = [
+      "第 10 章 前一章",
+      "第十章正文。",
+      "第 11 章 你好，再见",
+      "第十一章正文。",
+      "第 12 章 下一章",
+      "第十二章正文。",
+    ].join("\n")
+    const result = parseStructure(text)
+    expect(result.chapterHeadingCount).toBe(3)
+    expect(result.volumes[0]!.chapters.map((chapter) => chapter.title)).toEqual([
+      "第 10 章 前一章",
+      "第 11 章 你好，再见",
+      "第 12 章 下一章",
+    ])
+    expect(result.volumes[0]!.chapters[1]!.content).toBe("第十一章正文。")
+  })
+
+  test("章号不接续的含标点行仍按正文处理", () => {
+    const text = ["第七章 U盘", "第七章正文。", "第九章 学习资料，视频。", "后续正文。"].join("\n")
+    const result = parseStructure(text)
+    expect(result.chapterHeadingCount).toBe(1)
+    expect(result.volumes[0]!.chapters[0]!.content).toContain("第九章 学习资料，视频。")
+  })
+
+  test("带空白序号与逗号的卷题按卷序识别并归属章节", () => {
+    const text = [
+      "第 1 卷 风起",
+      "第 1 章 开局",
+      "正文一。",
+      "第 2 卷 云涌，雷鸣",
+      "第 2 章 继续",
+      "正文二。",
+    ].join("\n")
+    const result = parseStructure(text)
+    expect(result.volumes.map((volume) => volume.title)).toEqual(["第 1 卷 风起", "第 2 卷 云涌，雷鸣"])
+    expect(result.volumes[1]!.chapters.map((chapter) => chapter.title)).toEqual(["第 2 章 继续"])
+    expect(result.volumes[1]!.chapters[0]!.content).toBe("正文二。")
   })
 
   test("多卷拆分：章归属正确卷", () => {
