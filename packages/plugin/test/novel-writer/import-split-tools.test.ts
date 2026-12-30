@@ -470,6 +470,26 @@ describe("import_split_extract", () => {
     expect(secondCommit.output).toContain("第002章 你好，再见")
   })
 
+  test("书首「第 11 章 你好，再见」直接识别为起始章题并落章保留名字", async () => {
+    const text = ["第 11 章 你好，再见", "第十一章正文。", "第 12 章 下一章", "第十二章正文。"].join("\n\n")
+    await setupAiBook(text)
+    const win = await importSplitTools.import_split_window.execute({ novel_id: NOVEL_ID }, toolCtx())
+    expect(win.metadata?.boundary_mode).toBe("forced")
+    const ext = await extractCurrent({ novel_id: NOVEL_ID })
+    expect(ext.metadata?.title_hint).toBe("第 11 章 你好，再见")
+    expect(ext.metadata?.chapter_name_hint).toBe("你好，再见")
+    const commit = await importSplitTools.import_split_commit.execute(
+      {
+        novel_id: NOVEL_ID,
+        draft_id: String(ext.metadata?.draft_id),
+        title: "模型自报名",
+        content: String(ext.metadata?.chapter_text),
+      },
+      toolCtx(),
+    )
+    expect(commit.output).toContain("第001章 你好，再见")
+  })
+
   test("引号未闭合处收章容错放行并给出定位警告", async () => {
     const text = "他说：“今天来。明天走。"
     await setupAiBook(text)

@@ -51,14 +51,24 @@ describe("makeHeadingLineMatcher", () => {
     expect(matchLine("第 1 卷 风起")?.kind).toBe("volume")
     expect(matchLine("第 2 卷 云涌，雷鸣")).toMatchObject({ kind: "volume", number: 2 })
     const other = makeHeadingLineMatcher()
-    expect(other("第 2 卷 云涌，雷鸣")).toBeNull()
+    expect(other("第 1 卷 风起")).not.toBeNull()
+    expect(other("第 3 卷 云涌，雷鸣")).toBeNull()
   })
 
-  test("书首允许第 1 章带标点，非首章无序列不放行", () => {
+  test("书首允许第 1 章带标点；带空白序号与标题分隔的标点章题可作为起始章题，其余无序列不放行", () => {
     const first = makeHeadingLineMatcher()
     expect(first("第一章 起点？")?.number).toBe(1)
-    const other = makeHeadingLineMatcher()
-    expect(other("第八章 学习资料？视频？")).toBeNull()
+    const spaced = makeHeadingLineMatcher()
+    expect(spaced("第 11 章 你好，再见")?.number).toBe(11)
+    expect(spaced("第 12 章 下一章，继续")?.number).toBe(12)
+    expect(spaced("第 13 章：再下一章，继续")?.number).toBe(13)
+    const noSpaceOrdinal = makeHeadingLineMatcher()
+    expect(noSpaceOrdinal("第八章 学习资料？视频？")).toBeNull()
+    expect(noSpaceOrdinal("第八章：学习资料？视频？")).toBeNull()
+    const noSeparator = makeHeadingLineMatcher()
+    expect(noSeparator("第 11 章你好，再见")).toBeNull()
+    expect(noSeparator("第三章，他开始行动")).toBeNull()
+    expect(noSeparator("第三章你看了吗？我没看")).toBeNull()
   })
 
   test("stateless matchHeadingLine 对带标点行保持拒绝（原语义不变）", () => {

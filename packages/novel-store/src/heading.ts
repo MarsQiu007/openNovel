@@ -65,6 +65,12 @@ export function parseChapterNumber(raw: string): number | null {
 /** 句读标点：无序列上下文的严格标题判定拒绝含这些字符的行；「：」因常作章题分隔符放行。 */
 const PROSE_PUNCTUATION = /[。！？；，、…]/
 const HEADING_MAX_LENGTH = 40
+/** 序号与标题名字之间的明确分隔：空白或常用标题分隔标点。 */
+const ORDINAL_TITLE_SEPARATOR =
+  /^(?:第\s*(?:[0-9０-９]+|[零一二两三四五六七八九十百千万]+)\s*[章回节卷部]|卷\s*(?:[0-9０-９]+|[零一二两三四五六七八九十百千万]+)|(?:[Cc]hapter|Volume)\s+[0-9]+)\s*(?:\s|[：:、.．\-—])/
+/** 序号内部带空白（「第 11 章」「卷 2」等）：书首无序列参考时的标点章题识别信号。 */
+const SPACED_ORDINAL =
+  /^(?:第\s+(?:[0-9０-９]+|[零一二两三四五六七八九十百千万]+)\s*[章回节卷部]|第\s*(?:[0-9０-９]+|[零一二两三四五六七八九十百千万]+)\s+[章回节卷部]|卷\s+(?:[0-9０-９]+|[零一二两三四五六七八九十百千万]+)|(?:[Cc]hapter|Volume)\s+[0-9]+)/
 
 const NUMBER_SOURCE = "([0-9０-９]+|[零一二两三四五六七八九十百千万]+)"
 const CHAPTER_HEADING = new RegExp(`^第\\s*${NUMBER_SOURCE}\\s*[章回节]\\s*[：:、.．\\-—]?\\s*(.*)$`)
@@ -115,9 +121,11 @@ export function matchHeadingCandidate(line: string): HeadingMatch | null {
 /**
  * 序列感知的行级标题判定器：按行在文中的先后顺序逐行传入。
  * 无句读标点的行与 matchHeadingLine 同规则并推进已确认章序/卷序；含句读标点的行
- * 仅当命中卷题或章题模式、序号可解析且章号/卷号接续已确认序号（书首从 1 起）时放行——
- * 「第八章 学习资料？视频？」「第 11 章 你好，再见」类真题不再被句读排除误杀
- * （排除本为拦截正文行，但正文行几乎不可能精确接续章号）；不接续的标点行仍按正文处理。
+ * 仅当命中卷题或章题模式、序号可解析且章号/卷号接续已确认序号时放行；
+ * 尚无已确认序号时允许第 1 章/第 1 卷带标点，以及序号内带空白且序号后有明确
+ * 标题分隔（空白或：. 等）的标点章题行（「第 11 章 你好，再见」）作为起始章题——
+ * 「第八章 学习资料？视频？」类真题不再被句读排除误杀，而「第3章 他推开门。」这类
+ * 存档正文原有行内章号样文本仍按正文处理；其余按正文处理。
  */
 export function makeHeadingLineMatcher() {
   let lastChapterNumber: number | null = null
@@ -130,8 +138,11 @@ export function makeHeadingLineMatcher() {
     if (PROSE_PUNCTUATION.test(trimmed)) {
       if (match.number === null) return null
       const last = match.kind === "chapter" ? lastChapterNumber : lastVolumeNumber
-      const expected = last === null ? 1 : last + 1
-      if (match.number !== expected) return null
+      if (last === null) {
+        if (match.number !== 1 && !(SPACED_ORDINAL.test(trimmed) && ORDINAL_TITLE_SEPARATOR.test(trimmed))) return null
+      } else if (match.number !== last + 1) {
+        return null
+      }
     }
     if (match.number !== null) {
       if (match.kind === "chapter") lastChapterNumber = match.number

@@ -135,6 +135,18 @@ describe("parseStructure", () => {
     expect(result.volumes[0]!.chapters[0]!.content).toContain("第九章 学习资料，视频。")
   })
 
+  test("书首的带空白序号与逗号章题可直接作为起始章题", () => {
+    const result = parseStructure("第 11 章 你好，再见\n第十一章正文。")
+    expect(result.chapterHeadingCount).toBe(1)
+    expect(result.volumes[0]!.chapters[0]!.title).toBe("第 11 章 你好，再见")
+    expect(result.volumes[0]!.chapters[0]!.content).toBe("第十一章正文。")
+  })
+
+  test("书首无标题分隔的含标点行仍按正文处理", () => {
+    const result = parseStructure("第三章，他开始行动\n后续正文。")
+    expect(result.chapterHeadingCount).toBe(0)
+  })
+
   test("带空白序号与逗号的卷题按卷序识别并归属章节", () => {
     const text = [
       "第 1 卷 风起",
