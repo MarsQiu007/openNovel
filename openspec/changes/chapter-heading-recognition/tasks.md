@@ -18,7 +18,7 @@
 
 ## Implementation Commits
 
-（实现完成后补记）
+- `5ed5f9fa83` `fix(novel-store): 章题识别支持序号空白与标题标点`
 
 ## Workflow follow-up
 
