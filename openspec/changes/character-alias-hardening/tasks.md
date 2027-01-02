@@ -17,3 +17,7 @@
 ## 3. 验证
 
 - [x] 3.1 `openspec validate character-alias-hardening --strict`、`packages/plugin` typecheck / oxlint / 全量单测、根 `turbo typecheck`。
+
+## Implementation Commits
+
+- `2223c5acc0` `fix(plugin): 统一角色引用别名解析并加命名契约与泛称守卫`
