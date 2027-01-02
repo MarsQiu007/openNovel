@@ -13,4 +13,8 @@
 
 - [x] 3.1 refcount 单测更新并覆盖新所有权语义
 - [x] 3.2 packages/app 目录 bun typecheck 与 oxlint 通过
-- [ ] 3.3 开发运行：会话错误处理链路不再出现 cleanups outside createRoot 警告
+- [x] 3.3 开发运行：会话错误处理链路不再出现 cleanups outside createRoot 警告
+
+## Implementation Commits
+
+- `db66f96f9c` `fix(app): 引用计数资源响应式所有权`
