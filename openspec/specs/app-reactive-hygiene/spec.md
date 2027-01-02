@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change reactive-cleanup-ownership. Update Purpose after archive.
+约束应用内引用计数式共享资源的响应式所有权：响应式上下文中的资源随 owner 自动清理，非响应式调用返回显式释放句柄，避免清理回调丢失与资源泄漏。
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change changelog-fetch-fallback. Update Purpose after archive.
+为应用内「版本更新亮点」弹窗提供远端优先、内置快照兜底的数据源策略：远端可用时取最新发布说明，远端不可用时回退随构建产物内置的 changelog 快照，两者都不可用时静默跳过。
 
 ## Requirements
 

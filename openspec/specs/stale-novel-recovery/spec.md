@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change stale-novel-recovery. Update Purpose after archive.
+当持久化的当前书籍与会话绑定引用指向已不存在的小说时，按 NotFound 识别失效引用并自愈：清除引用回落空态，非 NotFound 错误维持既有提示行为。
 
 ## Requirements
 

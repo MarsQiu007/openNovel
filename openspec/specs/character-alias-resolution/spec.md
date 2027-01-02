@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change character-alias-hardening. Update Purpose after archive.
+统一角色名称、称谓与别名的身份解析、命名契约与同指分析：所有角色读写入口共享 UUID → 正式名 → 唯一别名的解析，阻止泛称与可疑同指重复建档，并在用户确认后执行单事务角色合并。
 
 ## Requirements
 

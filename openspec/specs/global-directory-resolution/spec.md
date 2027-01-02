@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change global-location-resolution. Update Purpose after archive.
+定义服务端 HTTP location 解析与会话目录过滤对保留哨兵 `global` 的语义：把字面量 `global` 解析为服务端全局数据目录，使桌面端首页与全局启动链路可用。
 
 ## Requirements
 
