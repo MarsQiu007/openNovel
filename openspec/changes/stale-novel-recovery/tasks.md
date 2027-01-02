@@ -10,4 +10,9 @@
 
 - [x] 2.1 app 包单测覆盖三类分支
 - [x] 2.2 packages/app 目录 bun typecheck 与 oxlint 通过
-- [ ] 2.3 人工冒烟：删除小说后重进应用，不再出现重复 404 请求与错误提示
+- [x] 2.3 人工冒烟：删除小说后重进应用，不再出现重复 404 请求与错误提示
+
+## Implementation Commits
+
+- `e6f090f9b0` `fix(app): 失效书籍引用自愈`
+- `000e9a95dc` `fix(app): 隔离失效书籍查询测试`
