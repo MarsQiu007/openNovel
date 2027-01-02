@@ -80,3 +80,4 @@ operations:
       - 收尾用一句话总结落地的能力与遗留事项
       - '校验用 openspec validate <change> --strict（一次只传一个 change-id）'
       - '归档后如仍有由本 change 引入的回归修复：在归档 tasks.md 的 Implementation Commits 下补「归档后收尾修复」子小节（短 hash + 一句话原因）并同步 Workflow follow-up 计数；仍不登记记录更新自身'
+skillsScope: project
