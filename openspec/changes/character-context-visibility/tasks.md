@@ -11,3 +11,8 @@
 ## 2. 验证
 
 - [x] 2.1 运行 `openspec validate character-context-visibility --strict`、`packages/plugin` typecheck、oxlint 与聚焦单测，确认无回归。
+
+## Implementation Commits
+
+- `9c5a6be3fd` `fix(plugin): 角色落入 LLM 上下文的可见性修复`
+- `07efef9813` `fix(plugin): 拆章设定入库先于落章写入角色状态`
