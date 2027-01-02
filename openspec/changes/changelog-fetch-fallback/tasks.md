@@ -13,4 +13,8 @@
 
 - [x] 3.1 app 包单测：回退路径、优先级、静默跳过
 - [x] 3.2 packages/app 目录 bun typecheck 与 oxlint 通过
-- [ ] 3.3 桌面端人工冒烟：模拟远端 404 时版本升级弹窗仍能出现
+- [x] 3.3 桌面端人工冒烟：模拟远端 404 时版本升级弹窗仍能出现
+
+## Implementation Commits
+
+- `bcf9ebfa96` `feat(app): 版本亮点数据源远端优先内置快照兜底`
