@@ -43,7 +43,7 @@
 ## 8. 集成验收与推送前质量门
 
 - [x] 8.1 构造端到端夹具验证：快速拆章书与 AI 拆章书完成导入后即具备风格指南、锚点、五维档案、摘要、主轴与末章状态；零摘要存量书经升级横幅确认后补齐基线；续写快照包含完整 P1/P2/P4/P7，writer 与 auditor 指引生效。
-- [ ] 8.2 请用户在真实导入书上人工冒烟验收续写文风与人物言行；验收通过后执行推送前全量检查：仓库根 `bun turbo typecheck`、受影响包全量 `bun test`、`cd packages/opennovel && bun run script/httpapi-exercise.ts`。
+- [x] 8.2 请用户在真实导入书上人工冒烟验收续写文风与人物言行；验收通过后执行推送前全量检查：仓库根 `bun turbo typecheck`、受影响包全量 `bun test`、`cd packages/opennovel && bun run script/httpapi-exercise.ts`。
 - [x] 8.3 穷举检查新增导出、查询通道、配置键与事件消费方，清理同类、冗余、无用代码（无人引用的导出、仅服务死代码的 import、未消费的返回字段），确认既有功能无回归。
 
 ## 9. 同人异称归并与拆章角色名册（novel-store / plugin）
@@ -88,6 +88,7 @@
 - 1071885717 feat(plugin): 快照与角色绑定视图展示称谓别名并计入预算
 - d61b3daf2c feat(plugin): 整理计划角色合并复用单事务迁移并放开异名已出场限制
 - 1d967bad04 feat(app): 批量整理编排指引疑似同指候选生成合并草案
+- 31edd87bdd chore(sdk): 补齐技法重判与续写升级生成契约
 
 ## Workflow follow-up
 
