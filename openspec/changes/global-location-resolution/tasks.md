@@ -15,4 +15,8 @@
 - [x] 3.1 server 包新增/更新单测：哨兵解析、session 全局过滤、非哨兵路径回归
 - [x] 3.2 packages/server 目录 bun typecheck 与 oxlint 通过
 - [x] 3.3 cd packages/opennovel && bun run script/httpapi-exercise.ts coverage 全绿
-- [ ] 3.4 桌面端人工冒烟：全局页 boot 不再 500（Failed to finish bootstrap instance 消失）
+- [x] 3.4 桌面端人工冒烟：全局页 boot 不再 500（Failed to finish bootstrap instance 消失）
+
+## Implementation Commits
+
+- `686f0801e9` `fix(server): location 目录解析支持 global 哨兵`
